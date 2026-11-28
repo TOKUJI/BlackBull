@@ -158,7 +158,7 @@ class HTTP2Connection:
     def _mark_closed(self, stream_id: int, via_rst: bool, *, by_peer: bool = False,
                      advances_watermark: bool = True) -> None:
         if not advances_watermark:
-            # Our reset of a stream that never opened is no reason to ignore it later.
+            # A stream that never opened (a priority-only node) implies no lower id opened.
             self._closed_streams[stream_id] = _RESET_RECEIVED if by_peer else _ENDED
         else:
             # by_peer implies via_rst: _ENDED, _RESET_SENT or _RESET_RECEIVED.
