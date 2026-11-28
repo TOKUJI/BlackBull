@@ -10,7 +10,7 @@
  "architecture/test_connection_dispatch_golden.py": 2,
  "architecture/test_h2_connection_builder.py": 17,
  "architecture/test_h2_continuation_lifecycle.py": 19,
- "architecture/test_h2_stream_retirement.py": 138,
+ "architecture/test_h2_stream_retirement.py": 136,
  "architecture/test_host_ascii_single_scan.py": 4,
  "architecture/test_http2_actor.py": 29,
  "architecture/test_lifespan_state_machine.py": 6,

@@ -31,14 +31,8 @@ def _ping(n: int) -> bytes:
     return _make_h2_frame(FrameTypes.PING, 0, 0, bytes([n]) * 8)
 
 
-def _priority(sid: int, payload: bytes) -> bytes:
-    return _make_h2_frame(FrameTypes.PRIORITY, 0, sid, payload)
-
-
-#: Each frame makes the client answer with RST_STREAM (§5.3.1 self-dependency,
-#: §6.3 length, §5.1 a frame on a stream the peer reset).
-_SELF_DEPENDENT = [_priority(sid, struct.pack('>IB', sid, 15)) for sid in (3, 5, 7)]
-_SHORT_PRIORITY = [_priority(sid, b'\0' * 4) for sid in (3, 5, 7)]
+#: Each frame makes the client answer with RST_STREAM (a refused push, §5.1 a
+#: frame on a stream the peer reset).
 _PROMISES = [_make_h2_frame(FrameTypes.PUSH_PROMISE, 0x4, 1,
                             struct.pack('>I', sid) + b'\x82\x84\x87\x41\x09localhost')
              for sid in (2, 4, 6)]
@@ -113,14 +107,8 @@ ROWS = [
         provoke=lambda: client_h2(*(_ping(i) for i in range(3)), report='goaway')),
     Row('frame_rate', 'http2', 'GOAWAY ENHANCE_YOUR_CALM', setting='frame_rate_limit',
         documented='client-emitted', env={'BB_FRAME_RATE_LIMIT': '2', **_CLIENT_SLOW},
-        provoke=lambda: client_h2(*_SELF_DEPENDENT, report='goaway'),
+        provoke=lambda: client_h2(*_AFTER_PEER_RESET, report='goaway'),
         under=_client_deadline_refusals, under_answer='no GOAWAY'),
-    Row('frame_rate', 'http2', 'GOAWAY ENHANCE_YOUR_CALM', setting='frame_rate_limit',
-        documented='client-emitted', env={'BB_FRAME_RATE_LIMIT': '2'},
-        provoke=lambda: client_h2(*_SHORT_PRIORITY, report='goaway')),
-    Row('frame_rate', 'http2', 'GOAWAY ENHANCE_YOUR_CALM', setting='frame_rate_limit',
-        documented='client-emitted', env={'BB_FRAME_RATE_LIMIT': '2'},
-        provoke=lambda: client_h2(*_AFTER_PEER_RESET, report='goaway')),
     Row('frame_rate', 'http2', 'GOAWAY ENHANCE_YOUR_CALM', setting='frame_rate_limit',
         documented='client-emitted', env={'BB_FRAME_RATE_LIMIT': '2'},
         provoke=lambda: client_h2(*_PROMISES, report='goaway')),

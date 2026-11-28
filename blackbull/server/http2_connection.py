@@ -118,6 +118,16 @@ class HTTP2Connection:
                 self.factory.goaway(self._goaway_last_stream_id(), error_code))
         await self._after_goaway(reason)
 
+    async def _stream_error(self, stream_id: int, code: ErrorCodes, *,
+                            additional_credit: int = 0) -> None:
+        """§5.4.2, but a connection error for an idle stream, which §6.4 forbids resetting."""
+        stream = self.root_stream.children.get(stream_id)
+        if (stream.state is StreamState.IDLE if stream is not None
+                else not self._is_closed_stream(stream_id)[0]):
+            await self._connection_error(code, f'{code.name} on idle stream {stream_id}')
+            return
+        await self._reset(stream_id, code, additional_credit=additional_credit)
+
     async def _undecodable(self, exc: Exception) -> None:
         """A frame or field block that cannot be read ends the connection (§4.3)."""
         error_code = self._field_block_refused(exc)
@@ -223,7 +233,7 @@ class HTTP2Connection:
                     ErrorCodes.FRAME_SIZE_ERROR,
                     f'{frame_type.name} length {length} > {DEFAULT_MAX_FRAME_SIZE}')
             else:
-                await self._reset(stream_id, ErrorCodes.FRAME_SIZE_ERROR)
+                await self._stream_error(stream_id, ErrorCodes.FRAME_SIZE_ERROR)
             return SKIP
         if stream_id == 0:
             if frame_type in _STREAM_ONLY_FRAME_TYPES:
@@ -286,8 +296,8 @@ class HTTP2Connection:
                 FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.RST_STREAM,
                 FrameTypes.HEADERS):
             # A field section is refused after its HPACK updates, by the role.
-            await self._reset(stream_id, ErrorCodes.STREAM_CLOSED,
-                              additional_credit=self._flow_length(frame, frame_type))
+            await self._stream_error(stream_id, ErrorCodes.STREAM_CLOSED,
+                                     additional_credit=self._flow_length(frame, frame_type))
             return SKIP
         # Only a reset that abandons a live stream is metered (one on a closed
         # stream abandons nothing), and it ends the connection only while the
@@ -310,7 +320,7 @@ class HTTP2Connection:
         length = frame.length
         if frame_type is FrameTypes.PRIORITY:
             if length != 5:
-                await self._reset(frame.stream_id, ErrorCodes.FRAME_SIZE_ERROR)
+                await self._stream_error(frame.stream_id, ErrorCodes.FRAME_SIZE_ERROR)
                 return False
         elif frame_type is FrameTypes.WINDOW_UPDATE:
             if length != 4:
@@ -360,8 +370,8 @@ class HTTP2Connection:
         if frame_type is FrameTypes.WINDOW_UPDATE and how == _ENDED:
             return SKIP         # docs/about/rfc9113-implementation.md §5.1
         # DATA still bought connection credit; the stream's own is gone.
-        await self._reset(frame.stream_id, ErrorCodes.STREAM_CLOSED,
-                          additional_credit=self._flow_length(frame, frame_type))
+        await self._stream_error(frame.stream_id, ErrorCodes.STREAM_CLOSED,
+                                 additional_credit=self._flow_length(frame, frame_type))
         return SKIP
 
     async def _late_message_frame(self, frame, frame_type):
@@ -527,7 +537,7 @@ class HTTP2Connection:
                 sender.wake_window()
             return
         if increment == 0:
-            await self._reset(stream_id, ErrorCodes.PROTOCOL_ERROR)
+            await self._stream_error(stream_id, ErrorCodes.PROTOCOL_ERROR)
             return
         sender = self._stream_sender(stream_id)
         if sender is None:
@@ -537,19 +547,19 @@ class HTTP2Connection:
                 return
             window = getattr(stream, 'window_size', self._peer_initial_window_size) + increment
             if window > _MAX_FLOW_WINDOW:
-                await self._reset(stream_id, ErrorCodes.FLOW_CONTROL_ERROR)
+                await self._stream_error(stream_id, ErrorCodes.FLOW_CONTROL_ERROR)
                 return
             stream.window_size = window
             return
         if sender.stream_window_size + increment > _MAX_FLOW_WINDOW:
-            await self._reset(stream_id, ErrorCodes.FLOW_CONTROL_ERROR)
+            await self._stream_error(stream_id, ErrorCodes.FLOW_CONTROL_ERROR)
             return
         sender.window_update(increment)
 
     async def on_priority(self, frame) -> None:
-        """§5.3.1: a stream cannot depend on itself."""
+        """RFC 7540 §5.3.1: a stream cannot depend on itself."""
         if frame.dependent_stream == frame.stream_id:
-            await self._reset(frame.stream_id, ErrorCodes.PROTOCOL_ERROR)
+            await self._stream_error(frame.stream_id, ErrorCodes.PROTOCOL_ERROR)
 
     async def on_rst_stream(self, frame, stream) -> None:
         """§6.4: an RST_STREAM on an idle stream is a connection error."""

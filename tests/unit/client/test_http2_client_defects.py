@@ -964,7 +964,7 @@ class TestRawStreamFrameFilter:
     # ---- the whitelist: where the excluded types go ---------------------
 
     async def test_priority_is_dropped_rather_than_queued(self):
-        """RFC 9113 §5.3.1 deprecates it and this client stores no priority
+        """RFC 9113 §5.3.2 deprecates it and this client stores no priority
         state, so there is nothing to hand a consumer."""
         c, task, sent, queue = self._fed(self._priority())
         await asyncio.sleep(0.05)

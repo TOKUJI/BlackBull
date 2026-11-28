@@ -92,8 +92,8 @@ until completion or reset. Retire all per-stream owners through one
 idempotent transition; task-spawn failure must unwind prepared state.
 
 Closed identifiers need bounded history and separate odd peer-stream and even
-push-stream high-water marks. A priority-only node or reset of an unopened
-future identifier must not imply that lower identifiers were opened.
+push-stream high-water marks. A priority-only node must not imply that lower
+identifiers were opened.
 
 Delayed WINDOW_UPDATE can cross terminal output. Preserve that legal timing
 race; do not manufacture a failure for a completed response. Peer GOAWAY
@@ -108,6 +108,9 @@ with GOAWAY: every such case, HEADERS padding included, is a connection error.
 Octets short of a frame header, or of the payload a header declares, raise its
 subclass `IncompleteFrameError` (`FRAME_SIZE_ERROR`).
 Unknown frame types are ignored only outside an open field block.
+RST_STREAM never names an idle stream (§6.4), so a stream error there, such as
+a PRIORITY whose length is not 5 or one that makes its stream depend on itself
+(RFC 7540 §5.3.1), is a connection error with the same code.
 
 A server whose handler has answered a request the peer is still sending
 ends it with RST_STREAM `NO_ERROR` (§8.1), outside the emitted-reset budget.

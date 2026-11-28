@@ -501,7 +501,7 @@ class Headers(FrameBase):
             if _DEBUG:
                 logger.debug('stream_id=%d stream_dependency=%d priority_weight=%d',
                              self.stream_id, self.stream_dependency, self.priority_weight)
-            # RFC 9113 §5.3.1 — a stream cannot depend on itself.
+            # RFC 7540 §5.3.1 — a stream cannot depend on itself.
             if self.stream_dependency == self.stream_id:
                 self._mark_malformed(
                     f'HEADERS priority self-dependency on stream {self.stream_id}')

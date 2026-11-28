@@ -37,7 +37,7 @@ machinery — see the gate). Check IDs are validated against the registry by
 | h2 stream state violations earn stream/connection errors | H2-ROBUST-002 |
 | Unknown h2 frame types are ignored or connection-errors per spec | H2-ROBUST-003 |
 | Header list size is bounded (SETTINGS_MAX_HEADER_LIST_SIZE) | H2-ROBUST-004 |
-| Priority self-dependency is a stream error | H2-ROBUST-005 (RFC 9113 §5.3.1) |
+| Priority self-dependency is an error, a connection error on an idle stream | H2-ROBUST-005 (RFC 7540 §5.3.1, RFC 9113 §6.4) |
 | Rapid Reset must not amplify resource use | H2-ROBUST-006 (bounded; CVE-2023-44487) |
 | CONTINUATION floods must terminate | H2-ROBUST-007 (bounded; CVE-2023-45288, CVE-2024-27316) |
 | HPACK dynamic table expansion is bounded | H2-ROBUST-008 (RFC 7541; CVE-2016-6581) |
