@@ -479,10 +479,12 @@ class HTTP2Connection:
                                          f'SETTINGS_ENABLE_PUSH invalid value {enable_push}')
             return
         no_priorities = getattr(frame, 'no_rfc7540_priorities', None)
-        if no_priorities is not None and no_priorities > 1:
+        # Every entry: the attribute keeps only the last of them.
+        invalid = no_priorities is not None and next(
+            (value for identifier, value in frame.settings if identifier == 9 and value > 1), None)
+        if invalid:
             await self._connection_error(
-                ErrorCodes.PROTOCOL_ERROR,
-                f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {no_priorities}')
+                ErrorCodes.PROTOCOL_ERROR, f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {invalid}')
             return
         window = getattr(frame, 'initial_window_size', None)
         if window is not None and (

@@ -70,6 +70,8 @@ RULES: dict[str, tuple[tuple[bytes, ...], str]] = {
     # RFC 9218 §2.1: the first SETTINGS fixed SETTINGS_NO_RFC7540_PRIORITIES at 0
     'settings-no-rfc7540-priorities-not-boolean': ((F(SETTINGS, 0, 0, setting(9, 2)),),
                                                    'GOAWAY PROTOCOL_ERROR'),
+    'settings-no-rfc7540-priorities-not-boolean-then-boolean': (
+        (F(SETTINGS, 0, 0, setting(9, 2) + setting(9, 1)),), 'GOAWAY PROTOCOL_ERROR'),
     'settings-no-rfc7540-priorities-after-the-first': (
         (F(SETTINGS, 0, 0, setting(9, 1)), F(PRIO, 0, 1, u32(1) + b'\x10')),
         'RST_STREAM PROTOCOL_ERROR'),

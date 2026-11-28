@@ -178,8 +178,8 @@ curl --http2 -k -H 'priority: u=6, i' https://localhost:8443/priority-echo
 
 curl and httpx send it as a request header.  BlackBull does not send
 `SETTINGS_NO_RFC7540_PRIORITIES`, so a client following RFC 9218 §2.1.1
-does not send `PRIORITY_UPDATE` frames; the `priority` header still
-reaches the handler.
+stops sending `PRIORITY_UPDATE` frames once it reads BlackBull's SETTINGS;
+the `priority` header still reaches the handler.
 
 ### What BlackBull does *not* do with priority
 
