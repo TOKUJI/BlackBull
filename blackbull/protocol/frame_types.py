@@ -257,6 +257,7 @@ class SettingFrame(FrameBase):
         5: 'max_frame_size',
         6: 'max_header_list_size',
         8: 'enable_connect_protocol',
+        9: 'no_rfc7540_priorities',     # RFC 9218 §2.1
     }
 
     def __init__(self, length: int, type_, flags: int, stream_id: int, *, data=None, **kwds):
@@ -501,11 +502,6 @@ class Headers(FrameBase):
             if _DEBUG:
                 logger.debug('stream_id=%d stream_dependency=%d priority_weight=%d',
                              self.stream_id, self.stream_dependency, self.priority_weight)
-            # RFC 9113 §5.3.1 — a stream cannot depend on itself.
-            if self.stream_dependency == self.stream_id:
-                self._mark_malformed(
-                    f'HEADERS priority self-dependency on stream {self.stream_id}')
-                # Even rejected streams must update the shared HPACK table.
             remaining -= 5
 
         # raw=True preserves bytes header values.

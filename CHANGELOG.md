@@ -27,6 +27,16 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- HTTP/2: a peer whose first SETTINGS carries `SETTINGS_NO_RFC7540_PRIORITIES`
+  = 1 (RFC 9218 §2.1) now has its RFC 7540 priority signals ignored. A PRIORITY
+  or HEADERS that makes its stream depend on itself is no longer refused on
+  that connection; a PRIORITY whose length is not 5 still is. A value other
+  than 0 or 1 now ends the connection with `PROTOCOL_ERROR`. A later SETTINGS
+  keeps the first value. BlackBull logged the setting as an unknown identifier
+  and dropped it (BLA-734).
+
 ## [0.83.2] — 2026-11-28
 
 ### Security

@@ -263,18 +263,19 @@ async def client_http1(*response: bytes, hold: bool = False, pause: float = 0.0)
     return 'ok'
 
 
-async def client_h2(*frames: bytes, report: str = 'raised', pause: float = 0.0) -> str:
+async def client_h2(*frames: bytes, report: str = 'raised', pause: float = 0.0,
+                    settings: bytes = b'') -> str:
     """Against an origin that answers the client's first request with
     *frames*: the exception ``request`` raised, or with *report* 'sent', the
     first RST_STREAM or GOAWAY the client sent back, or with 'goaway', the
-    first GOAWAY."""
+    first GOAWAY.  The origin's first SETTINGS carries *settings*."""
     sent: list[str] = []
     answered = asyncio.Event()
     goaway = asyncio.Event()
 
     async def origin(reader, writer):
         await reader.readexactly(24)
-        writer.write(_make_h2_frame(FrameTypes.SETTINGS))
+        writer.write(_make_h2_frame(FrameTypes.SETTINGS, 0, 0, settings))
         await writer.drain()
         while True:
             kind, _, sid, _ = await read_h2_frame(reader)

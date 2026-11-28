@@ -27,10 +27,11 @@ def h2_section(block, *, sid=1, split=False, end_stream=True, self_dependent=Fal
             + _make_h2_frame(FrameTypes.CONTINUATION, 4, sid, block[cut:]))
 
 
-async def h2_connect(server, **wire_kwargs):
+async def h2_connect(server, *, settings: bytes = b'', **wire_kwargs):
+    """A wire past the preface, whose first SETTINGS carries *settings*."""
     wire = await server.wire(**wire_kwargs)
     await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
-                    + _make_h2_frame(FrameTypes.SETTINGS))
+                    + _make_h2_frame(FrameTypes.SETTINGS, 0, 0, settings))
     while True:
         kind, flags, _, _ = await read_h2_frame(wire.reader)
         if kind == 4:
