@@ -14,7 +14,7 @@ from hpack import HPACKError
 from ..env import get_settings
 from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
                                     DataFrameFlags, ErrorCodes, FrameFormatError, FrameTypes,
-                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, peer_max_frame_size)
+                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, check_settings)
 from ..protocol.stream import Stream, StreamState
 from .cap_log import log_cap_hit
 from .rate_window import RateWindow
@@ -77,7 +77,6 @@ class HTTP2Connection:
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
-        # RFC 9218 §2.1: fixed by the peer's first SETTINGS.
         self._peer_no_rfc7540_priorities: bool | None = None
         # §5.1 late frames: stream id -> how it closed.  Bounded; an evicted
         # id stays CLOSED, as ended, through the high-water mark of its parity.
@@ -478,14 +477,6 @@ class HTTP2Connection:
             await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
                                          f'SETTINGS_ENABLE_PUSH invalid value {enable_push}')
             return
-        no_priorities = getattr(frame, 'no_rfc7540_priorities', None)
-        # Every entry: the attribute keeps only the last of them.
-        invalid = no_priorities is not None and next(
-            (value for identifier, value in frame.settings if identifier == 9 and value > 1), None)
-        if invalid:
-            await self._connection_error(
-                ErrorCodes.PROTOCOL_ERROR, f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {invalid}')
-            return
         window = getattr(frame, 'initial_window_size', None)
         if window is not None and (
                 window > _MAX_FLOW_WINDOW
@@ -496,15 +487,15 @@ class HTTP2Connection:
             return
         settings = frame.settings
         try:
-            max_frame = peer_max_frame_size(settings)
+            max_frame = check_settings(settings)
         except FrameFormatError as error:
             await self._connection_error(error.error_code, str(error))
             return
         if enable_push is not None:
             self._peer_enable_push = bool(enable_push)
         if self._peer_no_rfc7540_priorities is None:
-            # A later SETTINGS must not change it (RFC 9218 §2.1); one that does is ignored.
-            self._peer_no_rfc7540_priorities = no_priorities == 1
+            # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
+            self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
         if window is not None:
             self._set_peer_initial_window(window)
         if max_frame is not None:
@@ -572,8 +563,7 @@ class HTTP2Connection:
         sender.window_update(increment)
 
     async def on_priority(self, frame) -> None:
-        """RFC 7540 §5.3.1: a stream cannot depend on itself, unless the peer
-        opted out of these signals (RFC 9218 §2.1)."""
+        """RFC 7540 §5.3.1, unless the peer opted out (RFC 9218 §2.1)."""
         if frame.dependent_stream == frame.stream_id and not self._peer_no_rfc7540_priorities:
             await self._reset(frame.stream_id, ErrorCodes.PROTOCOL_ERROR)
 
