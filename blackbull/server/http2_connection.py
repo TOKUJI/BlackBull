@@ -499,9 +499,6 @@ class HTTP2Connection:
         peak = 0
         for identifier, value in settings:
             if identifier == 4:
-                if value > _MAX_FLOW_WINDOW:
-                    raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {value}',
-                                           ErrorCodes.FLOW_CONTROL_ERROR)
                 if value > peak:
                     peak = value
             elif identifier == 2:
@@ -516,9 +513,10 @@ class HTTP2Connection:
             elif identifier == 9 and value > 1:     # RFC 9218 §2.1
                 raise FrameFormatError(f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {value}',
                                        ErrorCodes.PROTOCOL_ERROR)
-        # §6.9.2: nor may any entry lift an open stream's window past it; the
-        # largest lifts most, so one scan of the streams judges every entry.
-        if peak and self._stream_window_overflows(peak - self._peer_initial_window_size):
+        # The largest INITIAL_WINDOW_SIZE entry fails whenever any does: above
+        # 2^31-1, or lifting an open stream's window past it (§6.9.2).
+        if peak > _MAX_FLOW_WINDOW or self._stream_window_overflows(
+                peak - self._peer_initial_window_size):
             raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {peak}',
                                    ErrorCodes.FLOW_CONTROL_ERROR)
         return size
