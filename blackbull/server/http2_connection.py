@@ -12,9 +12,9 @@ import logging
 from hpack import HPACKError
 
 from ..env import get_settings
-from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
+from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, MAX_FRAME_SIZE,
                                     DataFrameFlags, ErrorCodes, FrameFormatError, FrameTypes,
-                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, check_settings)
+                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags)
 from ..protocol.stream import Stream, StreamState
 from .cap_log import log_cap_hit
 from .rate_window import RateWindow
@@ -472,36 +472,56 @@ class HTTP2Connection:
         if frame.flags & SettingFrameFlags.ACK:
             self._settings_acknowledged()
             return
-        enable_push = getattr(frame, 'enable_push', None)
-        if enable_push is not None and enable_push not in self._ENABLE_PUSH_VALUES:
-            await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
-                                         f'SETTINGS_ENABLE_PUSH invalid value {enable_push}')
-            return
-        window = getattr(frame, 'initial_window_size', None)
-        if window is not None and (
-                window > _MAX_FLOW_WINDOW
-                or self._stream_window_overflows(window - self._peer_initial_window_size)):
-            # §6.9.2: also when the change lifts an open stream's window past it.
-            await self._connection_error(ErrorCodes.FLOW_CONTROL_ERROR,
-                                         f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {window}')
-            return
         settings = frame.settings
         try:
-            max_frame = check_settings(settings)
+            max_frame = self._check_settings(settings)
         except FrameFormatError as error:
             await self._connection_error(error.error_code, str(error))
             return
+        enable_push = getattr(frame, 'enable_push', None)
         if enable_push is not None:
             self._peer_enable_push = bool(enable_push)
         if self._peer_no_rfc7540_priorities is None:
             # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
             self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
+        window = getattr(frame, 'initial_window_size', None)
         if window is not None:
             self._set_peer_initial_window(window)
         if max_frame is not None:
             self.factory.peer_max_frame_size = max_frame
         self.factory.apply_peer_header_table_size(settings)
         await self._send_control(self.factory.settings(ack=True))
+
+    def _check_settings(self, settings) -> int | None:
+        """The last SETTINGS_MAX_FRAME_SIZE, once every entry is valid as
+        processed in order (§6.5.3); otherwise FrameFormatError."""
+        size = None
+        peak = 0
+        for identifier, value in settings:
+            if identifier == 4:
+                if value > _MAX_FLOW_WINDOW:
+                    raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {value}',
+                                           ErrorCodes.FLOW_CONTROL_ERROR)
+                if value > peak:
+                    peak = value
+            elif identifier == 2:
+                if value not in self._ENABLE_PUSH_VALUES:
+                    raise FrameFormatError(f'SETTINGS_ENABLE_PUSH invalid value {value}',
+                                           ErrorCodes.PROTOCOL_ERROR)
+            elif identifier == 5:
+                if not DEFAULT_MAX_FRAME_SIZE <= value <= MAX_FRAME_SIZE:
+                    raise FrameFormatError(f'SETTINGS_MAX_FRAME_SIZE out of range: {value}',
+                                           ErrorCodes.PROTOCOL_ERROR)
+                size = value
+            elif identifier == 9 and value > 1:     # RFC 9218 §2.1
+                raise FrameFormatError(f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {value}',
+                                       ErrorCodes.PROTOCOL_ERROR)
+        # §6.9.2: nor may any entry lift an open stream's window past it; the
+        # largest lifts most, so one scan of the streams judges every entry.
+        if peak and self._stream_window_overflows(peak - self._peer_initial_window_size):
+            raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {peak}',
+                                   ErrorCodes.FLOW_CONTROL_ERROR)
+        return size
 
     def _stream_window_overflows(self, delta: int) -> bool:
         if delta <= 0:

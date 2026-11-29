@@ -36,6 +36,11 @@ metadata; reinstall an editable checkout after changing that version.
   cannot change the value, and a value other than 0 or 1 ends the connection
   with `PROTOCOL_ERROR`. The setting used to be dropped as an unknown
   identifier (BLA-734).
+- HTTP/2: a SETTINGS frame that repeats `SETTINGS_ENABLE_PUSH` or
+  `SETTINGS_INITIAL_WINDOW_SIZE` is refused when any entry is invalid, not only
+  the last (RFC 9113 §6.5.3). So is a `SETTINGS_INITIAL_WINDOW_SIZE` entry
+  that would lift an open stream's window past 2^31-1, even when a later entry
+  lowers it again (BLA-735).
 
 ## [0.83.2] — 2026-11-28
 
