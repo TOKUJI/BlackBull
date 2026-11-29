@@ -1,12 +1,11 @@
 """G1-2: an answer or a close passes, silence fails, a harness fault is no close."""
 from __future__ import annotations
 
-import socket
-
 import pytest
 
 from blackbull.fault_injection.scenario_h1 import ScenarioResult
 from blackbull.fault_injection.scenario_h2_client import ScenarioH2ClientResult
+from tests.harness import free_port
 from tools.security.catalogue_run import judge, run_h1
 
 
@@ -23,9 +22,6 @@ def test_silence_fails(result_cls):
 
 @pytest.mark.asyncio
 async def test_a_harness_fault_is_a_runner_error_not_a_close():
-    sock = socket.socket()
-    sock.bind(('127.0.0.1', 0))
-    port = sock.getsockname()[1]
-    sock.close()
+    port = free_port()
     with pytest.raises(RuntimeError, match='runner'):
         await run_h1('127.0.0.1', port, 'absent_host')
