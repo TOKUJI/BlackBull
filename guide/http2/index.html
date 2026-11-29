@@ -6503,9 +6503,10 @@ curl<span class="w"> </span>--http2<span class="w"> </span>-k<span class="w"> </
 <span class="c1"># Background prefetch, incremental</span>
 curl<span class="w"> </span>--http2<span class="w"> </span>-k<span class="w"> </span>-H<span class="w"> </span><span class="s1">'priority: u=6, i'</span><span class="w"> </span>https://localhost:8443/priority-echo
 </code></pre></div>
-<p>curl converts the <code>priority</code> header to a <code>PRIORITY_UPDATE</code> frame
-when talking HTTP/2 over TLS.  httpx (Python) sends it as a plain
-header; BlackBull parses both forms.</p>
+<p>curl and httpx send it as a request header.  BlackBull does not send
+<code>SETTINGS_NO_RFC7540_PRIORITIES</code>, so a client following RFC 9218 §2.1.1
+stops sending <code>PRIORITY_UPDATE</code> frames once it reads BlackBull's SETTINGS;
+the <code>priority</code> header still reaches the handler.</p>
 <h3 id="what-blackbull-does-not-do-with-priority">What BlackBull does <em>not</em> do with priority<a class="headerlink" href="#what-blackbull-does-not-do-with-priority" title="Permanent link">&para;</a></h3>
 <p>BlackBull's stance is <strong>receive but do not schedule</strong>.  Priority
 signals are accepted, logged at <code>DEBUG</code>, and made available on
