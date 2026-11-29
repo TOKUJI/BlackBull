@@ -14,7 +14,7 @@ from hpack import HPACKError
 from ..env import get_settings
 from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
                                     DataFrameFlags, ErrorCodes, FrameFormatError, FrameTypes,
-                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, peer_max_frame_size)
+                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, check_settings)
 from ..protocol.stream import Stream, StreamState
 from .cap_log import log_cap_hit
 from .rate_window import RateWindow
@@ -77,6 +77,7 @@ class HTTP2Connection:
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
+        self._peer_no_rfc7540_priorities: bool | None = None
         # §5.1 late frames: stream id -> how it closed.  Bounded; an evicted
         # id stays CLOSED, as ended, through the high-water mark of its parity.
         self._closed_streams: dict[int, int] = {}
@@ -247,10 +248,14 @@ class HTTP2Connection:
                     f'field block on stream {open_block.stream_id}')
                 return SKIP
             return self._open_block_stream
-        if ((frame_type in _LENGTH_RULED_TYPES
-                or frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY)
-                and not await self._check_length(frame, frame_type)):
-            return SKIP
+        if frame_type in _LENGTH_RULED_TYPES:
+            if not await self._check_length(frame, frame_type):
+                return SKIP
+        elif frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY:
+            if not await self._check_length(frame, frame_type):
+                return SKIP
+            if frame.end_headers:
+                self._mark_self_dependency(frame)
         if stream_id == 0:
             return None
         # §5.1: the stream by its state.
@@ -421,7 +426,15 @@ class HTTP2Connection:
             # §4.3: hpack may have applied part of the block already.
             await self._undecodable(exc)
             return None
+        if open_block.FrameType() is FrameTypes.HEADERS:
+            self._mark_self_dependency(open_block)
         return open_block
+
+    def _mark_self_dependency(self, block) -> None:
+        """RFC 7540 §5.3.1 for a decoded field block, which the role refuses."""
+        if (block.priority and block.stream_dependency == block.stream_id
+                and not self._peer_no_rfc7540_priorities):
+            block._mark_malformed(f'HEADERS priority self-dependency on stream {block.stream_id}')
 
     async def _open(self, frame, stream) -> None:
         """Open the field block *frame* starts, on *stream* or on none."""
@@ -474,12 +487,15 @@ class HTTP2Connection:
             return
         settings = frame.settings
         try:
-            max_frame = peer_max_frame_size(settings)
+            max_frame = check_settings(settings)
         except FrameFormatError as error:
             await self._connection_error(error.error_code, str(error))
             return
         if enable_push is not None:
             self._peer_enable_push = bool(enable_push)
+        if self._peer_no_rfc7540_priorities is None:
+            # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
+            self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
         if window is not None:
             self._set_peer_initial_window(window)
         if max_frame is not None:
@@ -547,8 +563,8 @@ class HTTP2Connection:
         sender.window_update(increment)
 
     async def on_priority(self, frame) -> None:
-        """§5.3.1: a stream cannot depend on itself."""
-        if frame.dependent_stream == frame.stream_id:
+        """RFC 7540 §5.3.1, unless the peer opted out (RFC 9218 §2.1)."""
+        if frame.dependent_stream == frame.stream_id and not self._peer_no_rfc7540_priorities:
             await self._reset(frame.stream_id, ErrorCodes.PROTOCOL_ERROR)
 
     async def on_rst_stream(self, frame, stream) -> None:

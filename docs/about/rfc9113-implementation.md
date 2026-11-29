@@ -143,7 +143,10 @@ and the HTTP/2 response-validation tests under `tests/unit/client/`.
 ## Priority and push
 
 Validate and discard deprecated PRIORITY dependencies without creating
-persistent nodes. RFC 9218 hints may precede requests but must remain bounded
+persistent nodes. A peer whose first SETTINGS sets
+`SETTINGS_NO_RFC7540_PRIORITIES` to 1 skips that validation (RFC 9218 §2.1); a
+later SETTINGS cannot change it, and a value other than 0 or 1 is a connection
+error. RFC 9218 hints may precede requests but must remain bounded
 by concurrent-stream capacity.
 
 Push permission is connection state and must be checked again at send time.

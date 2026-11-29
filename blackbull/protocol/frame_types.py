@@ -143,7 +143,9 @@ class IncompleteFrameError(FrameFormatError):
         super().__init__(message, ErrorCodes.FRAME_SIZE_ERROR)
 
 
-def peer_max_frame_size(settings) -> int | None:
+def check_settings(settings) -> int | None:
+    """The last SETTINGS_MAX_FRAME_SIZE, once every MAX_FRAME_SIZE and
+    NO_RFC7540_PRIORITIES entry, not only the last, is valid (RFC 9113 §6.5.3)."""
     size = None
     for identifier, value in settings:
         if identifier == 5:
@@ -152,6 +154,10 @@ def peer_max_frame_size(settings) -> int | None:
                     f'SETTINGS_MAX_FRAME_SIZE out of range: {value}',
                     ErrorCodes.PROTOCOL_ERROR)
             size = value
+        elif identifier == 9 and value > 1:     # RFC 9218 §2.1
+            raise FrameFormatError(
+                f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {value}',
+                ErrorCodes.PROTOCOL_ERROR)
     return size
 
 
@@ -257,6 +263,7 @@ class SettingFrame(FrameBase):
         5: 'max_frame_size',
         6: 'max_header_list_size',
         8: 'enable_connect_protocol',
+        9: 'no_rfc7540_priorities',
     }
 
     def __init__(self, length: int, type_, flags: int, stream_id: int, *, data=None, **kwds):
@@ -501,11 +508,6 @@ class Headers(FrameBase):
             if _DEBUG:
                 logger.debug('stream_id=%d stream_dependency=%d priority_weight=%d',
                              self.stream_id, self.stream_dependency, self.priority_weight)
-            # RFC 9113 §5.3.1 — a stream cannot depend on itself.
-            if self.stream_dependency == self.stream_id:
-                self._mark_malformed(
-                    f'HEADERS priority self-dependency on stream {self.stream_id}')
-                # Even rejected streams must update the shared HPACK table.
             remaining -= 5
 
         # raw=True preserves bytes header values.

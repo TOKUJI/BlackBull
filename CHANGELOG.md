@@ -27,6 +27,16 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- HTTP/2: a peer whose first SETTINGS sets `SETTINGS_NO_RFC7540_PRIORITIES` to
+  1 (RFC 9218 §2.1) has its RFC 7540 priority signals ignored: a PRIORITY or
+  HEADERS that makes its stream depend on itself no longer resets the stream,
+  while a PRIORITY whose length is not 5 is still refused. A later SETTINGS
+  cannot change the value, and a value other than 0 or 1 ends the connection
+  with `PROTOCOL_ERROR`. The setting used to be dropped as an unknown
+  identifier (BLA-734).
+
 ## [0.83.2] — 2026-11-28
 
 ### Security
