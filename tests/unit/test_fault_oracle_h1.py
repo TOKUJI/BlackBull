@@ -17,6 +17,7 @@ from blackbull.fault_injection.oracle_h1 import (
     categorize,
     run_scenario,
 )
+from tests.harness import free_port
 
 
 def _response(status: int) -> dict:
@@ -207,10 +208,7 @@ async def test_a_runner_timeout_is_silence_not_rejection(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_refused_connection_is_a_harness_error():
-    sock = socket.socket()
-    sock.bind(('127.0.0.1', 0))
-    port = sock.getsockname()[1]
-    sock.close()
+    port = free_port()
     outcome, _ = await run_scenario('127.0.0.1', port, h1c.Scenario(steps=(_GET, _READ)))
     assert outcome.observed is Observed.ERROR
     assert outcome.exception

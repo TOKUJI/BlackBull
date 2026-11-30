@@ -24,6 +24,7 @@ from websockets.sync.client import connect as connect_websocket
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import FrameTypes, HeaderFrameFlags
 from blackbull.mqtt.messages import MQTTConnack, MQTTConnect, decode_packet, encode_packet
+from tests.harness import free_port
 
 
 # The handoff spawns real subprocesses.  The
@@ -72,14 +73,6 @@ class DroppedReloadEvent(UserWarning):
     machinery cannot fix.  Raised as a warning so it stays visible in CI
     output without blocking a commit.
     """
-
-
-def _free_port() -> int:
-    """Reserve an ephemeral port via a transient bind and immediately release it."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
 
 
 def _get_version(port: int, path='/version', *, tls=False) -> str | None:
@@ -338,17 +331,11 @@ def _write_app(script: Path, port: int, version: str, *, startup_fails=False,
         reason='The child runs with -O, which the execution audit cannot trace.')),
     'console'])
 def test_auto_reload_picks_up_new_code(tmp_path: Path, child_env, entry):
-    port = _free_port()
+    port = free_port()
     script = tmp_path / 'reload_app.py'
-    extra_port = _free_port() if entry == 'listeners' else None
-    while extra_port == port:
-        extra_port = _free_port()
-    raw_port = _free_port() if entry == 'raw' else None
-    while raw_port == port:
-        raw_port = _free_port()
-    mqtt_port = _free_port() if entry == 'mqtt' else None
-    while mqtt_port == port:
-        mqtt_port = _free_port()
+    extra_port = free_port() if entry == 'listeners' else None
+    raw_port = free_port() if entry == 'raw' else None
+    mqtt_port = free_port() if entry == 'mqtt' else None
     layout = dict(extra_port=extra_port, raw_port=raw_port, mqtt_port=mqtt_port)
     _write_app(script, port, 'v1', **layout)
 

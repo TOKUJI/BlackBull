@@ -22,6 +22,7 @@ from blackbull.protocol.rsock import (
     _bind_socket, create_socket, create_dual_stack_sockets, create_unix_socket,
     adopt_listening_fd, _SD_LISTEN_FDS_START,
 )
+from tests.harness import free_port
 
 
 # ---------------------------------------------------------------------------
@@ -189,18 +190,12 @@ class TestCreateDualStackSockets:
 
     def test_all_sockets_share_explicit_port(self):
         """An explicit non-zero port must be shared by all returned sockets."""
-        # Pick any free port by letting the OS assign one first
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(('0.0.0.0', 0))
-        free_port = probe.getsockname()[1]
-        probe.close()
-
-        socks = create_dual_stack_sockets(free_port)
+        port = free_port()
+        socks = create_dual_stack_sockets(port)
         try:
             ports = {s.getsockname()[1] for s in socks}
             assert len(ports) == 1
-            assert free_port in ports
+            assert port in ports
         finally:
             _close_all(socks)
 

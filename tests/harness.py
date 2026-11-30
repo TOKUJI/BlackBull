@@ -259,3 +259,21 @@ def paced(script, pause=asyncio.sleep):
     *script* iterable each time the reader waits, after ``await pause(gap)``;
     EOF once it is exhausted."""
     return _OnDemand(script, pause).reader
+
+
+def free_port() -> int:
+    """A loopback TCP port for a child process to bind.
+
+    It is left in TIME_WAIT: the kernel's own search for a port (``bind`` to 0,
+    a client's ``connect``) skips it, so no parallel test is handed it, while a
+    listener setting SO_REUSEADDR, as every BlackBull listener does, takes it.
+    """
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port)):
+            # The accepted side closes first, so the TIME_WAIT is on *port*.
+            listener.accept()[0].close()
+    return port
