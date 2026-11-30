@@ -143,24 +143,6 @@ class IncompleteFrameError(FrameFormatError):
         super().__init__(message, ErrorCodes.FRAME_SIZE_ERROR)
 
 
-def check_settings(settings) -> int | None:
-    """The last SETTINGS_MAX_FRAME_SIZE, once every MAX_FRAME_SIZE and
-    NO_RFC7540_PRIORITIES entry, not only the last, is valid (RFC 9113 §6.5.3)."""
-    size = None
-    for identifier, value in settings:
-        if identifier == 5:
-            if not DEFAULT_MAX_FRAME_SIZE <= value <= MAX_FRAME_SIZE:
-                raise FrameFormatError(
-                    f'SETTINGS_MAX_FRAME_SIZE out of range: {value}',
-                    ErrorCodes.PROTOCOL_ERROR)
-            size = value
-        elif identifier == 9 and value > 1:     # RFC 9218 §2.1
-            raise FrameFormatError(
-                f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {value}',
-                ErrorCodes.PROTOCOL_ERROR)
-    return size
-
-
 def serialize_field_block(payload: bytes, frame_type: bytes, flags: int,
                           stream_id: int, max_frame_size: int) -> bytes:
     """Serialize one complete field block for an uninterrupted writer handoff."""
