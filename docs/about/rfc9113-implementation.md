@@ -111,8 +111,9 @@ Octets short of a frame header, or of the payload a header declares, raise its
 subclass `IncompleteFrameError` (`FRAME_SIZE_ERROR`).
 Unknown frame types are ignored only outside an open field block.
 RST_STREAM never names an idle stream (§6.4), so a stream error there, such as
-a PRIORITY whose length is not 5 or one that makes its stream depend on itself
-(RFC 7540 §5.3.1), is a connection error with the same code.
+a PRIORITY whose length is not 5 or, unless the peer opted out, one that makes
+its stream depend on itself (RFC 7540 §5.3.1), is a connection error with the
+same code.
 
 A server whose handler has answered a request the peer is still sending
 ends it with RST_STREAM `NO_ERROR` (§8.1), outside the emitted-reset budget.
