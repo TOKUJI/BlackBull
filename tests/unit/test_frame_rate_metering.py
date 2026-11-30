@@ -224,8 +224,9 @@ class TestRapidReset:
         frames = [_settings()]
         for sid in range(1, 2 * _LIMIT, 2):
             frames += [_headers(sid), _rst(sid)]
+        # A malformed PRIORITY on each stream the peer reset: one server reset apiece.
         frames += [_frame(FrameTypes.PRIORITY, 0, sid, b'\x00' * 4)
-                   for sid in range(101, 101 + 2 * _LIMIT, 2)]
+                   for sid in range(1, 2 * _LIMIT, 2)]
         _, sent = await _drive(frames, _working)
         emitted = [f for f in sent if getattr(f, 'FrameType', None)
                    and f.FrameType() == FrameTypes.RST_STREAM]
@@ -275,20 +276,19 @@ class TestEmittedResets:
     async def test_resets_the_server_emits_are_counted(self):
         """A peer that provokes our resets got the churn for free.
 
-        Sending RST_STREAM on an idle stream makes the server answer with
-        its own RST_STREAM; each one cycles a stream slot.  Counting only
-        what the peer sends leaves that path unmetered — and Sprint 103
+        Each reset the server answers with cycles a stream slot.  Counting
+        only what the peer sends leaves that path unmetered — and Sprint 103
         added two more ways to provoke it (the body-size and body-rate
         refusals).
         """
         frames = [_settings()]
-        # A malformed PRIORITY (RFC 9113 §6.3 requires exactly 5 octets) is a
-        # *stream* error, so the server answers each one with its own
-        # RST_STREAM.  The peer sends no resets at all — which is precisely
-        # the blind spot.
-        frames += [_frame(FrameTypes.PRIORITY, 0, sid, b'\x00' * 4)
-                   for sid in range(101, 101 + (_LIMIT + 3) * 2, 2)]
-        actor, sent = await _drive(frames)
+        # A malformed PRIORITY (RFC 9113 §6.3 requires exactly 5 octets) on an
+        # open stream is a *stream* error, so the server answers each one with
+        # its own RST_STREAM.  The peer sends no resets at all — which is
+        # precisely the blind spot.
+        for sid in range(101, 101 + (_LIMIT + 3) * 2, 2):
+            frames += [_headers(sid), _frame(FrameTypes.PRIORITY, 0, sid, b'\x00' * 4)]
+        actor, sent = await _drive(frames, _working)
 
         emitted = [f for f in sent
                    if getattr(f, 'FrameType', None)
@@ -299,9 +299,11 @@ class TestEmittedResets:
             f'{_LIMIT} and the connection survived')
 
     async def test_a_few_emitted_resets_are_not_a_flood(self):
-        frames = [_settings(),
+        frames = [_settings(), _headers(101),
                   _frame(FrameTypes.PRIORITY, 0, 101, b'\x00' * 4)]
-        _, sent = await _drive(frames)
+        _, sent = await _drive(frames, _working)
+        assert any(getattr(f, 'FrameType', None) and f.FrameType() == FrameTypes.RST_STREAM
+                   for f in sent)
         assert ErrorCodes.ENHANCE_YOUR_CALM not in _goaway_codes(sent)
 
 

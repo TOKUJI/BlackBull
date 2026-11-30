@@ -818,35 +818,6 @@ async def test_priority_update_for_closed_stream_creates_no_owner():
     assert _live_ownership(actor) == (0, 0, 0, 0, 0, 0)
 
 
-@pytest.mark.asyncio
-async def test_idle_priority_reset_does_not_close_lower_legal_peer_stream():
-    calls = 0
-
-    async def app(conn, receive, send) -> None:
-        nonlocal calls
-        calls += 1
-        await send(b"ok")
-
-    priority_update = _wire(
-        FrameTypes.PRIORITY_UPDATE, 0, 0, (99).to_bytes(4, "big") + b"u=1"
-    )
-    self_dependent_priority = _wire(
-        FrameTypes.PRIORITY, 0, 99, (99).to_bytes(4, "big") + b"\x00"
-    )
-    actor = _actor(
-        reader=_Reader(priority_update + self_dependent_priority + _headers(1)),
-        app=app,
-    )
-
-    await actor.run()
-
-    assert calls == 1
-    assert actor._closed_streams[99] == 0     # idle when reset: not ignored later
-    assert actor._closed_peer_high_water == 1
-    assert not [
-        frame for frame in _frames(actor) if frame.FrameType() == FrameTypes.GOAWAY
-    ]
-
 
 @pytest.mark.asyncio
 async def test_push_stream_joins_and_leaves_common_ownership_registry():

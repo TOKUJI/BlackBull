@@ -12,8 +12,9 @@ RFC 9113 §5.3 deprecated that prioritisation scheme and BlackBull does not
 implement it — ``Stream.weight`` and ``Stream.parent`` are written by the
 responder and read by nothing.  So the state was not merely unbounded, it
 was never used, and the fix is to stop recording it rather than to cap it.
-What must survive is the frame's *validation*: §5.3.1 makes a stream
-depending on itself a stream error, and h2spec tests exactly that.
+What must survive is the frame's *validation*: RFC 7540 §5.3.1 makes a
+stream depending on itself an error, and h2spec tests exactly that
+(tests/conformance/http2/test_no_reset_on_idle_stream.py).
 
 PRIORITY_UPDATE (RFC 9218 §7.1) reaches the same ``add_child`` on purpose
 — a hint may legitimately arrive before HEADERS — so it keeps its
@@ -25,7 +26,7 @@ import asyncio
 
 import pytest
 
-from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.protocol.frame_types import FrameTypes
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.sender import AsyncioWriter
 
@@ -141,15 +142,6 @@ class TestPriorityFloodHoldsNoState:
 
 
 class TestPriorityValidationSurvives:
-    async def test_a_stream_depending_on_itself_is_a_stream_error(self):
-        """RFC 9113 §5.3.1 — h2spec asserts this; it must not regress."""
-        _actor, sent, _wire = await _drive([_priority(3, depends_on=3)])
-
-        rsts = [f for f in sent if f.FrameType() == FrameTypes.RST_STREAM]
-        assert rsts, 'a stream depending on itself was accepted'
-        assert rsts[0].stream_id == 3
-        assert rsts[0].error_code == ErrorCodes.PROTOCOL_ERROR
-
     async def test_a_normal_priority_is_answered_with_nothing(self):
         _actor, sent, wire = await _drive([_priority(3, depends_on=0)])
         assert not any(f.FrameType() in (FrameTypes.RST_STREAM,

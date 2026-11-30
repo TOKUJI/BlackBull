@@ -41,6 +41,13 @@ metadata; reinstall an editable checkout after changing that version.
   the last (RFC 9113 §6.5.3). So is a `SETTINGS_INITIAL_WINDOW_SIZE` entry
   that would lift an open stream's window past 2^31-1, even when a later entry
   lowers it again (BLA-735).
+- HTTP/2: a stream error on an idle stream now ends the connection with
+  GOAWAY of the same code, on the server and in the client. Examples are a
+  PRIORITY frame whose length is not 5, or one that makes its stream depend
+  on itself from a peer that has not opted out (BLA-734). Before, the
+  endpoint sent RST_STREAM for the idle stream, which RFC 9113 §6.4 forbids
+  and which the h2 library treats as a connection error. On an open stream it
+  is still RST_STREAM (BLA-607).
 
 ## [0.83.2] — 2026-11-28
 

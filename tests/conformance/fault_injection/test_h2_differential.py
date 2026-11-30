@@ -56,10 +56,6 @@ KNOWN_SERVER: dict[tuple[str, str], tuple[Category, str]] = {
     ('request_one_byte_per_write', 'nghttpd'): (_R, 'nghttpd ends a connection whose preface arrives '
                                                     'in pieces (later frames may); RFC 9113 §3.4 '
                                                     'fixes only the octets, and TCP has no boundaries'),
-    ('priority_self_dependency', 'nginx'): (_E, 'BLA-683: BlackBull resets the idle stream, which '
-                                                'RFC 9113 §6.4 forbids; the references send a '
-                                                'connection error'),
-    ('priority_self_dependency', 'nghttpd'): (_E, 'BLA-683, as for nginx'),
 }
 
 
