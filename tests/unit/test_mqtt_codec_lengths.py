@@ -264,7 +264,7 @@ def test_non_minimal_variable_byte_integer_encodings_are_accepted():
     # Subscription Identifier 1 in 2 octets.
     message, consumed = decode_packet(
         packet(MQTTPacketType.PUBLISH, _publish_body(props=b'\x0b\x81\x00')))
-    assert message.properties == {'subscription_identifier': 1}
+    assert message.properties == {'subscription_identifier': [1]}
     assert consumed == 9
 
 

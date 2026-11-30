@@ -48,6 +48,14 @@ metadata; reinstall an editable checkout after changing that version.
   endpoint sent RST_STREAM for the idle stream, which RFC 9113 §6.4 forbids
   and which the h2 library treats as a connection error. On an open stream it
   is still RST_STREAM (BLA-607).
+- MQTT: a Subscription Identifier given in SUBSCRIBE is now sent in every
+  PUBLISH the subscription causes: all matching subscriptions' identifiers in
+  the one copy a client receives, the delivering member's in a Shared
+  Subscription copy, and the subscribing one's in a retained replay (MQTT
+  5.0 §3.3.4). The broker granted the subscription and dropped the
+  identifier. A SUBSCRIBE whose identifier is 0 or appears twice ends the
+  connection with `0x82`, and a CONNECT whose Will Properties carry one is
+  refused with `0x81` (BLA-596).
 
 ## [0.83.2] — 2026-11-28
 

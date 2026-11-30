@@ -402,9 +402,9 @@ class PropertyId(IntEnum):
 
 
 # §2.2.2.2 Table 2-3 — each property's wire type.  A message's ``properties``
-# dict keys a value by the identifier's lower-case name; User Property, the one
-# plural property, collects its (key, value) pairs in order under
-# ``user_properties``.
+# dict keys a value by the identifier's lower-case name.  The repeatable ones
+# hold a list in wire order: User Property its (key, value) pairs under
+# ``user_properties``, Subscription Identifier its integers (§3.3.4).
 _PROPERTY_TYPES: dict[PropertyId, str] = {
     PropertyId.PAYLOAD_FORMAT_INDICATOR: _BYTE,
     PropertyId.MESSAGE_EXPIRY_INTERVAL: _UINT32,
@@ -436,13 +436,13 @@ _PROPERTY_TYPES: dict[PropertyId, str] = {
 }
 _PROPERTY_KEYS = {pid: 'user_properties' if wt == _PAIR else pid.name.lower()
                   for pid, wt in _PROPERTY_TYPES.items()}
+_PLURAL = {PropertyId.USER_PROPERTY, PropertyId.SUBSCRIPTION_IDENTIFIER}
 
-# User Property is the one plural property: its values aggregate in order.
 _PROP_DECODE: dict[int, tuple[str, Callable[[Any, int, int], tuple[Any, int]], bool]] = {
-    int(pid): (_PROPERTY_KEYS[pid], _CODECS[wt][0], wt == _PAIR) for pid, wt in _PROPERTY_TYPES.items()
+    int(pid): (_PROPERTY_KEYS[pid], _CODECS[wt][0], pid in _PLURAL) for pid, wt in _PROPERTY_TYPES.items()
 }
 _PROP_ENCODE: dict[str, tuple[bytes, Callable[[Any], bytes], bool]] = {
-    _PROPERTY_KEYS[pid]: (bytes((pid,)), _CODECS[wt][1], wt == _PAIR)
+    _PROPERTY_KEYS[pid]: (bytes((pid,)), _CODECS[wt][1], pid in _PLURAL)
     for pid, wt in _PROPERTY_TYPES.items()
 }
 
