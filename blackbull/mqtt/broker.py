@@ -831,7 +831,7 @@ class BrokerActor(Actor):
         session = self._session_for(conn)
         if session is None:
             return
-        identifiers = subscribe.properties.get('subscription_identifier', ())
+        identifiers = tuple(subscribe.properties.get('subscription_identifier', ()))
         # §3.8.2.1.2 — at most one, and not 0.
         if len(identifiers) > 1 or 0 in identifiers:
             await self._disconnect(conn, ReasonCode.PROTOCOL_ERROR)
@@ -857,7 +857,7 @@ class BrokerActor(Actor):
                 return
             opts['qos'] = qos
             if identifiers:
-                opts['subscription_identifier'] = identifiers[0]
+                opts['subscription_identifier'] = identifiers
             # §3.8.4 — a SUBSCRIBE for an existing Topic Filter replaces its
             # prior subscription (and its options) rather than adding a second.
             existed = any(s[0] == topic_filter for s in session['subscriptions'])
@@ -1085,7 +1085,7 @@ class BrokerActor(Actor):
                 granted = qos if granted is None else max(granted, qos)
                 rap = rap or bool(opts.get('retain_as_published'))
                 if 'subscription_identifier' in opts:
-                    identifiers += (opts['subscription_identifier'],)
+                    identifiers += opts['subscription_identifier']
             if granted is None:
                 continue
             # §3.3.1.3 Retain As Published — forward the publisher's RETAIN flag
@@ -1104,9 +1104,8 @@ class BrokerActor(Actor):
             # Deliver to the first member that can receive it.
             for conn, session, qos, opts in members[cursor:] + members[:cursor]:
                 rap = bool(opts.get('retain_as_published'))
-                identifiers = (opts['subscription_identifier'],) \
-                    if 'subscription_identifier' in opts else ()
-                if await self._deliver(conn, session, publish, qos, identifiers,
+                if await self._deliver(conn, session, publish, qos,
+                                       opts.get('subscription_identifier', ()),
                                        retain=(rap and publish.retain)):
                     break
 
