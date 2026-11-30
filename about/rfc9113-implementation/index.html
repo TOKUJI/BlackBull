@@ -6133,7 +6133,9 @@ than the window never completes.</p>
 <p>A WINDOW_UPDATE that would raise a window above 2^31-1 is <code>FLOW_CONTROL_ERROR</code>
 (§6.9.1): GOAWAY for the connection window, RST_STREAM for a stream's. A
 SETTINGS_INITIAL_WINDOW_SIZE change that would lift any stream's window past
-it is a connection <code>FLOW_CONTROL_ERROR</code> (§6.9.2).</p>
+it is a connection <code>FLOW_CONTROL_ERROR</code> (§6.9.2). Check each SETTINGS entry as
+it is processed, in order (§6.5.3): a later entry of the same identifier does
+not excuse an invalid one, nor a window change it would undo.</p>
 <p>Use the existing server/client write-timeout owner for credit waits, not
 another timer. Read <code>HTTP2Sender</code>, <code>ConnectionWindow</code> and <code>HTTP2Recipient</code>.</p>
 <h2 id="stream-lifetime-and-error-scope">Stream lifetime and error scope<a class="headerlink" href="#stream-lifetime-and-error-scope" title="Permanent link">&para;</a></h2>
