@@ -452,11 +452,11 @@ class TestSubscriptionIdentifier:
         sub = MQTTSubscribe(
             packet_id=1,
             subscriptions=[('sensors/+/temperature', 1)],
-            properties={'subscription_identifier': 42},
+            properties={'subscription_identifier': [42]},
         )
         wire = encode_packet(sub)
         decoded = decode_packet(wire)
-        assert decoded.properties['subscription_identifier'] == 42
+        assert decoded.properties['subscription_identifier'] == [42]
 
     @pytest.mark.parametrize('topic,payload,packet_id,props,key,value', [
         pytest.param('events/temporary', b'expires soon', 1,
@@ -469,8 +469,11 @@ class TestSubscriptionIdentifier:
                      {'payload_format_indicator': 0}, 'payload_format_indicator', 0,
                      id='payload-format-unspecified'),
         pytest.param('sensors/room1/temperature', b'23.5', 10,
-                     {'subscription_identifier': 42}, 'subscription_identifier', 42,
+                     {'subscription_identifier': [42]}, 'subscription_identifier', [42],
                      id='subscription-identifier'),
+        pytest.param('sensors/room1/temperature', b'23.5', 10,
+                     {'subscription_identifier': [7, 9, 7]}, 'subscription_identifier', [7, 9, 7],
+                     id='subscription-identifiers-repeated-in-order'),
     ])
     def test_publish_with_subscription_identifier(self, mqtt, topic, payload, packet_id, props, key, value):
         """PUBLISH properties round-trip: Message Expiry Interval, Payload

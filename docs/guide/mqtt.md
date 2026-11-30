@@ -117,8 +117,10 @@ messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.
 
-Client PUBLISH packets with a Subscription Identifier are rejected with
-`0x82` (Protocol Error). Because the broker does not support Topic Aliases,
+Client PUBLISH packets with a Subscription Identifier, and SUBSCRIBE packets
+whose Subscription Identifier is 0 or appears twice, are rejected with
+`0x82` (Protocol Error); a CONNECT whose Will Properties carry one is refused
+with `0x81` (Malformed Packet). Because the broker does not support Topic Aliases,
 a nonzero alias is rejected with `0x94` (Topic Alias Invalid). The broker
 discards queued or retained messages whose Message Expiry Interval has elapsed
 and sends the remaining interval on messages delivered before expiry.
@@ -140,7 +142,7 @@ conformance matrix:
 | Area | Support |
 |------|---------|
 | Connection | CONNECT / CONNACK, protocol-level check (rejects non-5 with `0x84`), Clean Start, Session Present |
-| Subscriptions | SUBSCRIBE / SUBACK, UNSUBSCRIBE / UNSUBACK, `+` and `#` wildcards, `$`-topic rules; `No Local`, `Retain As Published`, and `Retain Handling` (0/1/2, §3.3.1.3) options honoured; invalid Topic Filters rejected (`0x8F`) |
+| Subscriptions | SUBSCRIBE / SUBACK, UNSUBSCRIBE / UNSUBACK, `+` and `#` wildcards, `$`-topic rules; `No Local`, `Retain As Published`, and `Retain Handling` (0/1/2, §3.3.1.3) options honoured; a Subscription Identifier is kept with its subscription and sent in every PUBLISH the subscription causes (§3.3.4); invalid Topic Filters rejected (`0x8F`) |
 | Shared subscriptions | `$share/{ShareName}/{filter}` groups (§4.8.2): each matching message goes to exactly **one** connected group member, round-robin — see below |
 | Publish | invalid Topic Names (wildcards / null) rejected (`0x90`), never routed or retained |
 | QoS 0 | fire-and-forget delivery |

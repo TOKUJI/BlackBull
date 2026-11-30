@@ -69,6 +69,8 @@ class TestPropertyIdentifiers:
         assert PropertyId(prop_id).name.lower() == prop_name
         key = 'user_properties' if prop_name == 'user_property' else prop_name
         value, octets = self.SAMPLES[type_cat]
+        if prop_name == 'subscription_identifier':     # repeatable (§3.3.4)
+            value = [value]
         wire = bytes.fromhex(f'{prop_id:02x}{octets}')
         assert encode_properties({key: value}) == bytes([len(wire)]) + wire
         assert decode_properties(bytes([len(wire)]) + wire) == ({key: value}, len(wire) + 1)

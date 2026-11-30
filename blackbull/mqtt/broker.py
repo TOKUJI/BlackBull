@@ -60,17 +60,20 @@ class _TimedPublish:
         self.properties = _ExpiringProperties(packet.properties, deadline)
 
 
-def _delivery_properties(properties, *, track_delivery=False, redrive=False):
+def _delivery_properties(properties, identifiers=(), *, track_delivery=False, redrive=False):
     if not properties:
-        return {}
+        return {'subscription_identifier': list(identifiers)} if identifiers else {}
     if not isinstance(properties, _ExpiringProperties):
-        return dict(properties)
-    remaining = properties.remaining()
-    if not remaining and not redrive:
-        return None
-    outbound = (_ExpiringProperties(properties, properties.deadline)
-                if track_delivery else properties.copy())
-    outbound['message_expiry_interval'] = remaining
+        outbound = dict(properties)
+    else:
+        remaining = properties.remaining()
+        if not remaining and not redrive:
+            return None
+        outbound = (_ExpiringProperties(properties, properties.deadline)
+                    if track_delivery else properties.copy())
+        outbound['message_expiry_interval'] = remaining
+    if identifiers:
+        outbound['subscription_identifier'] = list(identifiers)
     return outbound
 
 
@@ -263,6 +266,7 @@ class _Held:
     publish: Any
     qos: int
     retain: bool
+    identifiers: tuple[int, ...]
 
 
 @dataclass
@@ -671,6 +675,11 @@ class BrokerActor(Actor):
         if connect.properties.get('receive_maximum') == 0:
             await self._refuse(conn, ReasonCode.PROTOCOL_ERROR, limit=limit)
             return
+        # §3.1.3.2 — not a Will Property; delivered, it would name a
+        # subscription of each Will subscriber (§3.3.4).
+        if 'subscription_identifier' in connect.will_properties:
+            await self._refuse(conn, ReasonCode.MALFORMED_PACKET, limit=limit)
+            return
 
         client_id = connect.client_id
         assigned_id = None
@@ -822,6 +831,11 @@ class BrokerActor(Actor):
         session = self._session_for(conn)
         if session is None:
             return
+        identifiers = tuple(subscribe.properties.get('subscription_identifier', ()))
+        # §3.8.2.1.2 — at most one, and not 0.
+        if len(identifiers) > 1 or 0 in identifiers:
+            await self._disconnect(conn, ReasonCode.PROTOCOL_ERROR)
+            return
         reason_codes = []
         options = subscribe.subscription_options or []
         for index, (topic_filter, qos) in enumerate(subscribe.subscriptions):
@@ -842,6 +856,8 @@ class BrokerActor(Actor):
                 await self._disconnect(conn, ReasonCode.PROTOCOL_ERROR)
                 return
             opts['qos'] = qos
+            if identifiers:
+                opts['subscription_identifier'] = identifiers
             # §3.8.4 — a SUBSCRIBE for an existing Topic Filter replaces its
             # prior subscription (and its options) rather than adding a second.
             existed = any(s[0] == topic_filter for s in session['subscriptions'])
@@ -872,15 +888,15 @@ class BrokerActor(Actor):
             retain_handling = int(opts.get('retain_handling', 0))
             if share is None and retain_handling != 2 \
                     and not (retain_handling == 1 and existed):
-                await self._deliver_retained(conn, session, topic_filter, qos)
+                await self._deliver_retained(conn, session, topic_filter, qos, identifiers)
         await self._reply(conn, MQTTSuback(
             packet_id=subscribe.packet_id, reason_codes=reason_codes))
 
-    async def _deliver_retained(self, conn, session, topic_filter, qos) -> None:
+    async def _deliver_retained(self, conn, session, topic_filter, qos, identifiers) -> None:
         self._reap_retained()
         for topic, retained in list(self._retained.items()):
             if topic_matches_filter(topic, topic_filter):
-                await self._deliver(conn, session, retained, qos, retain=True)
+                await self._deliver(conn, session, retained, qos, identifiers, retain=True)
 
     def _prune_share_rotation(self, removed_filters) -> None:
         """§4.8.2 — drop rotation cursors for share groups that no session
@@ -1051,6 +1067,7 @@ class BrokerActor(Actor):
                 continue
             granted = None
             rap = False
+            identifiers = ()
             for topic_filter, qos, opts in session['subscriptions']:
                 share = split_shared(topic_filter)
                 if not _matches_filter(publish.topic, share[1] if share else topic_filter):
@@ -1067,12 +1084,15 @@ class BrokerActor(Actor):
                     continue
                 granted = qos if granted is None else max(granted, qos)
                 rap = rap or bool(opts.get('retain_as_published'))
+                if 'subscription_identifier' in opts:
+                    identifiers += opts['subscription_identifier']
             if granted is None:
                 continue
             # §3.3.1.3 Retain As Published — forward the publisher's RETAIN flag
             # only when a matching subscription requested it; otherwise a routed
             # (non-retained-replay) message always carries RETAIN=0.
-            await self._deliver(conn, session, publish, granted,
+            # [MQTT-3.3.4-4] — the one copy names every subscription it serves.
+            await self._deliver(conn, session, publish, granted, identifiers,
                                 retain=(rap and publish.retain))
         # §4.8.2 — exactly one copy per share group, rotating across the
         # members that are connected right now.  The cursor is normalised
@@ -1085,6 +1105,7 @@ class BrokerActor(Actor):
             for conn, session, qos, opts in members[cursor:] + members[:cursor]:
                 rap = bool(opts.get('retain_as_published'))
                 if await self._deliver(conn, session, publish, qos,
+                                       opts.get('subscription_identifier', ()),
                                        retain=(rap and publish.retain)):
                     break
 
@@ -1130,14 +1151,15 @@ class BrokerActor(Actor):
             props['receive_maximum'] = self._receive_maximum
         return props
 
-    async def _deliver(self, conn, session, publish, granted_qos, *,
+    async def _deliver(self, conn, session, publish, granted_qos, identifiers=(), *,
                        retain=False) -> bool:
-        """One message to one client; False when §3.1.2-25 discarded it
-        for this peer (the shared fan-out then tries another member)."""
+        """One message to one client, naming the subscriptions that caused it
+        (§3.3.4); False when §3.1.2-25 discarded it for this peer (the shared
+        fan-out then tries another member)."""
         peer_limit = self._peer_max_packet_size.get(conn)
         qos = min(publish.qos, granted_qos)
         if qos == 0:
-            properties = _delivery_properties(publish.properties)
+            properties = _delivery_properties(publish.properties, identifiers)
             if properties is None:
                 return True
             # Receive Maximum governs QoS>0 acknowledgements, not writer
@@ -1152,9 +1174,8 @@ class BrokerActor(Actor):
 
         if not self._window[conn].has_room() or not self._has_free_pid(session):
             # Packet ID and Message Expiry Interval have fixed wire widths.
-            properties = publish.properties
-            if (properties and isinstance(properties, _ExpiringProperties)
-                    and properties.deadline <= _message_clock()):
+            properties = _delivery_properties(publish.properties, identifiers)
+            if properties is None:
                 return True
             if peer_limit is not None and not self._fits_peer(
                     peer_limit, Send(packet=MQTTPublish(
@@ -1162,12 +1183,12 @@ class BrokerActor(Actor):
                         packet_id=1, retain=retain,
                         properties=properties))):
                 return False
-            self._enqueue_outbound(session, publish, qos, retain)
+            self._enqueue_outbound(session, publish, qos, retain, identifiers)
             return True
         return await self._send_qos(conn, session, publish, qos, retain,
-                                    peer_limit)
+                                    peer_limit, identifiers)
 
-    def _enqueue_outbound(self, session, publish, qos, retain) -> None:
+    def _enqueue_outbound(self, session, publish, qos, retain, identifiers) -> None:
         """Queue within the outbound bound; refuse newest on overflow without evicting promised messages.
         """
         queue = session['outbound_queue']
@@ -1182,11 +1203,11 @@ class BrokerActor(Actor):
         # without a Packet Identifier (§3.3.2-2), and the identifier belongs to
         # the moment of sending — allocating one now would burn an id from a
         # 65535-wide space for a message that may wait indefinitely.
-        queue.append(_Held(publish=publish, qos=qos, retain=retain))
+        queue.append(_Held(publish=publish, qos=qos, retain=retain, identifiers=identifiers))
 
     async def _send_qos(self, conn, session, publish, qos, retain,
-                        peer_limit) -> bool:
-        properties = _delivery_properties(publish.properties, track_delivery=True)
+                        peer_limit, identifiers) -> bool:
+        properties = _delivery_properties(publish.properties, identifiers, track_delivery=True)
         if properties is None:
             return True
         cursor = session.get('_next_pid', 0) if peer_limit is not None else 0
@@ -1237,7 +1258,7 @@ class BrokerActor(Actor):
                 return
             held = queue.popleft()
             await self._send_qos(conn, session, held.publish, held.qos,
-                                 held.retain, peer_limit)
+                                 held.retain, peer_limit, held.identifiers)
 
     @staticmethod
     def _next_redrive(session, window):
