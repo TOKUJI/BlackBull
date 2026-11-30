@@ -27,16 +27,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness import free_port
+
 
 _STARTUP_DEADLINE_SEC = 15.0
 _REQ_TIMEOUT_SEC = 2.0
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
 
 
 def _get(port: int, path: str) -> bytes | None:
@@ -63,7 +58,7 @@ def _wait_until(predicate, deadline: float, poll: float = 0.1):
 @pytest.mark.timeout(45)
 def test_cli_serves_blackbull_app(tmp_path: Path, child_env):
     """``blackbull module:app`` resolves a BlackBull instance and serves it."""
-    port = _free_port()
+    port = free_port()
     script = tmp_path / 'cli_app.py'
     script.write_text(textwrap.dedent('''
         import blackbull, os, pathlib
@@ -152,7 +147,7 @@ def _get_tls(port: int, path: str) -> bytes | None:
 def test_a_tls_pair_makes_a_named_host_speak_only_https(tmp_path: Path, child_env,
                                                          source, form, workers):
     """A pair from the flags or BLACKBULL_CERT/KEY, a host in --bind: HTTPS there only."""
-    port = _free_port()
+    port = free_port()
     cert, key = str(_CERTS / 'cert.pem'), str(_CERTS / 'key.pem')
     pair = {'BLACKBULL_CERT': cert, 'BLACKBULL_KEY': key} if source == 'environment' else {}
     flags = ['--certfile', cert, '--keyfile', key] if source == 'flags' else []
@@ -279,7 +274,7 @@ def test_cli_serves_raw_asgi_callable(tmp_path: Path, child_env):
     pointing the CLI at ``bench.apps.asgi_app:app`` (a raw ASGI app)
     just like every other peer server.
     """
-    port = _free_port()
+    port = free_port()
     script = tmp_path / 'raw_asgi_app.py'
     script.write_text(textwrap.dedent('''
         import blackbull, os, pathlib
@@ -427,7 +422,7 @@ def _reap(proc: subprocess.Popen) -> subprocess.CompletedProcess:
 
 def _serve_then_signal(tmp_path: Path, body: str,
                        sig: int, child_env) -> subprocess.CompletedProcess:
-    port = _free_port()
+    port = free_port()
     proc = _spawn_server(tmp_path, body, port, child_env)
     proc.send_signal(sig)
     return _reap(proc)
@@ -461,7 +456,7 @@ def test_a_clean_shutdown_hook_still_exits_zero(tmp_path: Path, sig: int, child_
 
 @pytest.mark.timeout(60)
 def test_sigterm_lets_a_request_in_flight_finish(tmp_path: Path, child_env):
-    port = _free_port()
+    port = free_port()
     proc = _spawn_server(tmp_path, 'return', port, child_env)
     pending: list = []
     caller = threading.Thread(
@@ -494,7 +489,7 @@ def _reap_or_kill(proc: subprocess.Popen) -> tuple[subprocess.CompletedProcess, 
 
 @pytest.mark.timeout(90)
 def test_sigterm_during_a_parked_lifespan_startup_still_stops(tmp_path: Path, child_env):
-    port = _free_port()
+    port = free_port()
     marker = tmp_path / 'startup-parked'
     proc = _spawn_server(tmp_path, 'return', port, child_env,
                          {'PARK_STARTUP': '60', 'PARK_STARTUP_MARKER': str(marker)})
@@ -520,7 +515,7 @@ def test_sigterm_during_a_parked_lifespan_startup_still_stops(tmp_path: Path, ch
 @pytest.mark.timeout(90)
 def test_an_applications_sigterm_handler_still_runs_and_sets_the_status(
         tmp_path: Path, child_env):
-    port = _free_port()
+    port = free_port()
     proc = _spawn_server(tmp_path, 'return', port, child_env, {'OWN_SIGTERM_HANDLER': '1'})
     proc.send_signal(signal.SIGTERM)
     done, killed = _reap_or_kill(proc)
@@ -534,7 +529,7 @@ def test_an_applications_sigterm_handler_still_runs_and_sets_the_status(
 @pytest.mark.timeout(90)
 def test_the_shutdown_hook_runs_before_an_applications_sigterm_handler(
         tmp_path: Path, child_env):
-    port = _free_port()
+    port = free_port()
     proc = _spawn_server(tmp_path, 'return', port, child_env, {'OWN_SIGTERM_HANDLER': '1'})
     proc.send_signal(signal.SIGTERM)
     done, killed = _reap_or_kill(proc)
@@ -547,7 +542,7 @@ def test_the_shutdown_hook_runs_before_an_applications_sigterm_handler(
 
 @pytest.mark.timeout(90)
 def test_two_sigterms_run_the_handler_twice_and_the_shutdown_once(tmp_path: Path, child_env):
-    port = _free_port()
+    port = free_port()
     proc = _spawn_server(tmp_path, 'return', port, child_env, {'OWN_SIGTERM_HANDLER': 'stay'})
     pending: list = []
     caller = threading.Thread(

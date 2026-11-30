@@ -29,6 +29,18 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: a peer whose first SETTINGS sets `SETTINGS_NO_RFC7540_PRIORITIES` to
+  1 (RFC 9218 §2.1) has its RFC 7540 priority signals ignored: a PRIORITY or
+  HEADERS that makes its stream depend on itself no longer resets the stream,
+  while a PRIORITY whose length is not 5 is still refused. A later SETTINGS
+  cannot change the value, and a value other than 0 or 1 ends the connection
+  with `PROTOCOL_ERROR`. The setting used to be dropped as an unknown
+  identifier (BLA-734).
+- HTTP/2: a SETTINGS frame that repeats `SETTINGS_ENABLE_PUSH` or
+  `SETTINGS_INITIAL_WINDOW_SIZE` is refused when any entry is invalid, not only
+  the last (RFC 9113 §6.5.3). So is a `SETTINGS_INITIAL_WINDOW_SIZE` entry
+  that would lift an open stream's window past 2^31-1, even when a later entry
+  lowers it again (BLA-735).
 - HTTP/2: a stream error on an idle stream now ends the connection with
   GOAWAY of the same code, on the server and in the client. Examples are a
   PRIORITY frame that makes its stream depend on itself, or one whose length

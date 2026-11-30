@@ -12,9 +12,9 @@ import logging
 from hpack import HPACKError
 
 from ..env import get_settings
-from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
+from ..protocol.frame_types import (DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, MAX_FRAME_SIZE,
                                     DataFrameFlags, ErrorCodes, FrameFormatError, FrameTypes,
-                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags, peer_max_frame_size)
+                                    HeaderFrameFlags, PingFrameFlags, SettingFrameFlags)
 from ..protocol.stream import Stream, StreamState
 from .cap_log import log_cap_hit
 from .rate_window import RateWindow
@@ -77,6 +77,7 @@ class HTTP2Connection:
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
+        self._peer_no_rfc7540_priorities: bool | None = None
         # §5.1 late frames: stream id -> how it closed.  Bounded; an evicted
         # id stays CLOSED, as ended, through the high-water mark of its parity.
         self._closed_streams: dict[int, int] = {}
@@ -257,10 +258,14 @@ class HTTP2Connection:
                     f'field block on stream {open_block.stream_id}')
                 return SKIP
             return self._open_block_stream
-        if ((frame_type in _LENGTH_RULED_TYPES
-                or frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY)
-                and not await self._check_length(frame, frame_type)):
-            return SKIP
+        if frame_type in _LENGTH_RULED_TYPES:
+            if not await self._check_length(frame, frame_type):
+                return SKIP
+        elif frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY:
+            if not await self._check_length(frame, frame_type):
+                return SKIP
+            if frame.end_headers:
+                self._mark_self_dependency(frame)
         if stream_id == 0:
             return None
         # §5.1: the stream by its state.
@@ -431,7 +436,15 @@ class HTTP2Connection:
             # §4.3: hpack may have applied part of the block already.
             await self._undecodable(exc)
             return None
+        if open_block.FrameType() is FrameTypes.HEADERS:
+            self._mark_self_dependency(open_block)
         return open_block
+
+    def _mark_self_dependency(self, block) -> None:
+        """RFC 7540 §5.3.1 for a decoded field block, which the role refuses."""
+        if (block.priority and block.stream_dependency == block.stream_id
+                and not self._peer_no_rfc7540_priorities):
+            block._mark_malformed(f'HEADERS priority self-dependency on stream {block.stream_id}')
 
     async def _open(self, frame, stream) -> None:
         """Open the field block *frame* starts, on *stream* or on none."""
@@ -469,33 +482,54 @@ class HTTP2Connection:
         if frame.flags & SettingFrameFlags.ACK:
             self._settings_acknowledged()
             return
-        enable_push = getattr(frame, 'enable_push', None)
-        if enable_push is not None and enable_push not in self._ENABLE_PUSH_VALUES:
-            await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
-                                         f'SETTINGS_ENABLE_PUSH invalid value {enable_push}')
-            return
-        window = getattr(frame, 'initial_window_size', None)
-        if window is not None and (
-                window > _MAX_FLOW_WINDOW
-                or self._stream_window_overflows(window - self._peer_initial_window_size)):
-            # §6.9.2: also when the change lifts an open stream's window past it.
-            await self._connection_error(ErrorCodes.FLOW_CONTROL_ERROR,
-                                         f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {window}')
-            return
         settings = frame.settings
         try:
-            max_frame = peer_max_frame_size(settings)
+            max_frame = self._check_settings(settings)
         except FrameFormatError as error:
             await self._connection_error(error.error_code, str(error))
             return
+        enable_push = getattr(frame, 'enable_push', None)
         if enable_push is not None:
             self._peer_enable_push = bool(enable_push)
+        if self._peer_no_rfc7540_priorities is None:
+            # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
+            self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
+        window = getattr(frame, 'initial_window_size', None)
         if window is not None:
             self._set_peer_initial_window(window)
         if max_frame is not None:
             self.factory.peer_max_frame_size = max_frame
         self.factory.apply_peer_header_table_size(settings)
         await self._send_control(self.factory.settings(ack=True))
+
+    def _check_settings(self, settings) -> int | None:
+        """The last SETTINGS_MAX_FRAME_SIZE, once every entry is valid as
+        processed in order (§6.5.3); otherwise FrameFormatError."""
+        size = None
+        peak = 0
+        for identifier, value in settings:
+            if identifier == 4:
+                if value > peak:
+                    peak = value
+            elif identifier == 2:
+                if value not in self._ENABLE_PUSH_VALUES:
+                    raise FrameFormatError(f'SETTINGS_ENABLE_PUSH invalid value {value}',
+                                           ErrorCodes.PROTOCOL_ERROR)
+            elif identifier == 5:
+                if not DEFAULT_MAX_FRAME_SIZE <= value <= MAX_FRAME_SIZE:
+                    raise FrameFormatError(f'SETTINGS_MAX_FRAME_SIZE out of range: {value}',
+                                           ErrorCodes.PROTOCOL_ERROR)
+                size = value
+            elif identifier == 9 and value > 1:     # RFC 9218 §2.1
+                raise FrameFormatError(f'SETTINGS_NO_RFC7540_PRIORITIES invalid value {value}',
+                                       ErrorCodes.PROTOCOL_ERROR)
+        # The largest INITIAL_WINDOW_SIZE entry fails whenever any does: above
+        # 2^31-1, or lifting an open stream's window past it (§6.9.2).
+        if peak > _MAX_FLOW_WINDOW or self._stream_window_overflows(
+                peak - self._peer_initial_window_size):
+            raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {peak}',
+                                   ErrorCodes.FLOW_CONTROL_ERROR)
+        return size
 
     def _stream_window_overflows(self, delta: int) -> bool:
         if delta <= 0:
@@ -557,8 +591,8 @@ class HTTP2Connection:
         sender.window_update(increment)
 
     async def on_priority(self, frame) -> None:
-        """RFC 7540 §5.3.1: a stream cannot depend on itself."""
-        if frame.dependent_stream == frame.stream_id:
+        """RFC 7540 §5.3.1, unless the peer opted out (RFC 9218 §2.1)."""
+        if frame.dependent_stream == frame.stream_id and not self._peer_no_rfc7540_priorities:
             await self._stream_error(frame.stream_id, ErrorCodes.PROTOCOL_ERROR)
 
     async def on_rst_stream(self, frame, stream) -> None:

@@ -80,7 +80,9 @@ than the window never completes.
 A WINDOW_UPDATE that would raise a window above 2^31-1 is `FLOW_CONTROL_ERROR`
 (§6.9.1): GOAWAY for the connection window, RST_STREAM for a stream's. A
 SETTINGS_INITIAL_WINDOW_SIZE change that would lift any stream's window past
-it is a connection `FLOW_CONTROL_ERROR` (§6.9.2).
+it is a connection `FLOW_CONTROL_ERROR` (§6.9.2). Check each SETTINGS entry as
+it is processed, in order (§6.5.3): a later entry of the same identifier does
+not excuse an invalid one, nor a window change it would undo.
 
 Use the existing server/client write-timeout owner for credit waits, not
 another timer. Read `HTTP2Sender`, `ConnectionWindow` and `HTTP2Recipient`.
@@ -146,7 +148,10 @@ and the HTTP/2 response-validation tests under `tests/unit/client/`.
 ## Priority and push
 
 Validate and discard deprecated PRIORITY dependencies without creating
-persistent nodes. RFC 9218 hints may precede requests but must remain bounded
+persistent nodes. A peer whose first SETTINGS sets
+`SETTINGS_NO_RFC7540_PRIORITIES` to 1 skips that validation (RFC 9218 §2.1); a
+later SETTINGS cannot change it, and a value other than 0 or 1 is a connection
+error. RFC 9218 hints may precede requests but must remain bounded
 by concurrent-stream capacity.
 
 Push permission is connection state and must be checked again at send time.

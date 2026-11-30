@@ -13,6 +13,7 @@ import pytest
 
 from blackbull.client import HTTP2Client
 from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.server.sender import HTTP2Sender
 from tests.caps._drive import _h2_answer, h2_request, make_app
 from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
 from tests.harness import peer, read_h2_frame, served
@@ -55,6 +56,15 @@ RULES: dict[str, tuple[tuple[bytes, ...], str]] = {
                                   'GOAWAY FRAME_SIZE_ERROR'),
     'settings-enable-push-not-boolean': ((F(SETTINGS, 0, 0, setting(2, 2)),),
                                          'GOAWAY PROTOCOL_ERROR'),
+    # §6.5.3: the entries are processed in order, so an earlier one counts too
+    'settings-enable-push-not-boolean-then-boolean': (
+        (F(SETTINGS, 0, 0, setting(2, 2) + setting(2, 0)),), 'GOAWAY PROTOCOL_ERROR'),
+    'settings-window-too-large-then-not': (
+        (F(SETTINGS, 0, 0, setting(4, 2**31) + setting(4, 65535)),), 'GOAWAY FLOW_CONTROL_ERROR'),
+    'settings-delta-overflows-a-stream-then-not': (
+        (F(WU, 0, 1, u32(2**31 - 1 - 65535)),
+         F(SETTINGS, 0, 0, setting(4, 65536) + setting(4, 65535))),
+        'GOAWAY FLOW_CONTROL_ERROR'),
     'settings-window-at-the-maximum': ((F(SETTINGS, 0, 0, setting(4, 2**31 - 1)),), 'ignored'),
     'settings-delta-reaches-the-maximum': (
         (F(WU, 0, 1, u32(2**31 - 1 - 65536)), F(SETTINGS, 0, 0, setting(4, 65536))),
@@ -67,6 +77,14 @@ RULES: dict[str, tuple[tuple[bytes, ...], str]] = {
     'settings-frame-size-too-small': ((F(SETTINGS, 0, 0, setting(5, 16383)),),
                                       'GOAWAY PROTOCOL_ERROR'),
     'settings-unknown-identifier': ((F(SETTINGS, 0, 0, setting(0x99, 1)),), 'ignored'),
+    # RFC 9218 §2.1: the first SETTINGS fixed SETTINGS_NO_RFC7540_PRIORITIES at 0
+    'settings-no-rfc7540-priorities-not-boolean': ((F(SETTINGS, 0, 0, setting(9, 2)),),
+                                                   'GOAWAY PROTOCOL_ERROR'),
+    'settings-no-rfc7540-priorities-not-boolean-then-boolean': (
+        (F(SETTINGS, 0, 0, setting(9, 2) + setting(9, 1)),), 'GOAWAY PROTOCOL_ERROR'),
+    'settings-no-rfc7540-priorities-after-the-first': (
+        (F(SETTINGS, 0, 0, setting(9, 1)), F(PRIO, 0, 1, u32(1) + b'\x10')),
+        'RST_STREAM PROTOCOL_ERROR'),
     # §6.7
     'ping-on-a-stream': ((F(PING, 0, 1, b'\x00' * 8),), 'GOAWAY PROTOCOL_ERROR'),
     'ping-bad-length': ((F(PING, 0, 0, b'\x00' * 7),), 'GOAWAY FRAME_SIZE_ERROR'),
@@ -275,3 +293,41 @@ async def test_the_server_answers(frames, answer):
 @pytest.mark.parametrize('frames,answer', RULES.values(), ids=RULES.keys())
 async def test_the_client_answers(frames, answer):
     assert await as_client(frames, answer.count(',') + 1) == answer
+
+
+#: SETTINGS_ENABLE_PUSH entries -> the server's answer, the client's (§6.5.2:
+#: only a client may announce 1)
+ENABLE_PUSH_ONE = {
+    'one': (setting(2, 1), 'ignored', 'GOAWAY PROTOCOL_ERROR'),
+    'one-then-zero': (setting(2, 1) + setting(2, 0), 'ignored', 'GOAWAY PROTOCOL_ERROR'),
+}
+
+
+@pytest.mark.parametrize('entries,server,client', ENABLE_PUSH_ONE.values(),
+                         ids=ENABLE_PUSH_ONE.keys())
+async def test_enable_push_one_by_role(entries, server, client):
+    frames = (F(SETTINGS, 0, 0, entries),)
+    assert (await as_server(frames), await as_client(frames)) == (server, client)
+
+
+async def test_the_stream_windows_read_for_a_settings_frame_do_not_grow_with_its_entries(
+        monkeypatch):
+    """§6.9.2 judges every SETTINGS_INITIAL_WINDOW_SIZE entry, yet a frame of
+    thousands of them must not read the open streams' windows once per entry."""
+    slot = HTTP2Sender.__dict__['stream_window_size']
+    reads: list[HTTP2Sender] = []
+
+    def read(sender):
+        reads.append(sender)
+        return slot.__get__(sender)
+
+    monkeypatch.setattr(HTTP2Sender, 'stream_window_size', property(read, slot.__set__))
+    opens = tuple(h2_request(sid) for sid in range(3, 100, 2))
+
+    async def reads_for(count: int) -> int:
+        reads.clear()
+        entries = b''.join(setting(4, 65536 + i) for i in range(count))
+        assert await as_server((*opens, F(SETTINGS, 0, 0, entries))) == 'ignored'
+        return len(reads)
+
+    assert await reads_for(2730) == await reads_for(1)

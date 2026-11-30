@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import http.client
 import signal
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from tests.harness import free_port
 
 _APP = '''
 import os
@@ -40,12 +41,6 @@ async def _flush():
 '''
 
 _CLI_ENTRY = 'from blackbull.cli import main; raise SystemExit(main())'
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
 
 
 def _get(port: int, path: str) -> bytes | None:
@@ -98,7 +93,7 @@ def _stop(proc: subprocess.Popen, log_path: Path) -> None:
 
 @pytest.mark.timeout(60)
 def test_a_clean_shutdown_of_all_workers_exits_zero(tmp_path, child_env):
-    port = _free_port()
+    port = free_port()
     proc, log_path = _spawn_master(tmp_path, 'return', port, child_env)
     _stop(proc, log_path)
     assert proc.returncode == 0, log_path.read_text()[-2000:]
@@ -106,7 +101,7 @@ def test_a_clean_shutdown_of_all_workers_exits_zero(tmp_path, child_env):
 
 @pytest.mark.timeout(60)
 def test_a_failed_worker_cleanup_fails_the_master(tmp_path, child_env):
-    port = _free_port()
+    port = free_port()
     proc, log_path = _spawn_master(
         tmp_path, "raise RuntimeError('flush to disk failed')", port, child_env)
     _stop(proc, log_path)
@@ -116,7 +111,7 @@ def test_a_failed_worker_cleanup_fails_the_master(tmp_path, child_env):
 
 @pytest.mark.timeout(60)
 def test_a_respawned_worker_does_not_fail_the_master(tmp_path, child_env):
-    port = _free_port()
+    port = free_port()
     proc, log_path = _spawn_master(tmp_path, 'return', port, child_env)
     before = {_get(port, '/pid') for _ in range(20)}
     _get(port, '/crash')  # the worker taking it dies; the master respawns
@@ -132,7 +127,7 @@ def test_a_respawned_worker_does_not_fail_the_master(tmp_path, child_env):
 
 @pytest.mark.timeout(60)
 def test_the_same_judgment_applies_under_reload(tmp_path, child_env):
-    port = _free_port()
+    port = free_port()
     proc, log_path = _spawn_master(
         tmp_path, "raise RuntimeError('flush to disk failed')", port,
         child_env, reload=True)
