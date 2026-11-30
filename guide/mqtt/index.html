@@ -6244,8 +6244,10 @@ the connection with <code>0x95</code>. The limit belongs to the connection: queu
 messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.</p>
-<p>Client PUBLISH packets with a Subscription Identifier are rejected with
-<code>0x82</code> (Protocol Error). Because the broker does not support Topic Aliases,
+<p>Client PUBLISH packets with a Subscription Identifier, and SUBSCRIBE packets
+whose Subscription Identifier is 0 or appears twice, are rejected with
+<code>0x82</code> (Protocol Error); a CONNECT whose Will Properties carry one is refused
+with <code>0x81</code> (Malformed Packet). Because the broker does not support Topic Aliases,
 a nonzero alias is rejected with <code>0x94</code> (Topic Alias Invalid). The broker
 discards queued or retained messages whose Message Expiry Interval has elapsed
 and sends the remaining interval on messages delivered before expiry.</p>
@@ -6273,7 +6275,7 @@ conformance matrix:</p>
 </tr>
 <tr>
 <td>Subscriptions</td>
-<td>SUBSCRIBE / SUBACK, UNSUBSCRIBE / UNSUBACK, <code>+</code> and <code>#</code> wildcards, <code>$</code>-topic rules; <code>No Local</code>, <code>Retain As Published</code>, and <code>Retain Handling</code> (0/1/2, §3.3.1.3) options honoured; invalid Topic Filters rejected (<code>0x8F</code>)</td>
+<td>SUBSCRIBE / SUBACK, UNSUBSCRIBE / UNSUBACK, <code>+</code> and <code>#</code> wildcards, <code>$</code>-topic rules; <code>No Local</code>, <code>Retain As Published</code>, and <code>Retain Handling</code> (0/1/2, §3.3.1.3) options honoured; a Subscription Identifier is kept with its subscription and sent in every PUBLISH the subscription causes (§3.3.4); invalid Topic Filters rejected (<code>0x8F</code>)</td>
 </tr>
 <tr>
 <td>Shared subscriptions</td>
