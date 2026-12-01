@@ -6303,15 +6303,15 @@ conformance matrix:</p>
 </tr>
 <tr>
 <td>Will (LWT)</td>
-<td>delivered on abnormal disconnect; suppressed on a normal <code>DISCONNECT</code> (<code>0x00</code>)</td>
+<td>published after an abnormal disconnect once its Will Delay Interval has elapsed or its session has ended, whichever is first; withdrawn by a normal <code>DISCONNECT</code> (<code>0x00</code>) or by a reconnect that resumes the session (Clean Start 0) within the delay (§3.1.3.2.2); a Will still pending when the broker stops is not published</td>
 </tr>
 <tr>
 <td>Keep-alive</td>
-<td>PINGREQ / PINGRESP; an idle connection is closed (Will fired) at 1.5× the negotiated Keep Alive (§3.1.2.10)</td>
+<td>PINGREQ / PINGRESP; an idle connection is closed as an abnormal disconnect at 1.5× the negotiated Keep Alive (§3.1.2.10)</td>
 </tr>
 <tr>
 <td>Session takeover</td>
-<td>a second CONNECT for a live Client Identifier disconnects the prior connection with <code>0x8E</code> (§3.1.4)</td>
+<td>a second CONNECT for a live Client Identifier disconnects the prior connection with <code>0x8E</code> (§3.1.4); the prior connection's Will is published unless the new CONNECT resumes the session within its Will Delay Interval</td>
 </tr>
 <tr>
 <td>Client Identifier</td>

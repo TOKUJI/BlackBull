@@ -7126,7 +7126,7 @@ the held message and answers with PUBCOMP.</p>
 
 
 
-        <p>A client's connection is ending (<code>graceful=False</code> fires its Will).</p>
+        <p>A client's connection is ending (<code>graceful=False</code> keeps its Will due).</p>
 <p><code>session_expiry_interval</code> carries the property of the same name from
 the client's DISCONNECT (§3.14.2.2.2), which may shorten — but never
 lengthen — what its CONNECT declared.  <code>None</code> means the packet did
