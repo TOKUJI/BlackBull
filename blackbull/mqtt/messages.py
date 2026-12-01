@@ -9,18 +9,6 @@ from typing import Any, Callable, ClassVar, NamedTuple
 
 
 # ===========================================================================
-# Exceptions
-# ===========================================================================
-
-class MQTTDecodeError(ValueError):
-    """A buffer could not be decoded as a valid MQTT control packet."""
-
-
-class IncompletePacket(Exception):
-    """The buffer does not yet hold a complete packet — read more bytes."""
-
-
-# ===========================================================================
 # §2.1.1 Table 2-1 — Control packet types
 # ===========================================================================
 
@@ -243,6 +231,25 @@ class MQTTReasonCode(int):
 
 
 # ===========================================================================
+# Exceptions
+# ===========================================================================
+
+class MQTTDecodeError(ValueError):
+    """A buffer could not be decoded as a valid MQTT control packet."""
+    reason_code = ReasonCode.MALFORMED_PACKET
+
+
+class MQTTProtocolError(MQTTDecodeError):
+    """A packet that decodes but breaks a rule the specification calls a
+    Protocol Error."""
+    reason_code = ReasonCode.PROTOCOL_ERROR
+
+
+class IncompletePacket(Exception):
+    """The buffer does not yet hold a complete packet — read more bytes."""
+
+
+# ===========================================================================
 # §1.5 — Field codecs
 # ===========================================================================
 # Each reader is ``(data, pos, end) -> (value, pos after it)`` and raises
@@ -437,10 +444,20 @@ _PROPERTY_TYPES: dict[PropertyId, str] = {
 _PROPERTY_KEYS = {pid: 'user_properties' if wt == _PAIR else pid.name.lower()
                   for pid, wt in _PROPERTY_TYPES.items()}
 _PLURAL = {PropertyId.USER_PROPERTY, PropertyId.SUBSCRIPTION_IDENTIFIER}
-
-_PROP_DECODE: dict[int, tuple[str, Callable[[Any, int, int], tuple[Any, int]], bool]] = {
-    int(pid): (_PROPERTY_KEYS[pid], _CODECS[wt][0], pid in _PLURAL) for pid, wt in _PROPERTY_TYPES.items()
+# Table 2-4 — a value outside these is a Protocol Error.
+_BOUNDS = {
+    PropertyId.SUBSCRIPTION_IDENTIFIER: (1, 268_435_455),
+    PropertyId.RECEIVE_MAXIMUM: (1, 65_535),
+    PropertyId.MAXIMUM_PACKET_SIZE: (1, 0xFFFF_FFFF),
+    PropertyId.REQUEST_PROBLEM_INFORMATION: (0, 1),
+    PropertyId.REQUEST_RESPONSE_INFORMATION: (0, 1),
+    PropertyId.MAXIMUM_QOS: (0, 1),
+    PropertyId.RETAIN_AVAILABLE: (0, 1),
+    PropertyId.WILDCARD_SUBSCRIPTION_AVAILABLE: (0, 1),
+    PropertyId.SUBSCRIPTION_IDENTIFIER_AVAILABLE: (0, 1),
+    PropertyId.SHARED_SUBSCRIPTION_AVAILABLE: (0, 1),
 }
+
 _PROP_ENCODE: dict[str, tuple[bytes, Callable[[Any], bytes], bool]] = {
     _PROPERTY_KEYS[pid]: (bytes((pid,)), _CODECS[wt][1], pid in _PLURAL)
     for pid, wt in _PROPERTY_TYPES.items()
@@ -465,32 +482,56 @@ def encode_properties(properties: dict[str, Any]) -> bytes:
     return encode_variable_byte_integer(len(body)) + body
 
 
-def _read_properties(data, pos, end):
-    length, pos = decode_variable_byte_integer(data, pos, end)
-    stop = pos + length
-    if stop > end:
-        raise IncompletePacket('Properties body truncated')
-    props: dict[str, Any] = {}
-    try:
-        while pos < stop:
-            entry = _PROP_DECODE.get(data[pos])
-            if entry is None:
-                raise MQTTDecodeError(f'Unknown property identifier 0x{data[pos]:02X}')
-            key, read, plural = entry
-            value, pos = read(data, pos + 1, stop)
-            if plural:
-                props.setdefault(key, []).append(value)
-            else:
-                props[key] = value
-    except IncompletePacket as exc:
-        raise MQTTDecodeError(_CROSSING) from exc
-    return props, stop
+def _properties(*allowed: PropertyId, repeatable: tuple[PropertyId, ...] = ()):
+    """§2.2.2 — the reader of a properties field whose packet allows *allowed*
+    (Table 2-4) and may repeat *repeatable*; User Property is both everywhere.
+    Any other identifier is a Malformed Packet; a repeat not allowed, a value
+    out of bounds, or Authentication Data without a Method, a Protocol Error."""
+    allowed_ids = {PropertyId.USER_PROPERTY, *allowed}
+    repeated = {PropertyId.USER_PROPERTY, *repeatable}
+    table = {int(pid): (_PROPERTY_KEYS[pid], _CODECS[_PROPERTY_TYPES[pid]][0], pid in _PLURAL,
+                        pid in repeated, _BOUNDS.get(pid)) for pid in allowed_ids}
+    pairs_auth = PropertyId.AUTHENTICATION_DATA in allowed_ids
+
+    def read(data, pos, end):
+        length, pos = decode_variable_byte_integer(data, pos, end)
+        if not length:
+            return {}, pos
+        stop = pos + length
+        if stop > end:
+            raise IncompletePacket('Properties body truncated')
+        props: dict[str, Any] = {}
+        try:
+            while pos < stop:
+                entry = table.get(data[pos])
+                if entry is None:
+                    raise MQTTDecodeError(f'property 0x{data[pos]:02X} is not valid in this packet')
+                key, read_value, plural, repeatable_here, bounds = entry
+                value, pos = read_value(data, pos + 1, stop)
+                if bounds is not None and not bounds[0] <= value <= bounds[1]:
+                    raise MQTTProtocolError(f'{key} {value} is out of range')
+                if key not in props:
+                    props[key] = [value] if plural else value
+                elif repeatable_here:
+                    props[key].append(value)
+                else:
+                    raise MQTTProtocolError(f'{key} appears more than once')
+        except IncompletePacket as exc:
+            raise MQTTDecodeError(_CROSSING) from exc
+        if pairs_auth and 'authentication_data' in props and 'authentication_method' not in props:
+            raise MQTTProtocolError('Authentication Data without an Authentication Method')
+        return props, stop
+
+    return read
+
+
+_ANY_PROPERTIES = _properties(*_PROPERTY_TYPES, repeatable=tuple(_PLURAL))
 
 
 def decode_properties(data: bytes) -> tuple[dict[str, Any], int]:
     """§2.2.2 — Decode the properties block *data* starts with; return
     ``(props, consumed)``, the Property Length prefix included."""
-    return _read_properties(data, 0, len(data))
+    return _ANY_PROPERTIES(data, 0, len(data))
 
 
 # ===========================================================================
@@ -932,12 +973,15 @@ class _ConnectHeader:
         if not flags & _PASSWORD:
             fields['password'] = None
         fields['clean_start'] = bool(flags & _CLEAN_START)
-        fields['will_qos'] = flags >> WILL_QOS_SHIFT & WILL_QOS_MASK
+        will_qos = fields['will_qos'] = flags >> WILL_QOS_SHIFT & WILL_QOS_MASK
         fields['will_retain'] = bool(flags & _WILL_RETAIN)
+        # §3.1.2.6 Will QoS 3; [MQTT-3.1.2-11], [MQTT-3.1.2-13] QoS or Retain without a Will.
+        if will_qos == 3 or not flags & _WILL and flags & (_WILL_QOS | _WILL_RETAIN):
+            raise MQTTDecodeError(f'CONNECT flags 0x{flags:02X} are malformed')
         fields['keep_alive'] = data[pos + 2] << 8 | data[pos + 3]
         pos += 4
         if fields['proto_level'] >= _V5_LEVEL:
-            fields['properties'], pos = _read_properties(data, pos, end)
+            fields['properties'], pos = _CONNECT_PROPERTIES(data, pos, end)
         return pos
 
 
@@ -968,6 +1012,7 @@ _MQTT_PROTOCOL_NAME = _encode_utf8('MQTT')
 _CLEAN_START, _WILL, _WILL_RETAIN, _PASSWORD, _USERNAME = map(int, (
     ConnectFlags.CLEAN_START, ConnectFlags.WILL_FLAG, ConnectFlags.WILL_RETAIN,
     ConnectFlags.PASSWORD, ConnectFlags.USERNAME))
+_WILL_QOS = WILL_QOS_MASK << WILL_QOS_SHIFT
 _DUP, _RETAIN = int(PublishFlagBits.DUP), int(PublishFlagBits.RETAIN)
 _NO_LOCAL, _RETAIN_AS_PUBLISHED = map(int, (
     SubscriptionOptions.NO_LOCAL, SubscriptionOptions.RETAIN_AS_PUBLISHED))
@@ -987,7 +1032,29 @@ def _read_session_present(data, pos, end):
 
 
 _TEXT = _CODECS[_UTF8]
-_PROPS = (_read_properties, encode_properties)
+P = PropertyId
+_MESSAGE = (P.PAYLOAD_FORMAT_INDICATOR, P.MESSAGE_EXPIRY_INTERVAL, P.CONTENT_TYPE,
+            P.RESPONSE_TOPIC, P.CORRELATION_DATA)
+_AUTH = (P.AUTHENTICATION_METHOD, P.AUTHENTICATION_DATA)
+# Table 2-4 — which properties each packet, and the Will, may carry.
+_CONNECT_PROPERTIES = _properties(
+    P.SESSION_EXPIRY_INTERVAL, *_AUTH, P.REQUEST_PROBLEM_INFORMATION,
+    P.REQUEST_RESPONSE_INFORMATION, P.RECEIVE_MAXIMUM, P.TOPIC_ALIAS_MAXIMUM, P.MAXIMUM_PACKET_SIZE)
+_WILL_PROPERTIES = _properties(*_MESSAGE, P.WILL_DELAY_INTERVAL)
+_CONNACK_PROPERTIES = _properties(
+    P.SESSION_EXPIRY_INTERVAL, P.ASSIGNED_CLIENT_IDENTIFIER, P.SERVER_KEEP_ALIVE, *_AUTH,
+    P.RESPONSE_INFORMATION, P.SERVER_REFERENCE, P.REASON_STRING, P.RECEIVE_MAXIMUM,
+    P.TOPIC_ALIAS_MAXIMUM, P.MAXIMUM_QOS, P.RETAIN_AVAILABLE, P.MAXIMUM_PACKET_SIZE,
+    P.WILDCARD_SUBSCRIPTION_AVAILABLE, P.SUBSCRIPTION_IDENTIFIER_AVAILABLE,
+    P.SHARED_SUBSCRIPTION_AVAILABLE)
+_PUBLISH_PROPERTIES = _properties(*_MESSAGE, P.SUBSCRIPTION_IDENTIFIER, P.TOPIC_ALIAS,
+                                  repeatable=(P.SUBSCRIPTION_IDENTIFIER,))
+_ACK_PROPERTIES = _properties(P.REASON_STRING)
+_SUBSCRIBE_PROPERTIES = _properties(P.SUBSCRIPTION_IDENTIFIER)
+_UNSUBSCRIBE_PROPERTIES = _properties()
+_DISCONNECT_PROPERTIES = _properties(P.SESSION_EXPIRY_INTERVAL, P.SERVER_REFERENCE, P.REASON_STRING)
+_AUTH_PROPERTIES = _properties(*_AUTH, P.REASON_STRING)
+del P
 _PID = (_read_packet_id, lambda v: int(v or 0).to_bytes(2, 'big'))
 # An absent reason (DISCONNECT, AUTH) is written as 0 when properties follow.
 _REASON = (_read_u8, lambda v: bytes((int(v or 0) & 0xFF,)))
@@ -999,8 +1066,14 @@ _WILL_V5 = (lambda m: m.will_topic is not None and m.proto_level >= _V5_LEVEL,
 _WITH_QOS = (lambda m: m.qos > 0, lambda f: f['qos'] > 0)
 
 # §3.4.2.1, §3.14.2.1, §3.15.2.1 — read while the packet has bytes left.
-_REASON_TAIL = (_Field('reason_code', *_REASON), _Field('properties', *_PROPS))
-_PACKET_ID, _PROPERTIES = _Field('packet_id', *_PID), _Field('properties', *_PROPS)
+def _reason_tail(properties):
+    return _Field('reason_code', *_REASON), _Field('properties', properties, encode_properties)
+
+
+_ACK_TAIL = _reason_tail(_ACK_PROPERTIES)
+
+
+_PACKET_ID = _Field('packet_id', *_PID)
 
 
 def _nothing_to_say(m: 'MQTTMessage') -> bool:
@@ -1013,7 +1086,7 @@ _LAYOUTS: tuple[tuple[type, Any, tuple, tuple, Callable[[Any], bool] | None], ..
     (MQTTConnect, 0, (
         _ConnectHeader(),
         _Field('client_id', *_TEXT),
-        _If(_WILL_V5, 'will_properties', *_PROPS),
+        _If(_WILL_V5, 'will_properties', _WILL_PROPERTIES, encode_properties),
         _Flagged('will_topic', 'will_topic', *_TEXT),
         _Flagged('will_topic', 'will_payload', _read_binary, lambda v: _encode_binary(v or b'')),
         _Flagged('username', 'username', *_TEXT),
@@ -1021,23 +1094,29 @@ _LAYOUTS: tuple[tuple[type, Any, tuple, tuple, Callable[[Any], bool] | None], ..
             v.encode('utf-8') if isinstance(v, str) else v)),
     ), (), None),
     (MQTTConnack, 0, (_Field('session_present', _read_session_present, lambda v: bytes((int(v),))),
-                      _Field('reason_code', *_REASON), _PROPERTIES), (), None),
-    (MQTTPublish, _PublishFlags, (_Field('topic', *_TEXT), _If(_WITH_QOS, 'packet_id', *_PID),
-                                  _PROPERTIES, _Field('payload', *_REST)), (), None),
-    (MQTTPuback, 0, (_PACKET_ID,), _REASON_TAIL, None),
-    (MQTTPubrec, 0, (_PACKET_ID,), _REASON_TAIL, None),
-    (MQTTPubrel, RESERVED_FLAGS_0010, (_PACKET_ID,), _REASON_TAIL, None),
-    (MQTTPubcomp, 0, (_PACKET_ID,), _REASON_TAIL, None),
-    (MQTTSubscribe, RESERVED_FLAGS_0010,
-     (_PACKET_ID, _PROPERTIES, _Subscriptions('subscriptions', None, None)), (), None),
-    (MQTTSuback, 0, (_PACKET_ID, _PROPERTIES, _Octets('reason_codes', None, None)), (), None),
-    (MQTTUnsubscribe, RESERVED_FLAGS_0010, (_PACKET_ID, _PROPERTIES, _Repeated('topics', *_TEXT)),
+                      _Field('reason_code', *_REASON), _Field('properties', _CONNACK_PROPERTIES, encode_properties)),
      (), None),
-    (MQTTUnsuback, 0, (_PACKET_ID, _PROPERTIES, _Octets('reason_codes', None, None)), (), None),
+    (MQTTPublish, _PublishFlags, (_Field('topic', *_TEXT), _If(_WITH_QOS, 'packet_id', *_PID),
+                                  _Field('properties', _PUBLISH_PROPERTIES, encode_properties),
+                                  _Field('payload', *_REST)), (), None),
+    (MQTTPuback, 0, (_PACKET_ID,), _ACK_TAIL, None),
+    (MQTTPubrec, 0, (_PACKET_ID,), _ACK_TAIL, None),
+    (MQTTPubrel, RESERVED_FLAGS_0010, (_PACKET_ID,), _ACK_TAIL, None),
+    (MQTTPubcomp, 0, (_PACKET_ID,), _ACK_TAIL, None),
+    (MQTTSubscribe, RESERVED_FLAGS_0010,
+     (_PACKET_ID, _Field('properties', _SUBSCRIBE_PROPERTIES, encode_properties),
+      _Subscriptions('subscriptions', None, None)), (), None),
+    (MQTTSuback, 0, (_PACKET_ID, _Field('properties', _ACK_PROPERTIES, encode_properties),
+                     _Octets('reason_codes', None, None)), (), None),
+    (MQTTUnsubscribe, RESERVED_FLAGS_0010,
+     (_PACKET_ID, _Field('properties', _UNSUBSCRIBE_PROPERTIES, encode_properties), _Repeated('topics', *_TEXT)),
+     (), None),
+    (MQTTUnsuback, 0, (_PACKET_ID, _Field('properties', _ACK_PROPERTIES, encode_properties),
+                       _Octets('reason_codes', None, None)), (), None),
     (MQTTPingreq, 0, (), (), None),
     (MQTTPingresp, 0, (), (), None),
-    (MQTTDisconnect, 0, (), _REASON_TAIL, _nothing_to_say),
-    (MQTTAuth, 0, (), _REASON_TAIL, _nothing_to_say),
+    (MQTTDisconnect, 0, (), _reason_tail(_DISCONNECT_PROPERTIES), _nothing_to_say),
+    (MQTTAuth, 0, (), _reason_tail(_AUTH_PROPERTIES), _nothing_to_say),
 )
 # (class, first byte without header flags, fixed flags or None, PUBLISH's header, ...)
 _PACKETS = tuple(

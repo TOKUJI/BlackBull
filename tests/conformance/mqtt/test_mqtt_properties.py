@@ -56,6 +56,10 @@ class TestPropertyIdentifiers:
         'Binary Data': (b'\x00', '000100'),
         'UTF-8 String Pair': ([('k', 'v')], '00016b000176'),
     }
+    # Byte properties whose only values are 0 and 1.
+    BOOLEAN = {'request_problem_information', 'request_response_information', 'maximum_qos',
+               'retain_available', 'wildcard_subscription_available',
+               'subscription_identifier_available', 'shared_subscription_available'}
 
     def test_all_27_property_identifiers_known(self):
         """§2.2.2.2 Table 2-3 — There are 27 defined property identifiers."""
@@ -68,9 +72,13 @@ class TestPropertyIdentifiers:
         from blackbull.mqtt.messages import PropertyId, decode_properties, encode_properties
         assert PropertyId(prop_id).name.lower() == prop_name
         key = 'user_properties' if prop_name == 'user_property' else prop_name
-        value, octets = self.SAMPLES[type_cat]
+        value, octets = (1, '01') if prop_name in self.BOOLEAN else self.SAMPLES[type_cat]
         if prop_name == 'subscription_identifier':     # repeatable (§3.3.4)
             value = [value]
+        props = {key: value}
         wire = bytes.fromhex(f'{prop_id:02x}{octets}')
-        assert encode_properties({key: value}) == bytes([len(wire)]) + wire
-        assert decode_properties(bytes([len(wire)]) + wire) == ({key: value}, len(wire) + 1)
+        if prop_name == 'authentication_data':         # only beside a method
+            props = {'authentication_method': 'm', **props}
+            wire = bytes.fromhex('1500016d') + wire
+        assert encode_properties(props) == bytes([len(wire)]) + wire
+        assert decode_properties(bytes([len(wire)]) + wire) == (props, len(wire) + 1)

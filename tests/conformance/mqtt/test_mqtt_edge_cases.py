@@ -107,7 +107,7 @@ class TestServerCapabilities:
                 'wildcard_subscription_available': 1,
                 'subscription_identifier_available': 1,
                 'shared_subscription_available': 0,
-                'maximum_qos': 2,
+                'maximum_qos': 1,
                 'receive_maximum': 100,
                 'topic_alias_maximum': 16,
                 'maximum_packet_size': 268435455,
@@ -118,7 +118,7 @@ class TestServerCapabilities:
         decoded = decode_packet(wire)
         assert decoded.properties['retain_available'] == 1
         assert decoded.properties['shared_subscription_available'] == 0
-        assert decoded.properties['maximum_qos'] == 2
+        assert decoded.properties['maximum_qos'] == 1
 
 
 # ============================================================================

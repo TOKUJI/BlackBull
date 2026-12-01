@@ -20,7 +20,7 @@ from blackbull.mqtt.messages import (
     MQTTConnect, MQTTConnack,
     MQTTPublish, MQTTPuback,
     MQTTSubscribe, MQTTSuback,
-    MQTTDisconnect,
+    MQTTDisconnect, MQTTDecodeError,
     encode_packet, decode_packet,
 )
 from blackbull.server.protocol_registry import ProtocolContext
@@ -263,8 +263,6 @@ class TestRequestResponsePattern:
                      'request_problem_information', 0, id='problem-info-disabled'),
         pytest.param('rm-client', True, {'receive_maximum': 50},
                      'receive_maximum', 50, id='receive-maximum-connect'),
-        pytest.param('rm-zero', True, {'receive_maximum': 0},
-                     'receive_maximum', 0, id='receive-maximum-zero'),
         pytest.param('ta-client', True, {'topic_alias_maximum': 16},
                      'topic_alias_maximum', 16, id='topic-alias-maximum-connect'),
         pytest.param('se-client', False, {'session_expiry_interval': 3600},
@@ -297,19 +295,22 @@ class TestMaximumQoSLimiting:
     """
 
     def test_maximum_qos_in_connack(self, mqtt):
-        """§3.2.2.3.3 — Server advertises Maximum QoS in CONNACK.
+        """§3.2.2.3.4 — Server advertises Maximum QoS in CONNACK.
 
-        0 = QoS 0 only, 1 = QoS 0 or 1, 2 = all QoS levels.
+        0 = QoS 0 only, 1 = QoS 0 or 1; a server allowing QoS 2 omits it, and
+        any other value is a Protocol Error.
         """
         for max_qos in (0, 1, 2):
-            connack = MQTTConnack(
+            wire = encode_packet(MQTTConnack(
                 session_present=False,
                 reason_code=ReasonCode.SUCCESS,
                 properties={'maximum_qos': max_qos},
-            )
-            wire = encode_packet(connack)
-            decoded = decode_packet(wire)
-            assert decoded.properties['maximum_qos'] == max_qos
+            ))
+            if max_qos == 2:
+                with pytest.raises(MQTTDecodeError):
+                    decode_packet(wire)
+                continue
+            assert decode_packet(wire).properties['maximum_qos'] == max_qos
 
     def test_suback_qos_downgrade(self, mqtt):
         """§3.9.2.1 — SUBACK grants actual QoS, which may be lower than requested.

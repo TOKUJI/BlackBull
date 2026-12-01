@@ -14,7 +14,7 @@ from blackbull.mqtt.broker import (
     Detach, Send,
 )
 from blackbull.mqtt.messages import (
-    MQTTConnack, MQTTConnect, MQTTDisconnect, MQTTPublish, MQTTPubrel, MQTTSubscribe,
+    MQTTConnect, MQTTDisconnect, MQTTPublish, MQTTPubrel, MQTTSubscribe,
     ReasonCode,
 )
 
@@ -219,16 +219,6 @@ class TestQuotaIsPerConnection:
         assert [p.packet_id for p in conn.publishes()] == pids, (
             'a window of 65535 still replayed as if the stored limit of 1 '
             'were in force')
-
-    async def test_a_declared_zero_is_a_protocol_error(self):
-        broker = BrokerActor()
-        conn = RecordingConn()
-        await _attach(broker, conn, receive_maximum=0)
-
-        acks = [p for p in conn.packets() if isinstance(p, MQTTConnack)]
-        assert acks and acks[0].reason_code == ReasonCode.PROTOCOL_ERROR, (
-            'a declared Receive Maximum of 0 was answered as success')
-        assert not broker._sessions
 
     async def test_the_default_window_stays_open_for_live_delivery(self):
         broker = BrokerActor()

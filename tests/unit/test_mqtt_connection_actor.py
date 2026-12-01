@@ -17,7 +17,7 @@ from blackbull.mqtt.messages import (
     ReasonCode,
     MQTTConnect, MQTTConnack, MQTTPublish, MQTTPuback, MQTTPubcomp, MQTTPubrec,
     MQTTPubrel,
-    MQTTSubscribe, MQTTSuback, MQTTPingreq, MQTTPingresp, MQTTDisconnect,
+    MQTTSubscribe, MQTTSuback, MQTTPingreq, MQTTPingresp, MQTTDisconnect, MQTTPacketType,
     encode_packet, decode_packet,
 )
 from blackbull.server.protocol_registry import ProtocolContext
@@ -356,7 +356,10 @@ async def test_invalid_wire_ends_connection_without_forwarding_trailing_packet(c
                 assert [type(p) for p in packets] == [MQTTConnack, MQTTDisconnect]
                 assert packets[-1].reason_code == reason
             else:
-                assert packets == []
+                # §4.13 — only a CONNECT in error is answered, with its reason.
+                answered = wire[0] >> 4 == MQTTPacketType.CONNECT
+                assert [(type(p), p.reason_code) for p in packets] == (
+                    [(MQTTConnack, reason)] if answered else [])
             assert not broker._clients
         finally:
             await _drain(task)

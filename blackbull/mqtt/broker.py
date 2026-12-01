@@ -133,9 +133,11 @@ class ClientAuth(ActorMessage):
 
 @dataclass
 class ClientProtocolError(ActorMessage):
-    """A terminal wire or client-direction error, ordered after admission."""
+    """A terminal wire or client-direction error, ordered after admission;
+    *connect* when the packet in error is a CONNECT."""
 
     reason_code: int = ReasonCode.PROTOCOL_ERROR
+    connect: bool = False
 
 
 @dataclass
@@ -463,7 +465,11 @@ class BrokerActor(Actor):
         if session is None:
             if msg.sender is not None and msg.sender not in self._seen_connections:
                 self._seen_connections.add(msg.sender)
-                await msg.sender.send(Close(reason_code=ReasonCode.PROTOCOL_ERROR))
+                if isinstance(msg, ClientProtocolError) and msg.connect:
+                    # §4.13 — a CONNECT in error may be answered with its reason.
+                    await self._refuse(msg.sender, msg.reason_code)
+                else:
+                    await msg.sender.send(Close(reason_code=ReasonCode.PROTOCOL_ERROR))
             return
 
         if isinstance(msg, ClientPublish):
@@ -675,16 +681,6 @@ class BrokerActor(Actor):
             await self._refuse(conn, ReasonCode.UNSUPPORTED_PROTOCOL_VERSION,
                                limit=limit)
             return
-        # §3.1.2.11.3 — a declared zero is a Protocol Error, not "no limit";
-        # 65535 is the answer only to an absent property.
-        if connect.properties.get('receive_maximum') == 0:
-            await self._refuse(conn, ReasonCode.PROTOCOL_ERROR, limit=limit)
-            return
-        # §3.1.3.2 — not a Will Property; delivered, it would name a
-        # subscription of each Will subscriber (§3.3.4).
-        if 'subscription_identifier' in connect.will_properties:
-            await self._refuse(conn, ReasonCode.MALFORMED_PACKET, limit=limit)
-            return
 
         client_id = connect.client_id
         assigned_id = None
@@ -851,10 +847,6 @@ class BrokerActor(Actor):
         if session is None:
             return
         identifiers = tuple(subscribe.properties.get('subscription_identifier', ()))
-        # §3.8.2.1.2 — at most one, and not 0.
-        if len(identifiers) > 1 or 0 in identifiers:
-            await self._disconnect(conn, ReasonCode.PROTOCOL_ERROR)
-            return
         reason_codes = []
         options = subscribe.subscription_options or []
         for index, (topic_filter, qos) in enumerate(subscribe.subscriptions):

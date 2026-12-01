@@ -64,6 +64,15 @@ metadata; reinstall an editable checkout after changing that version.
   carries `will_delay_interval`, and its Message Expiry and retention start
   when it is published. Before, the Will went out at the disconnect, and a
   taken-over connection's never (BLA-601).
+- MQTT: packets are validated against MQTT 5's property rules. A property
+  its packet or the Will may not carry, and Will QoS 3 or a Will QoS or Will
+  Retain without a Will, are Malformed Packets (`0x81`). A repeated property
+  other than User Property (or Subscription Identifier in a PUBLISH), a value
+  outside its range, such as a Receive Maximum or Maximum Packet Size of 0,
+  and Authentication Data without an Authentication Method are Protocol
+  Errors (`0x82`). The broker accepted all of these. A CONNECT in error is now
+  answered with CONNACK and its reason before the connection closes, where
+  most such CONNECTs were closed without one (BLA-625).
 
 ## [0.83.2] — 2026-11-28
 

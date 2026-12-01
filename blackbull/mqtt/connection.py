@@ -22,7 +22,7 @@ from .broker import (
 from .messages import (
     MQTTConnect, MQTTPublish, MQTTPuback, MQTTPubrec, MQTTPubrel, MQTTPubcomp,
     MQTTSubscribe, MQTTUnsubscribe, MQTTPingreq,
-    MQTTDisconnect, MQTTAuth, MQTTMessage,
+    MQTTDisconnect, MQTTAuth, MQTTMessage, MQTTPacketType,
     IncompletePacket, MQTTDecodeError, ReasonCode, decode_variable_byte_integer,
     decode_packet,
 )
@@ -251,9 +251,12 @@ class MQTT5Actor(Actor):
             except (MQTTDecodeError, PacketTooLarge, MailboxTooLarge) as exc:
                 logger.debug('MQTT %s; closing', exc)
                 reason = (ReasonCode.PACKET_TOO_LARGE if isinstance(exc, PacketTooLarge)
-                          else ReasonCode.MALFORMED_PACKET if isinstance(exc, MQTTDecodeError)
+                          else exc.reason_code if isinstance(exc, MQTTDecodeError)
                           else ReasonCode.QUOTA_EXCEEDED)
-                await self._refuse(reason)
+                # The framer still holds the packet it could not take.
+                head = framer.buffered[:1]
+                await self._refuse(reason, connect=not isinstance(exc, MailboxTooLarge)
+                                   and head and head[0] >> 4 == MQTTPacketType.CONNECT)
                 return
             data = await self._read_with_keepalive(reader)
             if data:
@@ -274,10 +277,11 @@ class MQTT5Actor(Actor):
             else:
                 await asyncio.sleep(_IDLE_SLEEP)
 
-    async def _refuse(self, reason_code: int) -> None:
+    async def _refuse(self, reason_code: int, *, connect: bool = False) -> None:
         """Retire through broker admission, after any preceding CONNECT."""
         self.graceful = False
-        await self._broker.send(ClientProtocolError(reason_code=reason_code, sender=self))
+        await self._broker.send(ClientProtocolError(reason_code=reason_code, connect=connect,
+                                                    sender=self))
 
     async def _read_with_keepalive(self, reader: AbstractReader) -> bytes:
         """Read a chunk, but wake at the keep-alive deadline so a silent peer on

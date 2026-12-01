@@ -16,6 +16,7 @@ from blackbull.mqtt.connection import PacketFramer
 from blackbull.mqtt.messages import (
     MQTTDecodeError,
     IncompletePacket,
+    PropertyId,
     decode_packet,
     decode_properties,
     encode_properties,
@@ -23,6 +24,7 @@ from blackbull.mqtt.messages import (
 
 
 EXPIRY_42 = bytes([0x02]) + (42).to_bytes(4, 'big')     # message_expiry_interval
+USER_KV = bytes([PropertyId.USER_PROPERTY]) + b'\x00\x01k\x00\x01v'  # valid in every packet
 
 
 def _section(props_bytes: bytes, declared: int | None = None) -> bytes:
@@ -168,12 +170,12 @@ class TestEveryPropertySiteIsBounded:
 
     @pytest.mark.parametrize('label', SITES)
     def test_the_control_packet_decodes(self, label):
-        ok = _section(EXPIRY_42)
+        ok = _section(USER_KV)
         msg, _ = decode_packet(_site_packets(label, ok))
         assert msg is not None
 
     @pytest.mark.parametrize('label', SITES)
     def test_a_value_past_the_section_is_malformed_at_every_site(self, label):
-        bad = _section(EXPIRY_42, declared=1)       # identifier only
+        bad = _section(USER_KV, declared=1)         # identifier only
         with pytest.raises(MQTTDecodeError):
             decode_packet(_site_packets(label, bad))
