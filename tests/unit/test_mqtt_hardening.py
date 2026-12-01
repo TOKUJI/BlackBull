@@ -248,8 +248,9 @@ class TestSessionTakeover:
         assert broker._clients['dup'] is second
 
     async def test_taken_over_connection_detach_is_noop(self):
-        """The old connection's teardown Detach must not fire the (new) Will or
-        disturb the taken-over session — its id mapping is already gone."""
+        """The takeover sends the old connection's Will once ([MQTT-3.1.2-8]:
+        Clean Start ends its session); the old connection's teardown Detach
+        must not send it again or disturb the new session."""
         broker = BrokerActor()
         first, second, watcher = RecordingConn(), RecordingConn(), RecordingConn()
         await _attach(broker, watcher, client_id='watch')
@@ -260,7 +261,7 @@ class TestSessionTakeover:
         await _attach(broker, second, client_id='dup')
         # Old connection tears down abnormally after being taken over.
         await broker._handle(Detach(graceful=False, sender=first))
-        assert not [p for p in watcher.packets() if isinstance(p, MQTTPublish)]
+        assert [p.payload for p in watcher.packets() if isinstance(p, MQTTPublish)] == [b'bye']
         assert broker._clients['dup'] is second
 
 

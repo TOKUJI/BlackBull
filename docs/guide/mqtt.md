@@ -149,9 +149,9 @@ conformance matrix:
 | QoS 1 | PUBACK round-trip |
 | QoS 2 | PUBREC → PUBREL → PUBCOMP four-way handshake; duplicate PUBLISH de-duplicated; unacked messages replayed with `DUP=1` on reconnect |
 | Retained | one retained message per topic; delivered to late subscribers; zero-length payload clears |
-| Will (LWT) | delivered on abnormal disconnect; suppressed on a normal `DISCONNECT` (`0x00`) |
-| Keep-alive | PINGREQ / PINGRESP; an idle connection is closed (Will fired) at 1.5× the negotiated Keep Alive (§3.1.2.10) |
-| Session takeover | a second CONNECT for a live Client Identifier disconnects the prior connection with `0x8E` (§3.1.4) |
+| Will (LWT) | published after an abnormal disconnect once its Will Delay Interval has elapsed or its session has ended, whichever is first; withdrawn by a normal `DISCONNECT` (`0x00`) or by a reconnect that resumes the session (Clean Start 0) within the delay (§3.1.3.2.2); a Will still pending when the broker stops is not published |
+| Keep-alive | PINGREQ / PINGRESP; an idle connection is closed as an abnormal disconnect at 1.5× the negotiated Keep Alive (§3.1.2.10) |
+| Session takeover | a second CONNECT for a live Client Identifier disconnects the prior connection with `0x8E` (§3.1.4); the prior connection's Will is published unless the new CONNECT resumes the session within its Will Delay Interval |
 | Client Identifier | a zero-length Client Identifier is assigned an identifier no live or offline session holds, returned in CONNACK as `Assigned Client Identifier` (§3.2.2.3.7) |
 | Properties | the full MQTT 5 property set (§2.2.2.2) on every packet that carries properties |
 | Sessions | subscriptions and pending QoS state preserved across reconnects with Clean Start = 0 |

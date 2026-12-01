@@ -56,6 +56,14 @@ metadata; reinstall an editable checkout after changing that version.
   identifier. A SUBSCRIBE whose identifier is 0 or appears twice ends the
   connection with `0x82`, and a CONNECT whose Will Properties carry one is
   refused with `0x81` (BLA-596).
+- MQTT: the Will Delay Interval is honoured. A Will is published once its
+  connection has closed without `DISCONNECT` `0x00` and either the delay has
+  elapsed or the session has ended, and never when the client resumes the
+  session (Clean Start 0) within the delay [MQTT-3.1.2-8]. A taken-over
+  connection's Will now follows the same rule. The Will's PUBLISH no longer
+  carries `will_delay_interval`, and its Message Expiry and retention start
+  when it is published. Before, the Will went out at the disconnect, and a
+  taken-over connection's never (BLA-601).
 
 ## [0.83.2] — 2026-11-28
 
