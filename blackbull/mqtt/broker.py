@@ -178,7 +178,7 @@ class ClientPubcomp(ActorMessage):
 
 @dataclass
 class Detach(ActorMessage):
-    """A client's connection is ending (``graceful=False`` fires its Will).
+    """A client's connection is ending (``graceful=False`` keeps its Will due).
 
     ``session_expiry_interval`` carries the property of the same name from
     the client's DISCONNECT (§3.14.2.2.2), which may shorten — but never
@@ -370,10 +370,13 @@ class BrokerActor(Actor):
         self._sessions = {}         # client_id -> session dict
         self._retained = {}         # topic -> MQTTPublish
         self._next_retained_expiry: float | None = None
-        self._wills = {}            # client_id -> MQTTPublish (Will template)
+        self._wills = {}            # client_id -> (Will template, Will Delay Interval)
+        # §3.1.3.2.2 — client_id -> (Will, loop time it falls due) for a
+        # session that outlived its connection.
+        self._pending_wills: dict[str, tuple[MQTTPublish, float]] = {}
         # Derive share-group membership from live subscriptions; retain only rotation position.
         self._share_rotation: dict[tuple[str, str], int] = {}
-        # Armed at the earliest session expiry; unarmed while none can expire.
+        # Armed at the earliest session expiry or pending Will; unarmed while none is due.
         self._expiry_timer: asyncio.TimerHandle | None = None
         # CONNECT is allowed once per transport, including failed attempts.
         # Weak references retain that fact while queued messages can name the
@@ -419,7 +422,8 @@ class BrokerActor(Actor):
                 try:
                     if self._sweep_pending and not isinstance(msg, _SweepExpired):
                         self._sweep_pending = False
-                        self._sweep_expired()
+                        for will in self._sweep_expired():
+                            await self._publish_will(will)
                     await self._handle(msg)
                 finally:
                     self._inbox.task_done()
@@ -447,7 +451,8 @@ class BrokerActor(Actor):
             return
         if isinstance(msg, _SweepExpired):
             self._sweep_pending = False
-            self._sweep_expired()
+            for will in self._sweep_expired():
+                await self._publish_will(will)
             return
 
         # Admission belongs to the broker's FIFO, not to the reader that
@@ -687,7 +692,8 @@ class BrokerActor(Actor):
             client_id = self._allocate_client_id()
             assigned_id = client_id
 
-        self._sweep_expired()
+        for will in self._sweep_expired():
+            await self._publish_will(will)
 
         ack: Send | None = None
         if limit is not None:
@@ -725,12 +731,20 @@ class BrokerActor(Actor):
         # connected takes the session over: the previous Network Connection
         # MUST be disconnected (DISCONNECT with SESSION_TAKEN_OVER, then
         # close).  Dropping its id(conn) → client_id mapping first also
-        # neutralises that connection's
-        # teardown Detach (it early-returns on the missing id), so the taken-over
-        # client's Will is not published (§3.1.2.5) and the new session is left
-        # untouched.
+        # neutralises that connection's teardown Detach (it early-returns on the
+        # missing id), so the new session is left untouched and the old Will is
+        # decided here.
+        # [MQTT-3.1.2-8] — a Will is withdrawn only by a connection that resumes
+        # its session within the Will Delay Interval; Clean Start ends the session.
+        wills = ()
+        pending = self._pending_wills.pop(client_id, None)
+        if pending is not None and connect.clean_start:
+            wills += (pending[0],)
         existing_conn = self._clients.get(client_id)
         if existing_conn is not None and existing_conn is not conn:
+            taken = self._wills.pop(client_id, None)
+            if taken is not None and (connect.clean_start or not taken[1]):
+                wills += (taken[0],)
             self._client_by_conn.pop(id(existing_conn), None)
             self._peer_max_packet_size.pop(existing_conn, None)
             self._window.pop(existing_conn, None)
@@ -745,7 +759,10 @@ class BrokerActor(Actor):
             self._peer_max_packet_size[conn] = limit
 
         if connect.will_topic is not None:
-            self._wills[client_id] = MQTTPublish(
+            properties = dict(connect.will_properties)
+            # Decides when the Will goes out; not a PUBLISH property.
+            delay = properties.pop('will_delay_interval', 0)
+            self._wills[client_id] = (MQTTPublish(
                 topic=connect.will_topic,
                 payload=connect.will_payload or b'',
                 qos=connect.will_qos,
@@ -753,8 +770,8 @@ class BrokerActor(Actor):
                 # is allocated per subscriber at delivery time.
                 packet_id=1 if connect.will_qos > 0 else None,
                 retain=connect.will_retain,
-                properties=dict(connect.will_properties),
-            )
+                properties=properties,
+            ), delay)
         else:
             self._wills.pop(client_id, None)
 
@@ -806,6 +823,8 @@ class BrokerActor(Actor):
         # the client was offline (QoS 1 + QoS 2, with DUP set on PUBLISH frames).
         if session_present:
             await self._replay_pending(conn, session)
+        for will in wills:
+            await self._publish_will(will)
 
     async def _replay_pending(self, conn, session) -> None:
         """§4.4 — re-drive the outbound state of a session-present reconnect.
@@ -921,16 +940,23 @@ class BrokerActor(Actor):
         if session is not None and session['subscriptions']:
             self._prune_share_rotation([s[0] for s in session['subscriptions']])
 
-    def _sweep_expired(self) -> None:
-        """Drop elapsed sessions before resume or total-cap decisions and from the expiry timer.
-        """
+    def _sweep_expired(self) -> tuple:
+        """Drop elapsed sessions before resume or total-cap decisions and from
+        the expiry timer; return the Wills now due, for the caller to publish."""
         now = asyncio.get_running_loop().time()
         expired = [cid for cid, session in self._sessions.items()
                    if (at := session.get('_expires_at')) is not None and at <= now]
         for client_id in expired:
             self._drop_session(client_id)
             logger.debug('MQTT session %r expired', client_id)
+        wills = ()
+        if self._pending_wills:
+            # [MQTT-3.1.2-8] — when the delay elapses or the session ends, whichever is first.
+            due = [cid for cid, (_, at) in self._pending_wills.items()
+                   if at <= now or cid in expired]
+            wills = tuple(self._pending_wills.pop(cid)[0] for cid in due)
         self._arm_expiry_timer()
+        return wills
 
     def _arm_expiry_timer(self) -> None:
         """Arm the earliest session expiry; leave no timer when none is pending.
@@ -940,6 +966,8 @@ class BrokerActor(Actor):
             self._expiry_timer = None
         deadlines = [at for session in self._sessions.values()
                      if (at := session.get('_expires_at')) is not None]
+        if self._pending_wills:
+            deadlines += [at for _will, at in self._pending_wills.values()]
         if not deadlines:
             return
         loop = asyncio.get_running_loop()
@@ -1336,20 +1364,13 @@ class BrokerActor(Actor):
         # Drop the live connection first so a routed Will is not echoed to it.
         if self._clients.get(client_id) is conn:
             self._clients.pop(client_id, None)
-        # Route the Will on abnormal disconnect while subscribers are still live.
-        will = self._wills.pop(client_id, None)
-        if will is not None and not graceful:
-            expiry = will.properties.get('message_expiry_interval')
-            if expiry is not None:
-                will = _TimedPublish(will, _message_clock() + expiry)
-            if will.retain:
-                # Return deliberately ignored: the client whose Will this is has
-                # already gone, so there is no acknowledgement left to carry a
-                # refusal.  The cap hit still reaches the log.
-                self._store_retained(will)
-            await self._route(will)
+        will, delay = self._wills.pop(client_id, (None, 0))
+        if graceful:
+            will = None
         session = self._sessions.get(client_id)
         if session is None:
+            if will is not None:
+                await self._publish_will(will)
             return
         # §3.14.2.2.2 — DISCONNECT may carry its own Session Expiry Interval.
         # It may shorten what CONNECT declared but not lengthen it: raising a
@@ -1368,11 +1389,29 @@ class BrokerActor(Actor):
         if declared <= 0:
             self._drop_session(client_id)
             self._arm_expiry_timer()
+            if will is not None:
+                await self._publish_will(will)
             return
         # The session outlives the connection from here.  SESSION_EXPIRY_NEVER
         # never expires (§3.1.2.11.2), so it gets no deadline — the *total*
         # cap, not the clock, is what bounds that case.
+        now = asyncio.get_running_loop().time()
         if declared != SESSION_EXPIRY_NEVER:
-            session['_expires_at'] = \
-                asyncio.get_running_loop().time() + declared
-            self._arm_expiry_timer()
+            session['_expires_at'] = now + declared
+        if will is not None and delay:
+            self._pending_wills[client_id] = (will, now + delay)
+        self._arm_expiry_timer()
+        if will is not None and not delay:
+            await self._publish_will(will)
+
+    async def _publish_will(self, will) -> None:
+        """§3.1.2.5 — Message Expiry and retention start from publication."""
+        expiry = will.properties.get('message_expiry_interval')
+        if expiry is not None:
+            will = _TimedPublish(will, _message_clock() + expiry)
+        if will.retain:
+            # Return deliberately ignored: the client whose Will this is has
+            # already gone, so there is no acknowledgement left to carry a
+            # refusal.  The cap hit still reaches the log.
+            self._store_retained(will)
+        await self._route(will)
