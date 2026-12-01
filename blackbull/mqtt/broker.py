@@ -1368,40 +1368,35 @@ class BrokerActor(Actor):
         if graceful:
             will = None
         session = self._sessions.get(client_id)
-        if session is None:
-            if will is not None:
-                await self._publish_will(will)
-            return
-        # §3.14.2.2.2 — DISCONNECT may carry its own Session Expiry Interval.
-        # It may shorten what CONNECT declared but not lengthen it: raising a
-        # zero interval is a Protocol Error there, and honouring it would let
-        # a client resurrect, at the moment of leaving, a session it had told
-        # the broker to discard.
-        declared = session.get('_expiry', 0)
-        if session_expiry_interval is not None:
-            if declared > 0:
-                declared = session['_expiry'] = session_expiry_interval
+        if session is not None:
+            # §3.14.2.2.2 — DISCONNECT may carry its own Session Expiry Interval.
+            # It may shorten what CONNECT declared but not lengthen it: raising a
+            # zero interval is a Protocol Error there, and honouring it would let
+            # a client resurrect, at the moment of leaving, a session it had told
+            # the broker to discard.
+            declared = session.get('_expiry', 0)
+            if session_expiry_interval is not None:
+                if declared > 0:
+                    declared = session['_expiry'] = session_expiry_interval
+                else:
+                    logger.debug(
+                        'MQTT %r sent a non-zero Session Expiry Interval in '
+                        'DISCONNECT for a session that declared 0 — ignored '
+                        '(§3.14.2.2.2 Protocol Error)', client_id)
+            if declared <= 0:
+                self._drop_session(client_id)
             else:
-                logger.debug(
-                    'MQTT %r sent a non-zero Session Expiry Interval in '
-                    'DISCONNECT for a session that declared 0 — ignored '
-                    '(§3.14.2.2.2 Protocol Error)', client_id)
-        if declared <= 0:
-            self._drop_session(client_id)
+                # The session outlives the connection from here.  SESSION_EXPIRY_NEVER
+                # never expires (§3.1.2.11.2), so it gets no deadline — the *total*
+                # cap, not the clock, is what bounds that case.
+                now = asyncio.get_running_loop().time()
+                if declared != SESSION_EXPIRY_NEVER:
+                    session['_expires_at'] = now + declared
+                if will is not None and delay:
+                    self._pending_wills[client_id] = (will, now + delay)
+                    will = None
             self._arm_expiry_timer()
-            if will is not None:
-                await self._publish_will(will)
-            return
-        # The session outlives the connection from here.  SESSION_EXPIRY_NEVER
-        # never expires (§3.1.2.11.2), so it gets no deadline — the *total*
-        # cap, not the clock, is what bounds that case.
-        now = asyncio.get_running_loop().time()
-        if declared != SESSION_EXPIRY_NEVER:
-            session['_expires_at'] = now + declared
-        if will is not None and delay:
-            self._pending_wills[client_id] = (will, now + delay)
-        self._arm_expiry_timer()
-        if will is not None and not delay:
+        if will is not None:
             await self._publish_will(will)
 
     async def _publish_will(self, will) -> None:
