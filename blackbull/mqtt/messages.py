@@ -482,9 +482,22 @@ def encode_properties(properties: dict[str, Any]) -> bytes:
     return encode_variable_byte_integer(len(body)) + body
 
 
-def _properties(*allowed: PropertyId, repeatable: tuple[PropertyId, ...] = ()):
-    """§2.2.2 — the reader of a properties field whose packet allows *allowed*
-    (Table 2-4) and may repeat *repeatable*; User Property is both everywhere.
+class _Field(NamedTuple):
+    attr: str
+    read: Any
+    write: Any
+
+    def encode(self, msg: 'MQTTMessage', body: bytearray) -> None:
+        body += self.write(getattr(msg, self.attr))
+
+    def decode(self, data, pos: int, end: int, fields: dict[str, Any]) -> int:
+        fields[self.attr], pos = self.read(data, pos, end)
+        return pos
+
+
+def _properties(*allowed: PropertyId, repeatable: tuple[PropertyId, ...] = ()) -> _Field:
+    """§2.2.2 — the properties field of a packet that allows *allowed* (Table
+    2-4) and may repeat *repeatable*; User Property is both everywhere.
     Any other identifier is a Malformed Packet; a repeat not allowed, a value
     out of bounds, or Authentication Data without a Method, a Protocol Error."""
     allowed_ids = {PropertyId.USER_PROPERTY, *allowed}
@@ -522,7 +535,7 @@ def _properties(*allowed: PropertyId, repeatable: tuple[PropertyId, ...] = ()):
             raise MQTTProtocolError('Authentication Data without an Authentication Method')
         return props, stop
 
-    return read
+    return _Field('properties', read, encode_properties)
 
 
 _ANY_PROPERTIES = _properties(*_PROPERTY_TYPES, repeatable=tuple(_PLURAL))
@@ -531,7 +544,7 @@ _ANY_PROPERTIES = _properties(*_PROPERTY_TYPES, repeatable=tuple(_PLURAL))
 def decode_properties(data: bytes) -> tuple[dict[str, Any], int]:
     """§2.2.2 — Decode the properties block *data* starts with; return
     ``(props, consumed)``, the Property Length prefix included."""
-    return _ANY_PROPERTIES(data, 0, len(data))
+    return _ANY_PROPERTIES.read(data, 0, len(data))
 
 
 # ===========================================================================
@@ -812,19 +825,6 @@ class MQTTAuth(MQTTMessage):
 # A layout lists one packet type's fields in wire order; encode_packet and
 # decode_packet walk it.
 
-class _Field(NamedTuple):
-    attr: str
-    read: Any
-    write: Any
-
-    def encode(self, msg: 'MQTTMessage', body: bytearray) -> None:
-        body += self.write(getattr(msg, self.attr))
-
-    def decode(self, data, pos: int, end: int, fields: dict[str, Any]) -> int:
-        fields[self.attr], pos = self.read(data, pos, end)
-        return pos
-
-
 class _If(NamedTuple):
     """A field present when *when* holds: a pair of tests, on the message being
     encoded and on the fields decoded so far."""
@@ -981,7 +981,7 @@ class _ConnectHeader:
         fields['keep_alive'] = data[pos + 2] << 8 | data[pos + 3]
         pos += 4
         if fields['proto_level'] >= _V5_LEVEL:
-            fields['properties'], pos = _CONNECT_PROPERTIES(data, pos, end)
+            fields['properties'], pos = _CONNECT_PROPERTIES.read(data, pos, end)
         return pos
 
 
@@ -1067,7 +1067,7 @@ _WITH_QOS = (lambda m: m.qos > 0, lambda f: f['qos'] > 0)
 
 # §3.4.2.1, §3.14.2.1, §3.15.2.1 — read while the packet has bytes left.
 def _reason_tail(properties):
-    return _Field('reason_code', *_REASON), _Field('properties', properties, encode_properties)
+    return _Field('reason_code', *_REASON), properties
 
 
 _ACK_TAIL = _reason_tail(_ACK_PROPERTIES)
@@ -1086,7 +1086,7 @@ _LAYOUTS: tuple[tuple[type, Any, tuple, tuple, Callable[[Any], bool] | None], ..
     (MQTTConnect, 0, (
         _ConnectHeader(),
         _Field('client_id', *_TEXT),
-        _If(_WILL_V5, 'will_properties', _WILL_PROPERTIES, encode_properties),
+        _If(_WILL_V5, 'will_properties', *_WILL_PROPERTIES[1:]),
         _Flagged('will_topic', 'will_topic', *_TEXT),
         _Flagged('will_topic', 'will_payload', _read_binary, lambda v: _encode_binary(v or b'')),
         _Flagged('username', 'username', *_TEXT),
@@ -1094,24 +1094,24 @@ _LAYOUTS: tuple[tuple[type, Any, tuple, tuple, Callable[[Any], bool] | None], ..
             v.encode('utf-8') if isinstance(v, str) else v)),
     ), (), None),
     (MQTTConnack, 0, (_Field('session_present', _read_session_present, lambda v: bytes((int(v),))),
-                      _Field('reason_code', *_REASON), _Field('properties', _CONNACK_PROPERTIES, encode_properties)),
+                      _Field('reason_code', *_REASON), _CONNACK_PROPERTIES),
      (), None),
     (MQTTPublish, _PublishFlags, (_Field('topic', *_TEXT), _If(_WITH_QOS, 'packet_id', *_PID),
-                                  _Field('properties', _PUBLISH_PROPERTIES, encode_properties),
+                                  _PUBLISH_PROPERTIES,
                                   _Field('payload', *_REST)), (), None),
     (MQTTPuback, 0, (_PACKET_ID,), _ACK_TAIL, None),
     (MQTTPubrec, 0, (_PACKET_ID,), _ACK_TAIL, None),
     (MQTTPubrel, RESERVED_FLAGS_0010, (_PACKET_ID,), _ACK_TAIL, None),
     (MQTTPubcomp, 0, (_PACKET_ID,), _ACK_TAIL, None),
     (MQTTSubscribe, RESERVED_FLAGS_0010,
-     (_PACKET_ID, _Field('properties', _SUBSCRIBE_PROPERTIES, encode_properties),
+     (_PACKET_ID, _SUBSCRIBE_PROPERTIES,
       _Subscriptions('subscriptions', None, None)), (), None),
-    (MQTTSuback, 0, (_PACKET_ID, _Field('properties', _ACK_PROPERTIES, encode_properties),
+    (MQTTSuback, 0, (_PACKET_ID, _ACK_PROPERTIES,
                      _Octets('reason_codes', None, None)), (), None),
     (MQTTUnsubscribe, RESERVED_FLAGS_0010,
-     (_PACKET_ID, _Field('properties', _UNSUBSCRIBE_PROPERTIES, encode_properties), _Repeated('topics', *_TEXT)),
+     (_PACKET_ID, _UNSUBSCRIBE_PROPERTIES, _Repeated('topics', *_TEXT)),
      (), None),
-    (MQTTUnsuback, 0, (_PACKET_ID, _Field('properties', _ACK_PROPERTIES, encode_properties),
+    (MQTTUnsuback, 0, (_PACKET_ID, _ACK_PROPERTIES,
                        _Octets('reason_codes', None, None)), (), None),
     (MQTTPingreq, 0, (), (), None),
     (MQTTPingresp, 0, (), (), None),
