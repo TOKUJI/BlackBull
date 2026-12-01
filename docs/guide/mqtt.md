@@ -117,11 +117,15 @@ messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.
 
-Client PUBLISH packets with a Subscription Identifier, and SUBSCRIBE packets
-whose Subscription Identifier is 0 or appears twice, are rejected with
-`0x82` (Protocol Error); a CONNECT whose Will Properties carry one is refused
-with `0x81` (Malformed Packet). Because the broker does not support Topic Aliases,
-a nonzero alias is rejected with `0x94` (Topic Alias Invalid). The broker
+A property its packet may not carry (Table 2-4), including one in the Will
+Properties, Will QoS 3, or a Will QoS or Will Retain without a Will, makes the
+packet Malformed (`0x81`). Repeating a
+property other than User Property (or Subscription Identifier in a PUBLISH),
+a value outside its range, Authentication Data without an Authentication
+Method, and a client PUBLISH with a Subscription Identifier are Protocol
+Errors (`0x82`). A CONNECT in error is answered with CONNACK and the reason; a
+later packet with DISCONNECT. Because the broker does not support Topic
+Aliases, a nonzero alias is rejected with `0x94` (Topic Alias Invalid). The broker
 discards queued or retained messages whose Message Expiry Interval has elapsed
 and sends the remaining interval on messages delivered before expiry.
 

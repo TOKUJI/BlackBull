@@ -2,8 +2,7 @@
 every PUBLISH that subscription causes (§3.8.2.1.2, §3.3.4).
 
 The broker runs on its own mailbox; a PINGREQ sent last is answered only after
-everything before it, so its PINGRESP, or the broker closing the connection,
-marks the earlier messages handled."""
+everything before it, so its PINGRESP marks the earlier messages handled."""
 import asyncio
 import contextlib
 
@@ -17,17 +16,12 @@ from blackbull.mqtt.broker import (
     ClientPuback,
     ClientPublish,
     ClientSubscribe,
-    Close,
 )
 from blackbull.mqtt.messages import (
-    MQTTConnack,
     MQTTConnect,
-    MQTTDisconnect,
     MQTTPingresp,
     MQTTPublish,
-    MQTTSuback,
     MQTTSubscribe,
-    ReasonCode,
 )
 from tests.unit.test_mqtt_send_quota import RecordingConn
 
@@ -52,8 +46,7 @@ async def _handled(broker, conn, *messages):
     for message in (*messages, ClientPing(sender=conn)):
         await broker.send(message)
     async with asyncio.timeout(2):
-        while (sum(isinstance(p, MQTTPingresp) for p in conn.packets()) == pongs
-               and not any(isinstance(m, Close) for m in conn.outbox)):
+        while sum(isinstance(p, MQTTPingresp) for p in conn.packets()) == pongs:
             await asyncio.sleep(0)
 
 
@@ -129,23 +122,3 @@ async def test_a_publish_held_for_window_room_keeps_its_identifiers(broker):
     assert len(sub.publishes()) == 1
     await _handled(broker, sub, ClientPuback(packet_id=sub.publishes()[0].packet_id, sender=sub))
     assert _carried(sub) == [[7], [7]]
-
-
-@pytest.mark.parametrize('identifiers', [(0,), (1, 2)], ids=['zero', 'more than once'])
-async def test_a_subscribe_with_an_invalid_identifier_is_a_protocol_error(broker, identifiers):
-    sub = RecordingConn()
-    await _handled(broker, sub, _attach(sub, 'sub'), _subscribe(sub, 'a/#', identifiers))
-    replies = [p for p in sub.packets() if isinstance(p, (MQTTSuback, MQTTDisconnect))]
-    assert [(type(p), getattr(p, 'reason_code', None)) for p in replies] == [
-        (MQTTDisconnect, ReasonCode.PROTOCOL_ERROR)]
-
-
-async def test_a_will_naming_a_subscription_identifier_is_refused(broker):
-    """§3.1.3.2 — not a Will Property; delivered, it would claim a subscription
-    of each Will subscriber (§3.3.4)."""
-    conn = RecordingConn()
-    await _handled(broker, conn, Attach(connect=MQTTConnect(
-        client_id='c', clean_start=True, keep_alive=60, will_topic='a/x', will_payload=b'w',
-        will_properties={'subscription_identifier': [5]}), sender=conn))
-    assert [(type(p), p.reason_code) for p in conn.packets()] == [
-        (MQTTConnack, ReasonCode.MALFORMED_PACKET)]

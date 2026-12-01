@@ -134,7 +134,7 @@
  "unit/test_mqtt_peer_packet_limit.py": 48,
  "unit/test_mqtt_qos_validation.py": 5,
  "unit/test_mqtt_resource_bounds.py": 13,
- "unit/test_mqtt_send_quota.py": 42,
+ "unit/test_mqtt_send_quota.py": 41,
  "unit/test_mqtt_session_bounds.py": 32,
  "unit/test_mqtt_shared_subscriptions.py": 15,
  "unit/test_mqtt_tap.py": 3,
