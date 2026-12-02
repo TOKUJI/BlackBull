@@ -1460,7 +1460,8 @@ class HTTP2Client(HTTP2Connection):
         self._unacked_conn += n
         if self._unacked_conn >= _WINDOW_UPDATE_THRESHOLD:
             credit, self._unacked_conn = self._unacked_conn, 0
-            await self._send_raw_frame(self._connection_window_update(credit))
+            self._inbound_window += credit
+            await self._send_raw_frame(self.factory.window_update(0, credit))
 
     async def _try_credit_connection(self, n: int) -> None:
         try:

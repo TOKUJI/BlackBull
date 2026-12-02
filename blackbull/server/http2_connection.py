@@ -52,6 +52,7 @@ _CONNECTION_ONLY_FRAME_TYPES = frozenset({
 # §6.3, §6.5, §6.8, §6.9: fixed or bounded payload lengths.
 _LENGTH_RULED_TYPES = frozenset({
     FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.SETTINGS, FrameTypes.GOAWAY})
+_METERED_TYPES = frozenset({FrameTypes.PING, FrameTypes.SETTINGS})
 
 
 class HTTP2Connection:
@@ -77,8 +78,9 @@ class HTTP2Connection:
         self.root_stream = Stream(0, None, 1)
         self._senders: dict = {}
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
-        # The connection window we advertised, less the DATA received: credit
-        # counts when sent, so a conformant peer never takes it below zero.
+        # The connection window we advertised, less the DATA received.  Each
+        # WINDOW_UPDATE(0) adds its increment as it is sent, so a conformant
+        # peer never takes it below zero.
         self._inbound_window = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
@@ -221,13 +223,13 @@ class HTTP2Connection:
             return SKIP
         if frame_type is None:
             return SKIP     # §5.5
-        if frame_type is FrameTypes.PING:
-            if await self._meter(self._ping_meter, 'PING'):
-                return SKIP
-        elif frame_type is FrameTypes.SETTINGS:
-            if await self._meter(self._settings_meter, 'SETTINGS'):
-                return SKIP
         length = frame.length
+        if frame_type is FrameTypes.DATA:
+            self._inbound_window -= length
+        elif frame_type in _METERED_TYPES:
+            meter = self._ping_meter if frame_type is FrameTypes.PING else self._settings_meter
+            if await self._meter(meter, frame_type.name):
+                return SKIP
         stream_id = frame.stream_id
         if (length == 0 and frame_type in _EMPTY_FRAME_END_FLAG
                 and not frame.flags & _EMPTY_FRAME_END_FLAG[frame_type]):
@@ -263,9 +265,7 @@ class HTTP2Connection:
                     f'field block on stream {open_block.stream_id}')
                 return SKIP
             return self._open_block_stream
-        if frame_type is FrameTypes.DATA:
-            self._inbound_window -= length
-        elif frame_type in _LENGTH_RULED_TYPES:
+        if frame_type in _LENGTH_RULED_TYPES:
             if not await self._check_length(frame, frame_type):
                 return SKIP
         elif frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY:
@@ -414,11 +414,6 @@ class HTTP2Connection:
         if credit:
             await self._return_connection_credit(credit)
         return SKIP
-
-    def _connection_window_update(self, increment: int):
-        """WINDOW_UPDATE(0, *increment*), counted into the window it opens."""
-        self._inbound_window += increment
-        return self.factory.window_update(0, increment)
 
     @staticmethod
     def _flow_length(frame, frame_type) -> int:

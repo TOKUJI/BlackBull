@@ -403,7 +403,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 while self._credit_pending and not self._goaway_sent:
                     amount = min(self._credit_pending, 0x7fffffff)
                     self._credit_pending -= amount
-                    await self.send_frame(self._connection_window_update(amount))
+                    self._inbound_window += amount
+                    await self.send_frame(self.factory.window_update(0, amount))
             except Exception:
                 if _DEBUG:
                     logger.debug('connection credit replay failed', exc_info=True)
@@ -669,7 +670,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         conn_increment = cfg.h2_connection_window_size - DEFAULT_INITIAL_WINDOW_SIZE
         if conn_increment > 0:
-            await self.send_frame(self._connection_window_update(conn_increment))
+            self._inbound_window += conn_increment
+            await self.send_frame(self.factory.window_update(0, conn_increment))
 
         self._recipients.clear()
 
@@ -1108,8 +1110,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 return
 
         stream.on_data_received(end_stream=bool(frame.end_stream))
-        if stream.stream_id in self._recipients:
-            recipient = self._recipients[stream.stream_id]
+        recipient = self._recipients.get(stream.stream_id)
+        if recipient is not None:
             refused = recipient.put_DATAFrame(frame)
             if refused is not None:
                 # Tell the recipient as well, so a handler parked in
