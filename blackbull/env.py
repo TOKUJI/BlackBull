@@ -315,7 +315,7 @@ class Settings:
     _section = 'HTTP/2 internals'
     h2_initial_window_size: int = setting(
         'BB_H2_INITIAL_WINDOW_SIZE', 65535, minimum=1, config=('server', 'h2_initial_window_size'), section=_section,
-        doc='Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE.')
+        doc='Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE. A smaller value still accepts 65535 per stream, which a client may send before reading SETTINGS.')
     h2_connection_window_size: int = setting(
         'BB_H2_CONNECTION_WINDOW_SIZE', 65535, minimum=1, config=('server', 'h2_connection_window_size'), section=_section,
         doc='Inbound connection-level flow-control window opened by initial WINDOW_UPDATE. Values below 65535 are ignored.')

@@ -65,9 +65,11 @@ class HTTP2Connection:
 
     #: 1 when the peer opens odd streams (the server's view), 0 otherwise.
     _PEER_PARITY = 1
-    #: The stream window we advertise.  Stream credit is returned only for
-    #: DATA received, so after a reset the peer can send at most this much more.
-    _inbound_stream_window = DEFAULT_INITIAL_WINDOW_SIZE
+    #: The most DATA a stream may hold uncredited: the window we advertise, but
+    #: at least the default, which the peer may fill before it reads a smaller
+    #: one (§6.9.3).  Stream credit is returned only for DATA received, so after
+    #: a reset the peer can send at most this much more.
+    _inbound_stream_budget = DEFAULT_INITIAL_WINDOW_SIZE
 
     def _init_connection(self, factory, *, field_block_max: int,
                          field_block_cap: str) -> None:
@@ -402,7 +404,7 @@ class HTTP2Connection:
             await self._open(frame, None)
         credit = self._flow_length(frame, frame_type)
         late += credit
-        if late > max(self._inbound_stream_window, DEFAULT_INITIAL_WINDOW_SIZE):
+        if late > self._inbound_stream_budget:
             await self._connection_error(
                 ErrorCodes.FLOW_CONTROL_ERROR,
                 f'{late} bytes of DATA after resetting stream {stream_id}')

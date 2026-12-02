@@ -140,13 +140,19 @@ def client_frame(payload: bytes, opcode=WSOpcode.BINARY, *, fin: bool = True) ->
 
 
 async def h2(*frames: bytes, probe: bool = False, pause: float = 0.0,
-             **server_kwargs) -> str:
+             early: bool = False, **server_kwargs) -> str:
     """The first decisive frame the server answers *frames* with:
     'RST_STREAM <code>', 'GOAWAY <code>' or ':status <n>'.  With *probe*, a
     PING follows and 'ignored' means it was answered and nothing else was.
-    *pause* waits between frames."""
+    *pause* waits between frames.  *early* sends them before the server's
+    SETTINGS is read."""
     async with served(make_app(), **server_kwargs) as s:
-        wire = await h2_connect(s)
+        if early:
+            wire = await s.wire()
+            await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
+                            + _make_h2_frame(FrameTypes.SETTINGS))
+        else:
+            wire = await h2_connect(s)
         if pause:
             for frame in frames:
                 await wire.send(frame)

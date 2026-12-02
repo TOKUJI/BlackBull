@@ -283,9 +283,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         self._last_frame_at: float = 0.0
         self._probe_sent_at: float | None = None
 
-        # Also each recipient's byte budget: a conformant peer can never hold
-        # more un-credited bytes in flight than the window we advertised.
-        self._inbound_stream_window: int = _cfg.h2_initial_window_size
+        self._inbound_stream_budget: int = max(_cfg.h2_initial_window_size,
+                                               DEFAULT_INITIAL_WINDOW_SIZE)
         # Held so the loop's weak refs can't drop a pending credit replay.
         self._credit_flush_tasks: set[asyncio.Task] = set()
         self._credit_pending = 0
@@ -352,7 +351,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         return RecipientFactory.http2(
             queue_depth=self._stream_queue_depth,
             credit_callback=self._make_consume_credit_callback(stream_id),
-            credit_budget=self._inbound_stream_window,
+            credit_budget=self._inbound_stream_budget,
             max_body=self._max_body_size,
             min_rate=self._min_body_rate,
             min_rate_grace=self._min_body_rate_grace,
@@ -1225,7 +1224,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         conn._ws = {'send_101': _ws_send_200, 'deflate': deflate_params}
 
         ws_reader = HTTP2StreamReader(
-            self._inbound_stream_window,
+            self._inbound_stream_budget,
             self._make_consume_credit_callback(stream.stream_id))
         ws_writer = HTTP2WSWriter(stream_send)
         self._recipients[stream.stream_id] = ws_reader

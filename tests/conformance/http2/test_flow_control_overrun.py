@@ -34,3 +34,11 @@ async def test_the_server(monkeypatch, connection_window, octets, answer):
     for sid, n in zip(streams, octets):
         frames += _chunks(sid, n)
     assert await h2(*frames, probe=True) == answer
+
+
+async def test_a_smaller_stream_window_spares_data_sent_before_it_is_known(monkeypatch):
+    """§6.9.3: until the peer reads our SETTINGS, the default window is its to fill."""
+    monkeypatch.setenv('BB_H2_INITIAL_WINDOW_SIZE', '16384')
+    reset_settings_cache()
+    frames = [h2_request(1, path=b'/hold'), *_chunks(1, 65535)]
+    assert await h2(*frames, probe=True, early=True) == 'ignored'
