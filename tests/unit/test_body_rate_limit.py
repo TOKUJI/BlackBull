@@ -26,7 +26,7 @@ import pytest
 
 from blackbull.connection import Connection
 from blackbull.headers import Headers
-from blackbull.protocol.frame_types import Data, DataFrameFlags, FrameTypes
+from blackbull.protocol.frame_types import Data, DataFrameFlags, ErrorCodes, FrameTypes
 from blackbull.request import ClientDisconnected
 from blackbull.server.recipient import (
     AbstractReader, HTTP1Recipient, HTTP2Recipient,
@@ -201,13 +201,13 @@ class TestHTTP2BodyLimitsAreJudgedOnArrival:
         # ``content-length`` would have been refused at HEADERS with a 413;
         # this is the body that declared nothing.
         r = HTTP2Recipient(max_body=1024, min_rate=0.0)
-        assert r.put_DATAFrame(_data(b'a' * 700)) is True
-        assert r.put_DATAFrame(_data(b'b' * 700)) is False
+        assert r.put_DATAFrame(_data(b'a' * 700)) is None
+        assert r.put_DATAFrame(_data(b'b' * 700)) is ErrorCodes.ENHANCE_YOUR_CALM
 
     async def test_a_body_within_the_cap_is_delivered(self, clock):
         r = HTTP2Recipient(max_body=1024, min_rate=0.0)
-        assert r.put_DATAFrame(_data(b'a' * 512)) is True
-        assert r.put_DATAFrame(_data(b'b' * 512, end_stream=True)) is True
+        assert r.put_DATAFrame(_data(b'a' * 512)) is None
+        assert r.put_DATAFrame(_data(b'b' * 512, end_stream=True)) is None
         assert await r.next_chunk() == b'a' * 512
         assert await r.next_chunk() == b'b' * 512
 
@@ -221,13 +221,13 @@ class TestHTTP2BodyLimitsAreJudgedOnArrival:
 
         r = HTTP2Recipient(credit_callback=_credit, credit_budget=1024,
                            max_body=0, min_rate=240.0, min_rate_grace=5.0)
-        assert r.put_DATAFrame(_data(b'a' * 512)) is True   # clock starts here
-        assert r.put_DATAFrame(_data(b'a' * 512)) is True   # window now closed
+        assert r.put_DATAFrame(_data(b'a' * 512)) is None   # clock starts here
+        assert r.put_DATAFrame(_data(b'a' * 512)) is None   # window now closed
         clock.advance(60.0)
         # The peer could not send during that minute — its window was shut
         # until the handler finally popped a frame and credit was replayed.
         assert await r.next_chunk() == b'a' * 512
-        assert r.put_DATAFrame(_data(b'a')) is True
+        assert r.put_DATAFrame(_data(b'a')) is None
 
     async def test_the_exemption_ends_when_the_window_reopens(self, clock):
         """The exemption marks an interval, not the rest of the stream.
@@ -242,27 +242,27 @@ class TestHTTP2BodyLimitsAreJudgedOnArrival:
 
         r = HTTP2Recipient(credit_callback=_credit, credit_budget=1024,
                            max_body=0, min_rate=240.0, min_rate_grace=5.0)
-        assert r.put_DATAFrame(_data(b'a' * 512)) is True
-        assert r.put_DATAFrame(_data(b'a' * 512)) is True   # window closes here
+        assert r.put_DATAFrame(_data(b'a' * 512)) is None
+        assert r.put_DATAFrame(_data(b'a' * 512)) is None   # window closes here
         clock.advance(60.0)
         assert await r.next_chunk() == b'a' * 512           # credit replayed
         assert await r.next_chunk() == b'a' * 512
 
         # From here the peer can send freely again, so its pace is its own.
-        assert r.put_DATAFrame(_data(b'z')) is True         # fresh window opens
+        assert r.put_DATAFrame(_data(b'z')) is None         # fresh window opens
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'z')) is True         # inside the grace
+        assert r.put_DATAFrame(_data(b'z')) is None         # inside the grace
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'z')) is False, (
+        assert r.put_DATAFrame(_data(b'z')) is ErrorCodes.ENHANCE_YOUR_CALM, (
             'the back-pressure exemption survived the window reopening, so '
             'the rate detector is disabled for the rest of this stream'
         )
 
     async def test_zero_rate_disables_the_detector(self, clock):
         r = HTTP2Recipient(max_body=0, min_rate=0.0)
-        assert r.put_DATAFrame(_data(b'a')) is True
+        assert r.put_DATAFrame(_data(b'a')) is None
         clock.advance(3600.0)
-        assert r.put_DATAFrame(_data(b'a')) is True
+        assert r.put_DATAFrame(_data(b'a')) is None
 
     async def test_a_burst_does_not_shelter_a_subsequent_stall(self, clock):
         """1 MiB at full speed, then one byte at a time.  The windowed judge
@@ -271,13 +271,13 @@ class TestHTTP2BodyLimitsAreJudgedOnArrival:
         r = HTTP2Recipient(max_body=0, min_rate=240.0, min_rate_grace=5.0)
         payload = b'x' * (64 * 1024)
         for _ in range(16):                    # 1 MiB at full speed
-            assert r.put_DATAFrame(_data(payload)) is True
+            assert r.put_DATAFrame(_data(payload)) is None
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'y')) is True     # burst's window rolls
+        assert r.put_DATAFrame(_data(b'y')) is None     # burst's window rolls
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'y')) is True     # next window, inside grace
+        assert r.put_DATAFrame(_data(b'y')) is None     # next window, inside grace
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'y')) is True
+        assert r.put_DATAFrame(_data(b'y')) is None
         clock.advance(3.0)
-        assert r.put_DATAFrame(_data(b'y')) is False    # that window has only drips
+        assert r.put_DATAFrame(_data(b'y')) is ErrorCodes.ENHANCE_YOUR_CALM    # that window has only drips
 

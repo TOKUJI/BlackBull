@@ -27,7 +27,7 @@ from ..asgi import ASGIEvent
 from ..env import get_settings
 from ..connection import Connection, disconnected, mark_disconnected
 from ..request import ClientDisconnected
-from ..protocol.frame_types import FrameBase, Data, DEFAULT_INITIAL_WINDOW_SIZE
+from ..protocol.frame_types import FrameBase, Data, DEFAULT_INITIAL_WINDOW_SIZE, ErrorCodes
 from ..event import Event, EventDispatcher
 import logging
 
@@ -670,9 +670,10 @@ class HTTP2Recipient(BaseRecipient):
 
     With credit_callback, replay flow credit only on consumption; never also
     credit at enqueue. Bound queued bytes by credit_budget and retain a frame-count
-    abuse cap. A False put refuses the stream. Without the callback, enforce the
-    frame-count queue bound and credit at enqueue. END_STREAM on HEADERS requires
-    mark_end_of_stream_on_headers so the first read delivers an empty final body.
+    abuse cap. A put that returns a code refuses the stream. Without the callback,
+    enforce the frame-count queue bound and credit at enqueue. END_STREAM on
+    HEADERS requires mark_end_of_stream_on_headers so the first read delivers an
+    empty final body.
     """
 
     _head_fallback = True
@@ -792,15 +793,14 @@ class HTTP2Recipient(BaseRecipient):
                     limit=self._min_rate, protocol='http2')
         return True
 
-    def put_DATAFrame(self, frame: Data) -> bool:
-        """Enqueue a DATA frame event.  Returns False when the frame must be
-        refused (the caller answers RST_STREAM): queue full when no credit
-        callback is installed; inbound-window overrun, a tiny-frame flood, or
-        a body limit (``BB_MAX_BODY_SIZE`` / ``BB_MIN_BODY_RATE``) in
-        consume-crediting mode.
+    def put_DATAFrame(self, frame: Data) -> ErrorCodes | None:
+        """Enqueue a DATA frame event, or return the code to reset the stream
+        with: FLOW_CONTROL_ERROR past the inbound window, ENHANCE_YOUR_CALM for
+        a full queue, a tiny-frame flood, or a body limit (``BB_MAX_BODY_SIZE``
+        / ``BB_MIN_BODY_RATE``).
         """
         if self._body_limits_refuse(len(frame.payload)):
-            return False
+            return ErrorCodes.ENHANCE_YOUR_CALM
         if self._credit_cb is not None:
             # Flow-control debit is the full frame length including padding
             # (RFC 9113 §6.9.1) — credit must mirror it exactly.
@@ -814,7 +814,7 @@ class HTTP2Recipient(BaseRecipient):
                             requested=self._uncredited + fc_len,
                             limit=self._credit_budget,
                             protocol='http2')
-                return False
+                return ErrorCodes.FLOW_CONTROL_ERROR
             queue = self._ensure_queue()
             event_cap = self._queue_depth * _EVENT_CAP_MULTIPLIER
             if queue.qsize() >= event_cap:
@@ -825,20 +825,20 @@ class HTTP2Recipient(BaseRecipient):
                             requested=queue.qsize() + 1,
                             limit=event_cap,
                             protocol='http2')
-                return False
+                return ErrorCodes.ENHANCE_YOUR_CALM
             queue.put_nowait((self.make_item(frame), fc_len))
             self._uncredited += fc_len
-            return True
+            return None
         try:
             self._ensure_queue().put_nowait((self.make_item(frame), 0))
-            return True
+            return None
         except asyncio.QueueFull:
             logger.warning('HTTP2Recipient queue full on stream — dropping DATA frame')
             log_cap_hit('stream_queue_depth',
                         requested=self._queue_depth + 1,
                         limit=self._queue_depth,
                         protocol='http2')
-            return False
+            return ErrorCodes.ENHANCE_YOUR_CALM
 
     def put_end_of_stream(self) -> bool:
         """Enqueue an empty final body event when request trailers end the stream.

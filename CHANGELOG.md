@@ -29,6 +29,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: DATA past a flow-control window this endpoint advertised is answered
+  with `FLOW_CONTROL_ERROR` (RFC 9113 §6.9.1), on the server and in the
+  client: RST_STREAM past a stream's window, where the server used to send
+  `ENHANCE_YOUR_CALM`, and GOAWAY when streams that each stay within their
+  own window together pass the connection's, which was not detected
+  (BLA-612).
 - HTTP/2: a peer whose first SETTINGS sets `SETTINGS_NO_RFC7540_PRIORITIES` to
   1 (RFC 9218 §2.1) has its RFC 7540 priority signals ignored: a PRIORITY or
   HEADERS that makes its stream depend on itself no longer resets the stream,

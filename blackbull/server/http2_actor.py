@@ -59,7 +59,7 @@ _DEBUG = debug_gate(logger)
 class _StreamRecipient(Protocol):
     """Duck-type interface shared by HTTP2Recipient and HTTP2StreamReader."""
     def put_disconnect(self, *, peer: bool = False) -> None: pass
-    def put_DATAFrame(self, frame) -> bool: pass
+    def put_DATAFrame(self, frame) -> ErrorCodes | None: pass
 
 
 def _signal_recipients(recipients: dict[int, _StreamRecipient]) -> None:
@@ -404,7 +404,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 while self._credit_pending and not self._goaway_sent:
                     amount = min(self._credit_pending, 0x7fffffff)
                     self._credit_pending -= amount
-                    await self.send_frame(self.factory.window_update(0, amount))
+                    await self.send_frame(self._connection_window_update(amount))
             except Exception:
                 if _DEBUG:
                     logger.debug('connection credit replay failed', exc_info=True)
@@ -670,7 +670,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         conn_increment = cfg.h2_connection_window_size - DEFAULT_INITIAL_WINDOW_SIZE
         if conn_increment > 0:
-            await self.send_frame(self.factory.window_update(0, conn_increment))
+            await self.send_frame(self._connection_window_update(conn_increment))
 
         self._recipients.clear()
 
@@ -1111,16 +1111,18 @@ class HTTP2Actor(Actor, HTTP2Connection):
         stream.on_data_received(end_stream=bool(frame.end_stream))
         if stream.stream_id in self._recipients:
             recipient = self._recipients[stream.stream_id]
-            if not recipient.put_DATAFrame(frame):
-                # Refused: an overrun of the advertised window, a degenerate
-                # tiny-frame flood, or a body limit.  Tell the recipient as
-                # well, so a handler parked in ``receive()`` for a body that
-                # will never continue unwinds now rather than at the timeout.
+            refused = recipient.put_DATAFrame(frame)
+            if refused is not None:
+                # Tell the recipient as well, so a handler parked in
+                # ``receive()`` for a body that will never continue unwinds
+                # now rather than at the timeout.
                 self._retire_stream(
                     stream.stream_id, via_rst=True,
                     additional_credit=frame.length)
-                await self.send_frame(
-                    self.factory.rst_stream(stream.stream_id, ErrorCodes.ENHANCE_YOUR_CALM))
+                await self.send_frame(self.factory.rst_stream(stream.stream_id, refused))
+            elif self._inbound_window < 0:
+                await self._connection_error(ErrorCodes.FLOW_CONTROL_ERROR,
+                                             'DATA past the connection window')
         else:
             logger.warning('DATA for stream %d but no recipient found', stream.stream_id)
 

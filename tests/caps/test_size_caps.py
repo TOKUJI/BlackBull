@@ -44,7 +44,7 @@ ROWS = [
     Row('max_body_size', 'http2', ':status 413', setting='max_body_size', documented='413',
         env={'BB_MAX_BODY_SIZE': '10'},
         provoke=lambda: h2(h2_request(1, (b'content-length', b'100')))),
-    Row('h2_inbound_window_budget', 'http2', 'RST_STREAM ENHANCE_YOUR_CALM',
+    Row('h2_inbound_window_budget', 'http2', 'RST_STREAM FLOW_CONTROL_ERROR',
         env={'BB_H2_INITIAL_WINDOW_SIZE': '1024'},
         provoke=lambda: h2(h2_request(1, path=b'/hold'),
                            h2_data(1, b'x' * 1024), h2_data(1, b'x'))),

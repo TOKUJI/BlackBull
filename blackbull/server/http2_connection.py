@@ -75,6 +75,9 @@ class HTTP2Connection:
         self.root_stream = Stream(0, None, 1)
         self._senders: dict = {}
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
+        # The connection window we advertised, less the DATA received: credit
+        # counts when sent, so a conformant peer never takes it below zero.
+        self._inbound_window = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
         self._peer_no_rfc7540_priorities: bool | None = None
@@ -258,7 +261,9 @@ class HTTP2Connection:
                     f'field block on stream {open_block.stream_id}')
                 return SKIP
             return self._open_block_stream
-        if frame_type in _LENGTH_RULED_TYPES:
+        if frame_type is FrameTypes.DATA:
+            self._inbound_window -= length
+        elif frame_type in _LENGTH_RULED_TYPES:
             if not await self._check_length(frame, frame_type):
                 return SKIP
         elif frame_type is FrameTypes.HEADERS and frame.flags & HeaderFrameFlags.PRIORITY:
@@ -407,6 +412,11 @@ class HTTP2Connection:
         if credit:
             await self._return_connection_credit(credit)
         return SKIP
+
+    def _connection_window_update(self, increment: int):
+        """WINDOW_UPDATE(0, *increment*), counted into the window it opens."""
+        self._inbound_window += increment
+        return self.factory.window_update(0, increment)
 
     @staticmethod
     def _flow_length(frame, frame_type) -> int:

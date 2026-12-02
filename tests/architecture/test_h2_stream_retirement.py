@@ -137,8 +137,8 @@ class _Recipient:
     def put_disconnect(self, *, peer=False) -> None:
         self.disconnected = True
 
-    def put_DATAFrame(self, frame) -> bool:
-        return True
+    def put_DATAFrame(self, frame) -> ErrorCodes | None:
+        return None
 
     def take_uncredited(self) -> int:
         self.credit_takes += 1
@@ -708,14 +708,14 @@ async def test_consumed_credit_survives_reset_during_stream_window_write(
 
     if recipient_kind == "http":
         recipient = actor._make_stream_recipient(1)
-        assert recipient.put_DATAFrame(frame)
+        assert recipient.put_DATAFrame(frame) is None
 
         async def consume() -> None:
             await recipient()
     else:
         recipient = HTTP2StreamReader(
             2, actor._make_consume_credit_callback(1))
-        assert recipient.put_DATAFrame(frame)
+        assert recipient.put_DATAFrame(frame) is None
 
         async def consume() -> None:
             await recipient.readexactly(2)
@@ -1053,7 +1053,7 @@ async def test_rejected_padded_data_replays_buffered_and_current_connection_cred
     stream = actor.root_stream.add_child(1)
     stream.on_headers_received(end_stream=False)
     recipient = _Recipient(credit=5)
-    recipient.put_DATAFrame = lambda frame: False
+    recipient.put_DATAFrame = lambda frame: ErrorCodes.ENHANCE_YOUR_CALM
     actor._recipients[1] = recipient
     actor.make_sender(1)
     payload = b"abc"

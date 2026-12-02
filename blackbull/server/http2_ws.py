@@ -8,7 +8,7 @@ from .recipient import AbstractReader, IncompleteReadError
 from .sender import AbstractWriter
 from ..native import NativeResponse
 from ..request import ClientDisconnected
-from ..protocol.frame_types import Data
+from ..protocol.frame_types import Data, ErrorCodes
 
 
 class HTTP2StreamReader(AbstractReader):
@@ -31,17 +31,17 @@ class HTTP2StreamReader(AbstractReader):
         self._owed = 0         # of those, consumed (or padding): creditable now
         self._ahead = 0        # buffered octets already counted in _owed
 
-    def put_DATAFrame(self, frame: Data) -> bool:
-        """Buffer *frame*; False when it overruns the window (the caller resets)."""
+    def put_DATAFrame(self, frame: Data) -> ErrorCodes | None:
+        """Buffer *frame*, or return the code to reset the stream with."""
         if self._uncredited + frame.length > self._budget:
-            return False
+            return ErrorCodes.FLOW_CONTROL_ERROR
         self._uncredited += frame.length
         self._owed += frame.length - len(frame.payload)
         self._buf += frame.payload
         if frame.end_stream:
             self._eof = True
         self._arrival.set()
-        return True
+        return None
 
     def put_disconnect(self, *, peer: bool = False) -> None:
         self._eof = True
