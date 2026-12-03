@@ -18,7 +18,7 @@ from ..event_aggregator import EventAggregator
 from ..logger import log, debug_gate
 from ..protocol.frame import FrameFactory
 from ..protocol.field_grammar import PROHIBITED_TRAILER_FIELDS
-from ..protocol.framing import method_is, parse_content_length
+from ..protocol.framing import method_is
 from .request_target import split_path_query
 from ..protocol.frame_types import (
     ErrorCodes, FrameBase, FrameTypes,
@@ -998,14 +998,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
             return True
 
         self._fill_scope_connection(conn)
-        try:
-            # RFC 9113 §8.1.1: a length other than one canonical number is malformed.
-            declared = stream.expected_content_length = parse_content_length(
-                conn.headers._index.get(b'content-length', ()), canonical=True)
-        except ValueError:
-            await self.send_frame(
-                self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
-            return True
+        declared = stream.expected_content_length = header_frame.content_length
 
         if conn.type == 'websocket':
             # RFC 8441 Extended CONNECT.  Threaded natively even under
@@ -1022,18 +1015,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
         # that response owes the same content rules as the application's.
         send._head_mode = head = method_is(conn.method, 'HEAD')
 
-        if declared:
-            if header_frame.end_stream:
-                # RFC 9113 §8.1.1: a nonzero length on a head that ends the stream.
-                await self.send_frame(self.factory.rst_stream(
-                    stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
-                return True
-            # Keep the common admission check inline; the refusal path
-            # rechecks and enforces the limit.
-            if (declared > self._max_body_size > 0
-                    and await self._refuse_oversized_declared_body(
-                        stream, conn, send)):
-                return True
+        # Keep the common admission check inline; the refusal path rechecks
+        # and enforces the limit.
+        if (declared and declared > self._max_body_size > 0
+                and await self._refuse_oversized_declared_body(stream, conn, send)):
+            return True
 
         self._apply_priority_and_extensions(stream, conn)
         stream_recipient = self._make_stream_recipient(stream.stream_id, send)

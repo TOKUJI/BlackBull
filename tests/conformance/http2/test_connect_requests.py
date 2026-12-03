@@ -42,6 +42,8 @@ CASES = {
     'another protocol': (
         True, [(M, b'CONNECT'), (PR, b'connect-udp'), (S, b'https'), (P, b'/x'),
                (A, b'example.com')], ':status 501'),
+    'another protocol without :authority or Host': (
+        True, [(M, b'CONNECT'), (PR, b'connect-udp'), (S, b'https'), (P, b'/x')], RESET),
     'another protocol not advertised': (
         False, [(M, b'CONNECT'), (PR, b'connect-udp'), (S, b'https'), (P, b'/x'),
                 (A, b'example.com')], RESET),
@@ -60,6 +62,25 @@ async def test_the_server(monkeypatch, advertised, fields, answer):
         monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
         reset_settings_cache()
     assert await h2(_make_headers_frame(1, fields=fields), probe=True) == answer
+
+
+CL = b'content-length'
+#: A malformed length is reset before anything answers the request (RFC 9113 §8.1.1).
+LENGTH_CASES = {
+    'not a number': ([(CL, b'abc')], False),
+    'nonzero on a head that ends the stream': ([(CL, b'1')], True),
+}
+
+
+@pytest.mark.parametrize('fields,end_stream', LENGTH_CASES.values(), ids=LENGTH_CASES.keys())
+@pytest.mark.parametrize('request_fields', [CASES['plain'][1], CASES['another protocol'][1]],
+                         ids=['plain', 'another protocol'])
+async def test_a_malformed_content_length_is_reset_before_the_501(
+        monkeypatch, request_fields, fields, end_stream):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    reset_settings_cache()
+    frame = _make_headers_frame(1, end_stream=end_stream, fields=request_fields + fields)
+    assert await h2(frame, probe=True) == RESET
 
 
 async def test_a_connect_that_ended_its_stream_gets_nothing_after_the_501():

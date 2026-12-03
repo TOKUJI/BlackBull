@@ -6,7 +6,7 @@ reuse validated bytes but cannot weaken checks or change error scope.
 from ..protocol.frame_types import PseudoHeaders
 from ..protocol.field_grammar import (METHOD_TEXT, SCHEME_TEXT, URI_SCHEME_RE,
                                       method_token_is_valid)
-from ..protocol.framing import method_is
+from ..protocol.framing import method_is, parse_content_length
 from ..connection import Connection
 from ..headers import Headers
 from ..protocol.field_grammar import FieldError, authority_is_valid, host_field_value
@@ -96,7 +96,8 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
     ``:authority`` or Host, and ``scheme`` is lowercase.
     Never expose partial connections.
     Validate required pseudo-fields and request-target octets (RFC 9113 §8.3.1)
-    after field-level checks in parse_payload.
+    after field-level checks in parse_payload, and the declared length
+    (§8.1.1) before deciding anything else; it is left in ``frame.content_length``.
     """
     # Short-circuit if the frame parser already flagged this malformed.
     if getattr(frame, 'malformed', False):
@@ -134,77 +135,90 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
         # RFC 9113 §8.5: a tunnel to ``:authority``, which BlackBull does not open.
         if scheme_pseudo is not None or path_pseudo is not None:
             frame._mark_malformed('CONNECT with :scheme or :path')
-        elif PseudoHeaders.AUTHORITY not in frame.pseudo_headers:
+            return None
+        if PseudoHeaders.AUTHORITY not in frame.pseudo_headers:
             frame._mark_malformed('CONNECT without :authority')
-        return None
-
-    # RFC 9113 §8.3.1, and RFC 8441 §4 for Extended CONNECT.
-    if scheme_pseudo is None:
-        frame._mark_malformed('missing :scheme')
-        return None
-    if not path_pseudo:
-        frame._mark_malformed('missing :path' if path_pseudo is None else 'empty :path')
-        return None
-
-    # RFC 3986 §3.1: grade the scheme before using it for authority or
-    # transport mapping.
-    if (scheme := SCHEME_TEXT.get(scheme_pseudo)) is None:
-        if URI_SCHEME_RE.fullmatch(scheme_pseudo) is None:
-            frame._mark_malformed(f'invalid :scheme {scheme_pseudo!r}')
             return None
-        scheme = scheme_pseudo.decode('ascii').lower()
+        headers = Headers.from_lowered(frame.headers)
+    else:
+        # RFC 9113 §8.3.1, and RFC 8441 §4 for Extended CONNECT.
+        if scheme_pseudo is None:
+            frame._mark_malformed('missing :scheme')
+            return None
+        if not path_pseudo:
+            frame._mark_malformed('missing :path' if path_pseudo is None else 'empty :path')
+            return None
 
-    # RFC 9113 §8.3.1: origin-form, or ``*`` for OPTIONS; absolute-form is
-    # HTTP/1.1 only (RFC 9112 §3.2.2).  The same split and octet rule as
-    # HTTP/1.1.
+        # RFC 3986 §3.1: grade the scheme before using it for authority or
+        # transport mapping.
+        if (scheme := SCHEME_TEXT.get(scheme_pseudo)) is None:
+            if URI_SCHEME_RE.fullmatch(scheme_pseudo) is None:
+                frame._mark_malformed(f'invalid :scheme {scheme_pseudo!r}')
+                return None
+            scheme = scheme_pseudo.decode('ascii').lower()
+
+        # RFC 9113 §8.3.1: origin-form, or ``*`` for OPTIONS; absolute-form is
+        # HTTP/1.1 only (RFC 9112 §3.2.2).  The same split and octet rule as
+        # HTTP/1.1.
+        try:
+            path, raw_path, query_string = split_path_query(path_pseudo)
+        except ValueError:
+            if path_pseudo != b'*' or method != 'OPTIONS':
+                frame._mark_malformed(f'invalid :path {path_pseudo!r}')
+                return None
+            path, raw_path, query_string = '*', b'*', b''
+
+        if protocol is not None:
+            # RFC 8441 §3: Extended CONNECT, and only once advertised; §5 for WebSocket.
+            if not (connect and extended_connect):
+                frame._mark_malformed(':protocol outside an advertised Extended CONNECT')
+                return None
+            if protocol == b'websocket' and scheme not in ('http', 'https'):
+                frame._mark_malformed(f'WebSocket over :scheme {scheme!r}')
+                return None
+
+        # ``from_lowered`` is safe on every H/2 path: §8.2.1 makes an uppercase
+        # field name malformed and ``HeadersFrame.parse_payload`` rejects the
+        # frame before the pair reaches ``frame.headers``, so the list is
+        # lowercase by protocol.  The injected ``host`` is a lowercase literal.
+        raw_headers = _request_headers_with_host(
+            frame, require_present=scheme in ('http', 'https'))
+        if raw_headers is None:
+            return None
+        headers = Headers.from_lowered(raw_headers)
+
+    # RFC 9113 §8.1.1, before anything answers the request.
     try:
-        path, raw_path, query_string = split_path_query(path_pseudo)
-    except ValueError:
-        if path_pseudo != b'*' or method != 'OPTIONS':
-            frame._mark_malformed(f'invalid :path {path_pseudo!r}')
-            return None
-        path, raw_path, query_string = '*', b'*', b''
+        declared = parse_content_length(headers._index.get(b'content-length', ()),
+                                        canonical=True)
+    except ValueError as exc:
+        frame._mark_malformed(str(exc))
+        return None
+    if declared and frame.end_stream:
+        frame._mark_malformed('nonzero Content-Length on a head that ends the stream')
+        return None
+    frame.content_length = declared
 
-    if protocol is not None:
-        # RFC 8441 §3: Extended CONNECT, and only once advertised.
-        if not (connect and extended_connect):
-            frame._mark_malformed(':protocol outside an advertised Extended CONNECT')
+    if protocol is None:
+        if connect:
             return None
-        if protocol != b'websocket':
-            return None
-        # RFC 8441 §5.
-        if scheme not in ('http', 'https'):
-            frame._mark_malformed(f'WebSocket over :scheme {scheme!r}')
-            return None
+    elif protocol != b'websocket':
+        return None
+    else:
         # RFC 8441 §4 — Extended CONNECT bootstrapping WebSocket over HTTP/2.
         # ``method`` is the true wire value, never a placeholder: it IS read
         # for websocket-typed Connections, by ``AccessLogRecord.from_conn``
         # and by any global middleware whose method gate lacks a ``conn.type``
         # guard (``Cache``'s cacheable-methods check, for one).  Routing and
         # lifecycle events are unaffected — ``BlackBull._dispatch`` branches on
-        # ``conn.type`` before any method-based dispatch.
-        # RFC 8441 §4: ``:authority`` as on any request.
-        raw_headers = _request_headers_with_host(frame, require_present=True)
-        if raw_headers is None:
-            return None
-        # ``subprotocols`` is derived from the request headers by the actor
-        # bridge, not stored here.
+        # ``conn.type`` before any method-based dispatch.  ``subprotocols`` is
+        # derived from the request headers by the actor bridge.
         return Connection(
             type='websocket', method=method,
             scheme='wss' if scheme == 'https' else 'ws',
             path=path, raw_path=raw_path, query_string=query_string,
-            headers=Headers.from_lowered(raw_headers), http_version='2',
+            headers=headers, http_version='2',
         )
-
-    # ``from_lowered`` is safe on every H/2 path: §8.2.1 makes an uppercase
-    # field name malformed and ``HeadersFrame.parse_payload`` rejects the
-    # frame before the pair reaches ``frame.headers``, so the list is
-    # lowercase by protocol.  The injected ``host`` is a lowercase literal.
-    raw_headers = _request_headers_with_host(
-        frame, require_present=scheme in ('http', 'https'))
-    if raw_headers is None:
-        return None
-    headers = Headers.from_lowered(raw_headers)
 
     # ``root_path`` is NOT taken from the client-controlled X-Forwarded-Prefix;
     # only TrustedProxy sets it after verifying the peer.  It stays at the
