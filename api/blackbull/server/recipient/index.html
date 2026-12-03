@@ -7653,9 +7653,10 @@ timeout, which is recorded as a cap hit first.</p>
         <p>Deliver HTTP/2 body events from non-blocking put_DATAFrame calls.</p>
 <p>With credit_callback, replay flow credit only on consumption; never also
 credit at enqueue. Bound queued bytes by credit_budget and retain a frame-count
-abuse cap. A False put refuses the stream. Without the callback, enforce the
-frame-count queue bound and credit at enqueue. END_STREAM on HEADERS requires
-mark_end_of_stream_on_headers so the first read delivers an empty final body.</p>
+abuse cap. A put that returns a code refuses the stream. Without the callback,
+enforce the frame-count queue bound and credit at enqueue. END_STREAM on
+HEADERS requires mark_end_of_stream_on_headers so the first read delivers an
+empty final body.</p>
 
 
 
@@ -7759,11 +7760,10 @@ a lost connection, or a response write that found it gone.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Enqueue a DATA frame event.  Returns False when the frame must be
-refused (the caller answers RST_STREAM): queue full when no credit
-callback is installed; inbound-window overrun, a tiny-frame flood, or
-a body limit (<code>BB_MAX_BODY_SIZE</code> / <code>BB_MIN_BODY_RATE</code>) in
-consume-crediting mode.</p>
+        <p>Enqueue a DATA frame event, or return the code to reset the stream
+with: FLOW_CONTROL_ERROR past the inbound window, ENHANCE_YOUR_CALM for
+a full queue, a tiny-frame flood, or a body limit (<code>BB_MAX_BODY_SIZE</code>
+/ <code>BB_MIN_BODY_RATE</code>).</p>
 
 
     </div>

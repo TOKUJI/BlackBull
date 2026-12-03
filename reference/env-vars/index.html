@@ -6727,7 +6727,7 @@ or drop to <code>INFO</code> to surface the rate-limit summary records.</p>
 <tr>
 <td><code>BB_H2_INITIAL_WINDOW_SIZE</code></td>
 <td><code>65535</code></td>
-<td>Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE.</td>
+<td>Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE. A smaller value still accepts 65535 per stream, which a client may send before reading SETTINGS.</td>
 </tr>
 <tr>
 <td><code>BB_H2_CONNECTION_WINDOW_SIZE</code></td>
