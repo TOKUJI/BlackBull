@@ -18,10 +18,10 @@ from ..event_aggregator import EventAggregator
 from ..logger import log, debug_gate
 from ..protocol.frame import FrameFactory
 from ..protocol.field_grammar import PROHIBITED_TRAILER_FIELDS
-from ..protocol.framing import method_is
+from ..protocol.framing import SERVER_WIDE_ALLOW, method_is
 from .request_target import split_path_query
 from ..protocol.frame_types import (
-    ErrorCodes, FrameBase, FrameTypes,
+    ErrorCodes, FrameBase, FrameTypes, PseudoHeaders,
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
 )
 from ..protocol.stream import Stream, StreamState
@@ -987,10 +987,15 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 await self.send_frame(
                     self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
                 return True
-            # A CONNECT that is not WebSocket: no tunnel, as on HTTP/1.1.  No
-            # body: on the frame loop, a write must not wait for credit.
-            logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
-            await send(b'', HTTPStatus.NOT_IMPLEMENTED, [])
+            # Answered as on HTTP/1.1, without a body: on the frame loop, a
+            # write must not wait for credit.
+            if header_frame.pseudo_headers[PseudoHeaders.METHOD] == b'OPTIONS':
+                # RFC 9110 §9.3.7: ``OPTIONS *`` addresses the server.
+                await send(b'', HTTPStatus.NO_CONTENT, [(b'allow', SERVER_WIDE_ALLOW)])
+            else:
+                # A CONNECT that is not WebSocket: no tunnel.
+                logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
+                await send(b'', HTTPStatus.NOT_IMPLEMENTED, [])
             if header_frame.end_stream:
                 self._retire_stream(stream.stream_id, via_rst=False)
             else:
@@ -1326,7 +1331,6 @@ class HTTP2Actor(Actor, HTTP2Connection):
         # always carries one; the fallback only covers a parent with none.
         raw_authority = parent_headers.get(b'host') or b'localhost'
 
-        from ..protocol.frame_types import PseudoHeaders  # noqa: PLC0415
         pseudo = {
             PseudoHeaders.METHOD:    b'GET',
             PseudoHeaders.PATH:      path,
