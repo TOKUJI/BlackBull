@@ -281,6 +281,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         self._h2_ping_timeout: float = _cfg.h2_ping_timeout
         self._header_timeout: float = _cfg.header_timeout
         self._last_frame_at: float = 0.0
+        # RFC 9218 §7.1 binds PRIORITY_UPDATE to the stream limit the peer has read.
+        self._peer_has_our_settings = False
         self._probe_sent_at: float | None = None
 
         self._inbound_stream_budget: int = max(_cfg.h2_initial_window_size,
@@ -814,7 +816,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
             elif frame_type is FrameTypes.PRIORITY:
                 await self.on_priority(frame)
             elif frame_type is FrameTypes.PRIORITY_UPDATE:
-                self.on_priority_update(frame)
+                await self.on_priority_update(frame)
             elif frame_type is FrameTypes.GOAWAY:
                 await self._on_goaway_frame(self._goaway_last_stream_id())
                 return
@@ -1127,26 +1129,54 @@ class HTTP2Actor(Actor, HTTP2Connection):
         else:
             logger.warning('DATA for stream %d but no recipient found', stream.stream_id)
 
-    def on_priority_update(self, frame) -> None:
+    async def on_priority_update(self, frame) -> None:
         """RFC 9218 §7.1: record a stream's priority hint; nothing schedules on it."""
-        hint = frame.parsed_priority
         stream_id = frame.prioritized_stream_id
+        if stream_id == 0:
+            await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
+                                         'PRIORITY_UPDATE for stream 0')
+            return
         stream = self.find_stream(stream_id)
         if stream is None:
             if self._is_closed_stream(stream_id)[0]:
                 return
-            # §7: retain idle hints only up to the concurrent stream bound.
-            if len(self.root_stream.children) >= self.max_concurrent_streams:
-                log_cap_hit('h2_priority_update_buffer',
-                            requested=len(self.root_stream.children) + 1,
-                            limit=self.max_concurrent_streams, protocol='http2')
+            if stream_id % 2 != self._PEER_PARITY:
+                await self._connection_error(
+                    ErrorCodes.PROTOCOL_ERROR,
+                    f'PRIORITY_UPDATE for idle push stream {stream_id}')
                 return
+            if stream_id <= self._last_peer_stream_id:
+                return      # RFC 9113 §5.1.1: closed when a later stream opened
+            held = self._hinted_or_active_streams()
+            if held >= self.max_concurrent_streams:
+                log_cap_hit('h2_priority_update_buffer', requested=held + 1,
+                            limit=self.max_concurrent_streams, protocol='http2')
+                if self._peer_has_our_settings:
+                    await self._connection_error(
+                        ErrorCodes.PROTOCOL_ERROR,
+                        'PRIORITY_UPDATE past SETTINGS_MAX_CONCURRENT_STREAMS')
+                return      # until then, the peer's limit was unbounded
             stream = self.root_stream.add_child(stream_id)
-        stream.priority_hint = hint
+        stream.priority_hint = hint = frame.parsed_priority
         # A late hint must reach the extensions the app already holds.
         conn = stream.conn
         if conn is not None and conn.extensions is not None:
             conn.extensions['http.response.priority'] = hint
+
+    def _hinted_or_active_streams(self) -> int:
+        """The peer's streams RFC 9218 §7.1 bounds: idle ones a hint holds, and
+        open or half-closed ones.  A hinted stream a later stream implicitly
+        closed (RFC 9113 §5.1.1) is retired instead of counted."""
+        children = self.root_stream.children
+        last = self._last_peer_stream_id
+        for stream_id in [sid for sid, s in children.items()
+                          if s.state is StreamState.IDLE and sid < last]:
+            self._retire_stream(stream_id, via_rst=False)
+        return sum(sid % 2 == self._PEER_PARITY and s.state is not StreamState.CLOSED
+                   for sid, s in children.items())
+
+    def _settings_acknowledged(self) -> None:
+        self._peer_has_our_settings = True
 
     def _signal_peer_lost(self) -> None:
         """The connection ended under every live stream: the peer left those

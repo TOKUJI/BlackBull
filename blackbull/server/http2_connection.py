@@ -46,12 +46,13 @@ _FRAME_SIZE_CONNECTION_ERROR_TYPES = frozenset({
 _STREAM_ONLY_FRAME_TYPES = frozenset({
     FrameTypes.DATA, FrameTypes.HEADERS, FrameTypes.PRIORITY,
     FrameTypes.RST_STREAM, FrameTypes.PUSH_PROMISE, FrameTypes.CONTINUATION})
-# §6.5, §6.7, §6.8, §6.9 with stream 0 handled per type.
+# §6.5, §6.7, §6.8, RFC 9218 §7.1; §6.9 handles stream 0 per type.
 _CONNECTION_ONLY_FRAME_TYPES = frozenset({
-    FrameTypes.SETTINGS, FrameTypes.PING, FrameTypes.GOAWAY})
-# §6.3, §6.5, §6.8, §6.9: fixed or bounded payload lengths.
+    FrameTypes.SETTINGS, FrameTypes.PING, FrameTypes.GOAWAY, FrameTypes.PRIORITY_UPDATE})
+# §6.3, §6.5, §6.8, §6.9, RFC 9218 §7.1: fixed or bounded payload lengths.
 _LENGTH_RULED_TYPES = frozenset({
-    FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.SETTINGS, FrameTypes.GOAWAY})
+    FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.SETTINGS, FrameTypes.GOAWAY,
+    FrameTypes.PRIORITY_UPDATE})
 _METERED_TYPES = frozenset({FrameTypes.PING, FrameTypes.SETTINGS})
 
 
@@ -359,6 +360,10 @@ class HTTP2Connection:
         elif frame_type is FrameTypes.GOAWAY and length < 8:
             await self._connection_error(ErrorCodes.FRAME_SIZE_ERROR,
                                          f'GOAWAY length={length}')
+            return False
+        elif frame_type is FrameTypes.PRIORITY_UPDATE and length < 4:
+            await self._connection_error(ErrorCodes.FRAME_SIZE_ERROR,
+                                         f'PRIORITY_UPDATE length={length}')
             return False
         return True
 

@@ -45,7 +45,7 @@
  "conformance/http2/test_rfc9113_authority.py": 3,
  "conformance/http2/test_rfc9113_gaps.py": 4,
  "conformance/http2/test_rfc9113_trailers.py": 3,
- "conformance/http2/test_server_response.py": 14,
+ "conformance/http2/test_server_response.py": 13,
  "conformance/mqtt/_harness.py": 7,
  "conformance/mqtt/conftest.py": 2,
  "conformance/mqtt/test_mqtt_connect.py": 6,

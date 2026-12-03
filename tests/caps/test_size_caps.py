@@ -47,7 +47,7 @@ ROWS = [
     Row('h2_inbound_window_budget', 'http2', 'RST_STREAM FLOW_CONTROL_ERROR',
         provoke=lambda: h2(h2_request(1, path=b'/hold'),
                            *(h2_data(1, b'x' * 16384) for _ in range(4)))),
-    Row('h2_priority_update_buffer', 'http2', 'ignored',
+    Row('h2_priority_update_buffer', 'http2', 'GOAWAY PROTOCOL_ERROR',
         env={'BB_H2_MAX_CONCURRENT_STREAMS': '1'},
         provoke=lambda: h2(_priority_update(3), _priority_update(5), probe=True)),
     Row('mqtt_max_packet_size', 'mqtt', 'DISCONNECT 0x95', setting='mqtt_max_packet_size',
