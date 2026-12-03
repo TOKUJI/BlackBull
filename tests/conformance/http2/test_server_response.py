@@ -345,6 +345,7 @@ async def test_priority_responder_records_nothing():
 @pytest.mark.asyncio
 async def test_priority_update_existing_stream_stores_hint():
     frame = MagicMock()
+    frame.length = 7
     frame.prioritized_stream_id = 3
     frame.parsed_priority = {'urgency': 2}
     frame.priority_field = 'u=2'

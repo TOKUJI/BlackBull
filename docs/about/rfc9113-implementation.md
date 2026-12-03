@@ -159,9 +159,10 @@ persistent nodes. A peer whose first SETTINGS sets
 later SETTINGS cannot change it, and a value other than 0 or 1 is a connection
 error. RFC 9218 hints may precede requests. A PRIORITY_UPDATE is a connection
 `PROTOCOL_ERROR` (RFC 9218 §7.1) on a stream other than 0, for prioritized
-stream 0, for an idle push stream, or when hinted idle streams plus active
-ones would pass SETTINGS_MAX_CONCURRENT_STREAMS after the peer acknowledged
-it; before that, such a hint is dropped. One too short for its stream ID is
+stream 0, for an idle push stream, or when hinted idle streams plus open ones
+would pass SETTINGS_MAX_CONCURRENT_STREAMS after the peer acknowledged it;
+before that, such a hint is dropped. A half-closed stream is not counted: the
+peer may already have seen it end. One too short for its stream ID is
 `FRAME_SIZE_ERROR`.
 
 Push permission is connection state and must be checked again at send time.

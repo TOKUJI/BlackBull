@@ -1131,6 +1131,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     async def on_priority_update(self, frame) -> None:
         """RFC 9218 §7.1: record a stream's priority hint; nothing schedules on it."""
+        if frame.length < 4:
+            # RFC 9113 §4.2; a client answers any PRIORITY_UPDATE with PROTOCOL_ERROR.
+            await self._connection_error(ErrorCodes.FRAME_SIZE_ERROR,
+                                         f'PRIORITY_UPDATE length={frame.length}')
+            return
         stream_id = frame.prioritized_stream_id
         if stream_id == 0:
             await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
@@ -1147,8 +1152,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 return
             if stream_id <= self._last_peer_stream_id:
                 return      # RFC 9113 §5.1.1: closed when a later stream opened
-            held = self._hinted_or_active_streams()
-            if held >= self.max_concurrent_streams:
+            if (len(self.root_stream.children) >= self.max_concurrent_streams
+                    and (held := self._hinted_or_open_streams()) >= self.max_concurrent_streams):
                 log_cap_hit('h2_priority_update_buffer', requested=held + 1,
                             limit=self.max_concurrent_streams, protocol='http2')
                 if self._peer_has_our_settings:
@@ -1163,16 +1168,18 @@ class HTTP2Actor(Actor, HTTP2Connection):
         if conn is not None and conn.extensions is not None:
             conn.extensions['http.response.priority'] = hint
 
-    def _hinted_or_active_streams(self) -> int:
-        """The peer's streams RFC 9218 §7.1 bounds: idle ones a hint holds, and
-        open or half-closed ones.  A hinted stream a later stream implicitly
+    def _hinted_or_open_streams(self) -> int:
+        """The peer's streams RFC 9218 §7.1 bounds that it surely still counts:
+        idle ones a hint holds, and open ones.  A half-closed stream may already
+        have ended for the peer.  A hinted stream a later stream implicitly
         closed (RFC 9113 §5.1.1) is retired instead of counted."""
         children = self.root_stream.children
         last = self._last_peer_stream_id
         for stream_id in [sid for sid, s in children.items()
                           if s.state is StreamState.IDLE and sid < last]:
             self._retire_stream(stream_id, via_rst=False)
-        return sum(sid % 2 == self._PEER_PARITY and s.state is not StreamState.CLOSED
+        return sum(sid % 2 == self._PEER_PARITY
+                   and (s.state is StreamState.IDLE or s.state is StreamState.OPEN)
                    for sid, s in children.items())
 
     def _settings_acknowledged(self) -> None:

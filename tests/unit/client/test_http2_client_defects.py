@@ -974,11 +974,13 @@ class TestRawStreamFrameFilter:
         assert sent == [], 'a dropped frame was answered on the wire'
         await self._end(c, task)
 
-    async def test_a_priority_update_ends_the_connection_and_is_never_queued(self):
-        """RFC 9218 §7.1: a client MUST treat one as a connection error."""
+    @pytest.mark.parametrize('payload, stream_id', [
+        ((1).to_bytes(4, 'big') + b'u=1', 1), (b'\0\0\1', 0)])
+    async def test_a_priority_update_ends_the_connection_and_is_never_queued(
+            self, payload, stream_id):
+        """RFC 9218 §7.1: a client MUST treat any one as a PROTOCOL_ERROR."""
         c, task, sent, queue = self._fed(
-            self._wire(FrameTypes.PRIORITY_UPDATE.value,
-                       (1).to_bytes(4, 'big') + b'u=1', 1))
+            self._wire(FrameTypes.PRIORITY_UPDATE.value, payload, stream_id))
         await asyncio.sleep(0.05)
 
         assert [f.error_code for f in sent if f.FrameType() == FrameTypes.GOAWAY] == [

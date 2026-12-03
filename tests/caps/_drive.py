@@ -29,7 +29,8 @@ WS_UPGRADE = (b'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n'
 def make_app() -> BlackBull:
     """``/`` reads the whole body and answers 200, ``/seen`` answers the body's
     last event type, ``/ignore`` answers without reading, ``/big`` sends 64 MiB,
-    ``/hold`` never reads for two seconds, ``/ws`` accepts and reads."""
+    ``/hold`` never reads for two seconds, ``/linger`` answers and then runs for
+    two more, ``/ws`` accepts and reads."""
     app = BlackBull()
 
     @app.route(path='/', methods=['GET', 'POST'])
@@ -63,6 +64,12 @@ def make_app() -> BlackBull:
     @app.route(path='/hold', methods=['GET', 'POST'])
     async def hold(conn, receive, send):
         await asyncio.sleep(2)            # never reads: DATA stays unconsumed
+
+    @app.route(path='/linger')
+    async def linger(conn, receive, send):
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b'ok'})
+        await asyncio.sleep(2)
 
     @app.route(path='/ws', scheme=Scheme.websocket)
     async def ws_read(conn, receive, send):
