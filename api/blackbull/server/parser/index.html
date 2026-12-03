@@ -6013,7 +6013,8 @@ SP/HTAB and no CTL, <code>host</code> is one valid authority taken from
 <code>:authority</code> or Host, and <code>scheme</code> is lowercase.
 Never expose partial connections.
 Validate required pseudo-fields and request-target octets (RFC 9113 §8.3.1)
-after field-level checks in parse_payload.</p>
+after field-level checks in parse_payload, and the declared length
+(§8.1.1) before deciding anything else; it is left in <code>frame.content_length</code>.</p>
 
 
     </div>
