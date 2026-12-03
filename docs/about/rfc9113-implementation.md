@@ -18,8 +18,11 @@ both roles.
 
 Bindings select ALPN or prior-knowledge h2c. Keep preface reads and initial
 SETTINGS in the HTTP/2 binding/actor boundary; connection detection must not
-consume bytes. Upgrade-based h2c and plain CONNECT tunnels are not supported.
-RFC 8441 WebSocket requires explicit enablement.
+consume bytes. Upgrade-based h2c and plain CONNECT tunnels are not supported:
+a well-formed CONNECT is answered 501 as on HTTP/1.1, and so is an Extended
+CONNECT for a protocol other than WebSocket. RFC 8441 WebSocket requires
+explicit enablement; until then `:protocol` is malformed. A CONNECT that breaks
+RFC 9113 §8.5 or RFC 8441 §4-5 is malformed.
 
 ## HPACK and field blocks
 

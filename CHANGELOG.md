@@ -29,6 +29,14 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: a malformed CONNECT is refused with RST_STREAM `PROTOCOL_ERROR`
+  instead of reaching the application: a plain CONNECT carrying `:scheme` or
+  `:path` or lacking `:authority` (RFC 9113 §8.5), an Extended CONNECT lacking
+  `:scheme`, `:path` or an authority, or WebSocket over a scheme other than
+  http or https (RFC 8441 §4-5), and any `:protocol` on another method or
+  before the server advertised Extended CONNECT (RFC 8441 §3). A well-formed
+  CONNECT, and an Extended CONNECT for a protocol other than WebSocket, is
+  answered 501 as on HTTP/1.1 instead of being dispatched (BLA-608).
 - HTTP/2: the server ends the connection over a PRIORITY_UPDATE that RFC 9218
   §7.1 forbids: with `PROTOCOL_ERROR` for one on a stream other than 0, for
   prioritized stream 0, for an idle push stream, or for an idle hint that
