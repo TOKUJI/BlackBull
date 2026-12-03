@@ -752,19 +752,21 @@ class HTTP2Client(HTTP2Connection):
             await self._to_reader(reader, queue.get_nowait())
         return reader
 
-    async def _to_reader(self, reader: HTTP2StreamReader, frame) -> None:
+    async def _to_reader(self, reader: HTTP2StreamReader, frame) -> bool:
+        """True when *reader* now holds *frame*'s DATA."""
         ftype = frame.FrameType()
         if ftype == FrameTypes.DATA:
-            if reader.put_DATAFrame(frame):
-                return
-            await self._reject_stream(frame.stream_id,
-                                      ErrorCodes.FLOW_CONTROL_ERROR,
+            refused = reader.put_DATAFrame(frame)
+            if refused is None:
+                return True
+            await self._reject_stream(frame.stream_id, refused,
                                       'DATA past the stream window')
             await self._credit_connection(frame.length)
         elif ftype == FrameTypes.RST_STREAM:
             self._stream_readers.pop(frame.stream_id, None)
             reader.put_disconnect()
             await self._credit_connection(reader.take_uncredited())
+        return False
 
     async def _refuse_raw_stream(self, frame) -> None:
         """Refuse the raw stream whose queue *frame* overflowed, and only it.
@@ -944,7 +946,10 @@ class HTTP2Client(HTTP2Connection):
                     # PUSH_PROMISE stay on the dispatcher below.
                     reader = self._stream_readers.get(frame.stream_id)
                     if reader is not None:
-                        await self._to_reader(reader, frame)
+                        if await self._to_reader(reader, frame) and self._inbound_window < 0:
+                            await self._connection_error(
+                                ErrorCodes.FLOW_CONTROL_ERROR,
+                                'DATA past the connection window')
                         continue
                     raw_q = self._raw_streams.get(frame.stream_id)
                     if raw_q is not None:
@@ -1455,8 +1460,8 @@ class HTTP2Client(HTTP2Connection):
         self._unacked_conn += n
         if self._unacked_conn >= _WINDOW_UPDATE_THRESHOLD:
             credit, self._unacked_conn = self._unacked_conn, 0
-            await self._send_raw_frame(
-                self.factory.window_update(0, credit))
+            self._inbound_window += credit
+            await self._send_raw_frame(self.factory.window_update(0, credit))
 
     async def _try_credit_connection(self, n: int) -> None:
         try:

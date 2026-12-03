@@ -128,7 +128,7 @@ class _FakeRecipient:
         self.disconnected = True
 
     def put_DATAFrame(self, frame):
-        return True
+        return None
 
 
 @pytest.mark.asyncio
@@ -284,8 +284,8 @@ async def test_recipient_credits_on_consume_not_on_enqueue():
         credits.append(n)
 
     r = HTTP2Recipient(credit_callback=cb)
-    assert r.put_DATAFrame(_data(b'aaa')) is True
-    assert r.put_DATAFrame(_data(b'bbbb', end_stream=True)) is True
+    assert r.put_DATAFrame(_data(b'aaa')) is None
+    assert r.put_DATAFrame(_data(b'bbbb', end_stream=True)) is None
     assert credits == []                      # nothing credited at enqueue
     ev = await r()
     assert ev['body'] == b'aaa' and credits == [3]
@@ -305,7 +305,7 @@ async def test_recipient_zero_length_data_yields_no_credit():
         credits.append(n)
 
     r = HTTP2Recipient(credit_callback=cb)
-    assert r.put_DATAFrame(_data(b'', end_stream=True)) is True
+    assert r.put_DATAFrame(_data(b'', end_stream=True)) is None
     ev = await r()
     assert ev['more_body'] is False
     assert credits == []
@@ -320,9 +320,9 @@ async def test_recipient_byte_budget_is_the_abuse_backstop():
         pass
 
     r = HTTP2Recipient(credit_callback=cb, credit_budget=10)
-    assert r.put_DATAFrame(_data(b'x' * 6)) is True
-    assert r.put_DATAFrame(_data(b'x' * 4)) is True    # exactly at budget: fine
-    assert r.put_DATAFrame(_data(b'x')) is False       # overrun: refused
+    assert r.put_DATAFrame(_data(b'x' * 6)) is None
+    assert r.put_DATAFrame(_data(b'x' * 4)) is None    # exactly at budget: fine
+    assert r.put_DATAFrame(_data(b'x')) is ErrorCodes.FLOW_CONTROL_ERROR
 
 
 @pytest.mark.asyncio
@@ -334,8 +334,8 @@ async def test_recipient_event_count_cap_stops_tiny_frame_floods():
 
     r = HTTP2Recipient(queue_depth=1, credit_callback=cb, credit_budget=10**6)
     for _ in range(16):
-        assert r.put_DATAFrame(_data(b'')) is True
-    assert r.put_DATAFrame(_data(b'')) is False
+        assert r.put_DATAFrame(_data(b'')) is None
+    assert r.put_DATAFrame(_data(b'')) is ErrorCodes.ENHANCE_YOUR_CALM
 
 
 @pytest.mark.asyncio
@@ -357,9 +357,9 @@ def test_legacy_recipient_without_callback_keeps_bounded_queue():
     """Direct constructions without a credit callback (tests, push streams)
     keep the historical bounded-queue, credit-at-enqueue behaviour."""
     r = HTTP2Recipient(queue_depth=2)
-    assert r.put_DATAFrame(_data(b'a')) is True
-    assert r.put_DATAFrame(_data(b'b')) is True
-    assert r.put_DATAFrame(_data(b'c')) is False   # QueueFull → refused
+    assert r.put_DATAFrame(_data(b'a')) is None
+    assert r.put_DATAFrame(_data(b'b')) is None
+    assert r.put_DATAFrame(_data(b'c')) is ErrorCodes.ENHANCE_YOUR_CALM   # QueueFull
 
 
 @pytest.mark.asyncio
@@ -450,10 +450,10 @@ async def test_unread_body_balance_flushes_to_connection_window():
 
 
 @pytest.mark.asyncio
-async def test_window_overrun_is_rst_enhance_your_calm():
+async def test_window_overrun_is_rst_flow_control_error():
     """A peer that keeps sending past the advertised 65535-byte inbound window
-    (i.e. ignores the closed window) hits the abuse backstop: the frame is
-    refused and the stream is RST_STREAM(ENHANCE_YOUR_CALM)."""
+    (i.e. ignores the closed window) has the frame refused and the stream
+    reset with FLOW_CONTROL_ERROR (RFC 9113 §6.9.1)."""
     from hpack import Encoder
     all_delivered = asyncio.Event()
 
@@ -485,10 +485,9 @@ async def test_window_overrun_is_rst_enhance_your_calm():
     handler.receive = fake_receive
     await handler.run()
 
-    calms = [f for f in (c.args[0] for c in handler.send_frame.call_args_list)
-             if f.FrameType() == FrameTypes.RST_STREAM
-             and f.error_code == ErrorCodes.ENHANCE_YOUR_CALM]
-    assert calms, 'window overrun must trip the ENHANCE_YOUR_CALM backstop'
+    codes = [f.error_code for f in (c.args[0] for c in handler.send_frame.call_args_list)
+             if f.FrameType() == FrameTypes.RST_STREAM]
+    assert ErrorCodes.FLOW_CONTROL_ERROR in codes and ErrorCodes.ENHANCE_YOUR_CALM not in codes
 
 
 @pytest.mark.asyncio

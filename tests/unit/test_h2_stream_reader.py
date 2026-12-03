@@ -8,7 +8,7 @@ import asyncio
 import pytest
 
 from blackbull.protocol.frame import FrameFactory
-from blackbull.protocol.frame_types import DataFrameFlags, FrameTypes
+from blackbull.protocol.frame_types import DataFrameFlags, ErrorCodes, FrameTypes
 from blackbull.server.http2_ws import HTTP2StreamReader
 from blackbull.server.recipient import IncompleteReadError
 
@@ -36,14 +36,14 @@ def _reader():
 
 async def test_arrival_alone_returns_no_credit():
     reader, credited = _reader()
-    assert reader.put_DATAFrame(_data(b'x' * 40))
+    assert reader.put_DATAFrame(_data(b'x' * 40)) is None
     await asyncio.sleep(0)
     assert credited == []
 
 
 async def test_consumed_octets_are_credited_with_their_padding_before_a_wait():
     reader, credited = _reader()
-    assert reader.put_DATAFrame(_data(b'abcd', pad=5))      # 10 window octets
+    assert reader.put_DATAFrame(_data(b'abcd', pad=5)) is None  # 10 window octets
     assert await reader.readexactly(4) == b'abcd'
     parked = asyncio.create_task(reader.readexactly(1))
     await asyncio.sleep(0)
@@ -53,8 +53,8 @@ async def test_consumed_octets_are_credited_with_their_padding_before_a_wait():
 
 async def test_data_past_the_window_is_refused():
     reader, _ = _reader()
-    assert reader.put_DATAFrame(_data(b'x' * 90, pad=9))   # exactly the window
-    assert not reader.put_DATAFrame(_data(b'y'))
+    assert reader.put_DATAFrame(_data(b'x' * 90, pad=9)) is None  # exactly the window
+    assert reader.put_DATAFrame(_data(b'y')) is ErrorCodes.FLOW_CONTROL_ERROR
 
 
 async def test_a_read_longer_than_the_window_completes():
@@ -65,7 +65,7 @@ async def test_a_read_longer_than_the_window_completes():
         nonlocal sent
         n = min(n, 250 - sent)
         if n:
-            assert reader.put_DATAFrame(_data(b'z' * n))
+            assert reader.put_DATAFrame(_data(b'z' * n)) is None
             sent += n
 
     async def credit(n: int) -> None:
@@ -124,7 +124,7 @@ async def test_a_parked_read_has_had_every_received_octet_credited():
 
     def put(payload: bytes, pad: int = 0) -> None:
         nonlocal received
-        assert reader.put_DATAFrame(_data(payload, pad=pad))
+        assert reader.put_DATAFrame(_data(payload, pad=pad)) is None
         received += len(payload) + (pad + 1 if pad else 0)
 
     async def park(n: int) -> asyncio.Task:
@@ -178,6 +178,6 @@ async def test_eof_mid_read_reports_what_did_arrive():
 
 async def test_the_window_counts_every_frame_still_uncredited():
     reader, _ = _reader()
-    assert reader.put_DATAFrame(_data(b'x' * 40))
-    assert reader.put_DATAFrame(_data(b'x' * 40))
-    assert not reader.put_DATAFrame(_data(b'x' * 30))
+    assert reader.put_DATAFrame(_data(b'x' * 40)) is None
+    assert reader.put_DATAFrame(_data(b'x' * 40)) is None
+    assert reader.put_DATAFrame(_data(b'x' * 30)) is ErrorCodes.FLOW_CONTROL_ERROR

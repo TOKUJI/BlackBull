@@ -108,7 +108,7 @@ async def test_stream_body_recipient_contract(protocol, native, truncated):
         recipient = _h1(wire, [(b'transfer-encoding', b'chunked')])
     else:
         recipient = HTTP2Recipient()
-        assert recipient.put_DATAFrame(_data(b'hello', end=not truncated))
+        assert recipient.put_DATAFrame(_data(b'hello', end=not truncated)) is None
         if truncated:
             recipient.put_disconnect()
 

@@ -160,7 +160,7 @@ or drop to `INFO` to surface the rate-limit summary records.
 <!-- generated: HTTP/2 internals -->
 | Variable | Default | Controls |
 |---|---|---|
-| `BB_H2_INITIAL_WINDOW_SIZE` | `65535` | Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE. |
+| `BB_H2_INITIAL_WINDOW_SIZE` | `65535` | Per-stream inbound flow-control window advertised in initial SETTINGS. Larger values allow more in-flight data per stream before WINDOW_UPDATE. A smaller value still accepts 65535 per stream, which a client may send before reading SETTINGS. |
 | `BB_H2_CONNECTION_WINDOW_SIZE` | `65535` | Inbound connection-level flow-control window opened by initial WINDOW_UPDATE. Values below 65535 are ignored. |
 | `BB_H2_MAX_CONCURRENT_STREAMS` | `100` | `SETTINGS_MAX_CONCURRENT_STREAMS` (RFC 9113 §6.5.2 id `0x3`).  Streams beyond the cap receive `RST_STREAM REFUSED_STREAM` and are not dispatched. |
 | `BB_WORKER_DRAIN_TIMEOUT` | `8.0` | Seconds to let accepted connections finish after SIGTERM before cancelling remaining work, in single- and multi-worker serving. `0` cancels immediately. Keep this below the supervisor's stop budget. See [Shutdown](../deployment/workers.md#shutdown). |

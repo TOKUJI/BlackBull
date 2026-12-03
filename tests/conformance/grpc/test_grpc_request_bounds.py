@@ -248,7 +248,7 @@ async def test_early_rejection_credits_only_consumed_h2_data(shape, native):
     for payload, end_stream in [(struct.pack('>BI', 0, 17), False), (b'x' * 17, True)]:
         frame = Data(len(payload), FrameTypes.DATA,
                      DataFrameFlags.END_STREAM if end_stream else 0, 1, data=payload)
-        assert recipient.put_DATAFrame(frame)
+        assert recipient.put_DATAFrame(frame) is None
 
     async def asgi_receive():
         return await recipient()

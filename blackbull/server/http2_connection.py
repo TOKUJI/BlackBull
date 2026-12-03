@@ -52,6 +52,7 @@ _CONNECTION_ONLY_FRAME_TYPES = frozenset({
 # §6.3, §6.5, §6.8, §6.9: fixed or bounded payload lengths.
 _LENGTH_RULED_TYPES = frozenset({
     FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.SETTINGS, FrameTypes.GOAWAY})
+_METERED_TYPES = frozenset({FrameTypes.PING, FrameTypes.SETTINGS})
 
 
 class HTTP2Connection:
@@ -65,9 +66,11 @@ class HTTP2Connection:
 
     #: 1 when the peer opens odd streams (the server's view), 0 otherwise.
     _PEER_PARITY = 1
-    #: The stream window we advertise.  Stream credit is returned only for
-    #: DATA received, so after a reset the peer can send at most this much more.
-    _inbound_stream_window = DEFAULT_INITIAL_WINDOW_SIZE
+    #: The most DATA a stream may hold uncredited: the window we advertise, but
+    #: at least the default, which the peer may fill before it reads a smaller
+    #: one (§6.9.3).  Stream credit is returned only for DATA received, so after
+    #: a reset the peer can send at most this much more.
+    _inbound_stream_budget = DEFAULT_INITIAL_WINDOW_SIZE
 
     def _init_connection(self, factory, *, field_block_max: int,
                          field_block_cap: str) -> None:
@@ -75,6 +78,10 @@ class HTTP2Connection:
         self.root_stream = Stream(0, None, 1)
         self._senders: dict = {}
         self._conn_window = ConnectionWindow(DEFAULT_INITIAL_WINDOW_SIZE)
+        # The connection window we advertised, less the DATA received.  Each
+        # WINDOW_UPDATE(0) adds its increment as it is sent, so a conformant
+        # peer never takes it below zero.
+        self._inbound_window = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_initial_window_size = DEFAULT_INITIAL_WINDOW_SIZE
         self._peer_enable_push = True
         self._peer_no_rfc7540_priorities: bool | None = None
@@ -216,13 +223,13 @@ class HTTP2Connection:
             return SKIP
         if frame_type is None:
             return SKIP     # §5.5
-        if frame_type is FrameTypes.PING:
-            if await self._meter(self._ping_meter, 'PING'):
-                return SKIP
-        elif frame_type is FrameTypes.SETTINGS:
-            if await self._meter(self._settings_meter, 'SETTINGS'):
-                return SKIP
         length = frame.length
+        if frame_type is FrameTypes.DATA:
+            self._inbound_window -= length
+        elif frame_type in _METERED_TYPES:
+            meter = self._ping_meter if frame_type is FrameTypes.PING else self._settings_meter
+            if await self._meter(meter, frame_type.name):
+                return SKIP
         stream_id = frame.stream_id
         if (length == 0 and frame_type in _EMPTY_FRAME_END_FLAG
                 and not frame.flags & _EMPTY_FRAME_END_FLAG[frame_type]):
@@ -397,7 +404,7 @@ class HTTP2Connection:
             await self._open(frame, None)
         credit = self._flow_length(frame, frame_type)
         late += credit
-        if late > max(self._inbound_stream_window, DEFAULT_INITIAL_WINDOW_SIZE):
+        if late > self._inbound_stream_budget:
             await self._connection_error(
                 ErrorCodes.FLOW_CONTROL_ERROR,
                 f'{late} bytes of DATA after resetting stream {stream_id}')

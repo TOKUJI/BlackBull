@@ -851,7 +851,7 @@ from blackbull.server.recipient import IncompleteReadError  # noqa: E402
 
 @pytest.mark.asyncio
 async def test_data_past_a_websocket_streams_window_is_reset():
-    """RST_STREAM(ENHANCE_YOUR_CALM), and the codec parked on the stream wakes."""
+    """RST_STREAM(FLOW_CONTROL_ERROR), and the codec parked on the stream wakes."""
     from blackbull.protocol.stream import Stream, StreamState  # noqa: PLC0415
 
     handler, _, _ = _make_h2_actor()
@@ -872,7 +872,7 @@ async def test_data_past_a_websocket_streams_window_is_reset():
 
     rsts = [c.args[0] for c in handler.send_frame.call_args_list
             if c.args[0].FrameType() == FrameTypes.RST_STREAM]
-    assert [r.error_code for r in rsts] == [ErrorCodes.ENHANCE_YOUR_CALM]
+    assert [r.error_code for r in rsts] == [ErrorCodes.FLOW_CONTROL_ERROR]
     with pytest.raises(IncompleteReadError):
         await asyncio.wait_for(reader.readexactly(1), 1)
 

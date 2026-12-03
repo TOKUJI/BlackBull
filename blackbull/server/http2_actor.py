@@ -59,7 +59,7 @@ _DEBUG = debug_gate(logger)
 class _StreamRecipient(Protocol):
     """Duck-type interface shared by HTTP2Recipient and HTTP2StreamReader."""
     def put_disconnect(self, *, peer: bool = False) -> None: pass
-    def put_DATAFrame(self, frame) -> bool: pass
+    def put_DATAFrame(self, frame) -> ErrorCodes | None: pass
 
 
 def _signal_recipients(recipients: dict[int, _StreamRecipient]) -> None:
@@ -283,9 +283,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         self._last_frame_at: float = 0.0
         self._probe_sent_at: float | None = None
 
-        # Also each recipient's byte budget: a conformant peer can never hold
-        # more un-credited bytes in flight than the window we advertised.
-        self._inbound_stream_window: int = _cfg.h2_initial_window_size
+        self._inbound_stream_budget: int = max(_cfg.h2_initial_window_size,
+                                               DEFAULT_INITIAL_WINDOW_SIZE)
         # Held so the loop's weak refs can't drop a pending credit replay.
         self._credit_flush_tasks: set[asyncio.Task] = set()
         self._credit_pending = 0
@@ -352,7 +351,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         return RecipientFactory.http2(
             queue_depth=self._stream_queue_depth,
             credit_callback=self._make_consume_credit_callback(stream_id),
-            credit_budget=self._inbound_stream_window,
+            credit_budget=self._inbound_stream_budget,
             max_body=self._max_body_size,
             min_rate=self._min_body_rate,
             min_rate_grace=self._min_body_rate_grace,
@@ -404,6 +403,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 while self._credit_pending and not self._goaway_sent:
                     amount = min(self._credit_pending, 0x7fffffff)
                     self._credit_pending -= amount
+                    self._inbound_window += amount
                     await self.send_frame(self.factory.window_update(0, amount))
             except Exception:
                 if _DEBUG:
@@ -670,6 +670,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         conn_increment = cfg.h2_connection_window_size - DEFAULT_INITIAL_WINDOW_SIZE
         if conn_increment > 0:
+            self._inbound_window += conn_increment
             await self.send_frame(self.factory.window_update(0, conn_increment))
 
         self._recipients.clear()
@@ -1109,18 +1110,20 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 return
 
         stream.on_data_received(end_stream=bool(frame.end_stream))
-        if stream.stream_id in self._recipients:
-            recipient = self._recipients[stream.stream_id]
-            if not recipient.put_DATAFrame(frame):
-                # Refused: an overrun of the advertised window, a degenerate
-                # tiny-frame flood, or a body limit.  Tell the recipient as
-                # well, so a handler parked in ``receive()`` for a body that
-                # will never continue unwinds now rather than at the timeout.
+        recipient = self._recipients.get(stream.stream_id)
+        if recipient is not None:
+            refused = recipient.put_DATAFrame(frame)
+            if refused is not None:
+                # Tell the recipient as well, so a handler parked in
+                # ``receive()`` for a body that will never continue unwinds
+                # now rather than at the timeout.
                 self._retire_stream(
                     stream.stream_id, via_rst=True,
                     additional_credit=frame.length)
-                await self.send_frame(
-                    self.factory.rst_stream(stream.stream_id, ErrorCodes.ENHANCE_YOUR_CALM))
+                await self.send_frame(self.factory.rst_stream(stream.stream_id, refused))
+            elif self._inbound_window < 0:
+                await self._connection_error(ErrorCodes.FLOW_CONTROL_ERROR,
+                                             'DATA past the connection window')
         else:
             logger.warning('DATA for stream %d but no recipient found', stream.stream_id)
 
@@ -1223,7 +1226,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         conn._ws = {'send_101': _ws_send_200, 'deflate': deflate_params}
 
         ws_reader = HTTP2StreamReader(
-            self._inbound_stream_window,
+            self._inbound_stream_budget,
             self._make_consume_credit_callback(stream.stream_id))
         ws_writer = HTTP2WSWriter(stream_send)
         self._recipients[stream.stream_id] = ws_reader

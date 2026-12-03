@@ -71,6 +71,13 @@ class _Origin:
         return [(s, ErrorCodes(int.from_bytes(p, 'big'))) for t, s, p in self.frames
                 if t == FrameTypes.RST_STREAM.value]
 
+    def pings(self) -> int:
+        return sum(t == FrameTypes.PING.value for t, _, _ in self.frames)
+
+    def goaways(self) -> list[ErrorCodes]:
+        return [ErrorCodes(int.from_bytes(p[4:8], 'big')) for t, _, p in self.frames
+                if t == FrameTypes.GOAWAY.value]
+
     async def until(self, seen) -> None:
         async with asyncio.timeout(2):
             while not seen():
@@ -126,6 +133,23 @@ async def test_data_past_the_window_resets_only_that_stream():
                 await overrun.readexactly(65536)
             await origin.until(lambda: origin.credit(0) >= 49152)
     assert origin.resets() == [(1, ErrorCodes.FLOW_CONTROL_ERROR)]
+
+
+@pytest.mark.parametrize('sibling, goaways', [
+    (16383, []), (16384, [ErrorCodes.FLOW_CONTROL_ERROR])])
+async def test_streams_together_past_the_connection_window_end_the_connection(
+        sibling, goaways):
+    """Each stream within its own window; together at, or past, the connection's."""
+    origin = _Origin(*(_data(1, b'x' * 16384) for _ in range(3)),
+                     _data(3, b'x' * sibling),
+                     _FACTORY.create(FrameTypes.PING, 0, 0, data=b'p' * 8).save())
+    async with harness.peer(origin) as port:
+        async with HTTP2Client('127.0.0.1', port) as client:
+            await _attached(client, 1)
+            await _attached(client, 3)
+            origin.release.set()
+            await origin.until(lambda: origin.goaways() or origin.pings())
+    assert (origin.goaways(), origin.resets()) == (goaways, [])
 
 
 async def test_a_reset_stream_returns_its_unread_credit_to_the_connection():

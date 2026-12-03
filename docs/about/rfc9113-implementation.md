@@ -77,6 +77,11 @@ WebSocket streams, in both roles, read through `HTTP2StreamReader`: octets a
 pending read has committed to count as consumed, or a WebSocket frame longer
 than the window never completes.
 
+DATA past a window this endpoint advertised is `FLOW_CONTROL_ERROR` (§6.9.1):
+RST_STREAM past the stream's, GOAWAY when DATA a stream accepted passes the
+connection's. A stream's window is at least 65,535, which the peer may fill
+before it reads a smaller one (§6.9.3). Connection credit counts from when its
+WINDOW_UPDATE is sent.
 A WINDOW_UPDATE that would raise a window above 2^31-1 is `FLOW_CONTROL_ERROR`
 (§6.9.1): GOAWAY for the connection window, RST_STREAM for a stream's. A
 SETTINGS_INITIAL_WINDOW_SIZE change that would lift any stream's window past
