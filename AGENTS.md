@@ -3,6 +3,18 @@
 This file extends the `AGENTS.md` in the parent directory; do not restate its
 rules here.
 
+## Code Review Rules
+
+For automatic reviews triggered when a pull request is opened:
+
+- Assess whether the change is concise and whether it fits the existing code.
+  Check for duplicated logic, opportunities to consolidate similar behavior,
+  and violations of established responsibility boundaries. Flag concrete,
+  actionable problems introduced or made worse by the change.
+- Post only actionable findings on GitHub. Include the affected line, evidence,
+  and impact for each finding. Keep the overall assessment and reviewed
+  revision metadata, including base and head SHAs, out of the posted review text.
+
 ## Implementation discipline
 
 Before writing code, follow this order:
