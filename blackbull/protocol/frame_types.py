@@ -449,6 +449,8 @@ class Headers(FrameBase):
         # rather than dispatching the malformed request.
         self.malformed: bool = False
         self.malformed_reason: str | None = None
+        #: A request's declared length, once ``parse_headers`` accepts its head.
+        self.content_length: int | None = None
 
         # A block that CONTINUATION extends grows in place.
         self.raw_block: bytes | bytearray = (
