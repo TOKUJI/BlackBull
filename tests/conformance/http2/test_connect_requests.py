@@ -1,7 +1,10 @@
 """RFC 9113 §8.5 and RFC 8441 §3-5: a malformed CONNECT, or a ``:protocol``
 the server did not advertise or a request cannot carry, resets the stream; a
 well-formed CONNECT other than WebSocket is answered 501, as on HTTP/1.1."""
+import asyncio
+
 import pytest
+from hpack import Decoder
 
 from blackbull.env import reset_settings_cache
 from blackbull.protocol.frame_types import FrameTypes
@@ -70,3 +73,29 @@ async def test_a_connect_that_ended_its_stream_gets_nothing_after_the_501():
             assert kind != FrameTypes.RST_STREAM.value[0]
             if kind == FrameTypes.PING.value[0] and flags & 1:
                 break
+
+
+async def test_the_501_needs_no_flow_control_credit():
+    """Answered on the frame loop, it must not wait for a WINDOW_UPDATE that
+    only that loop could read."""
+    async with served(make_app()) as server:
+        wire = await server.wire()
+        await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _make_h2_frame(
+            FrameTypes.SETTINGS, 0, 0, (4).to_bytes(2, 'big') + (0).to_bytes(4, 'big')))
+        while True:     # SETTINGS_INITIAL_WINDOW_SIZE 0, acknowledged both ways
+            kind, flags, _, _ = await read_h2_frame(wire.reader)
+            if kind == FrameTypes.SETTINGS.value[0]:
+                if flags & 1:
+                    break
+                await wire.send(_make_h2_frame(FrameTypes.SETTINGS, 1))
+        await wire.send(_make_headers_frame(1, fields=CASES['plain'][1])
+                        + _make_h2_frame(FrameTypes.PING, 0, 0, b'p' * 8))
+        statuses = []
+        async with asyncio.timeout(2):
+            while True:
+                kind, flags, _, payload = await read_h2_frame(wire.reader)
+                if kind == FrameTypes.HEADERS.value[0]:
+                    statuses.append(dict(Decoder().decode(payload, raw=True))[b':status'])
+                if kind == FrameTypes.PING.value[0] and flags & 1:
+                    break
+        assert statuses == [b'501']

@@ -987,10 +987,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 await self.send_frame(
                     self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
                 return True
-            # A CONNECT that is not WebSocket: no tunnel, as on HTTP/1.1.
+            # A CONNECT that is not WebSocket: no tunnel, as on HTTP/1.1.  No
+            # body: on the frame loop, a write must not wait for credit.
             logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
-            await send(b'501 Not Implemented', HTTPStatus.NOT_IMPLEMENTED,
-                       [(b'content-type', b'text/plain')])
+            await send(b'', HTTPStatus.NOT_IMPLEMENTED, [])
             if header_frame.end_stream:
                 self._retire_stream(stream.stream_id, via_rst=False)
             else:
