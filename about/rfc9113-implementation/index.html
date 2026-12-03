@@ -6197,8 +6197,13 @@ and the HTTP/2 response-validation tests under <code>tests/unit/client/</code>.<
 persistent nodes. A peer whose first SETTINGS sets
 <code>SETTINGS_NO_RFC7540_PRIORITIES</code> to 1 skips that validation (RFC 9218 §2.1); a
 later SETTINGS cannot change it, and a value other than 0 or 1 is a connection
-error. RFC 9218 hints may precede requests but must remain bounded
-by concurrent-stream capacity.</p>
+error. RFC 9218 hints may precede requests. A PRIORITY_UPDATE is a connection
+<code>PROTOCOL_ERROR</code> (RFC 9218 §7.1) on a stream other than 0, for prioritized
+stream 0, for an idle push stream, or when hinted idle streams plus open ones
+would pass SETTINGS_MAX_CONCURRENT_STREAMS after the peer acknowledged it;
+before that, such a hint is dropped. A half-closed stream is not counted: the
+peer may already have seen it end. One too short for its stream ID is
+<code>FRAME_SIZE_ERROR</code>.</p>
 <p>Push permission is connection state and must be checked again at send time.
 Reserve ownership before the promise write can suspend, then recheck before
 dispatch. A reset or cancellation during that write must retire the promised
