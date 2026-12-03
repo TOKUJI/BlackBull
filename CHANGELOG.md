@@ -29,6 +29,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: the server ends the connection over a PRIORITY_UPDATE that RFC 9218
+  §7.1 forbids: with `PROTOCOL_ERROR` for one on a stream other than 0, for
+  prioritized stream 0, for an idle push stream, or for an idle hint that
+  takes the client past `SETTINGS_MAX_CONCURRENT_STREAMS` once it has
+  acknowledged the setting; with `FRAME_SIZE_ERROR` for one too short to hold
+  its stream ID. These were ignored, and a short payload was read as a hint
+  for another stream (BLA-614).
 - HTTP/2: DATA past a flow-control window this endpoint advertised is answered
   with `FLOW_CONTROL_ERROR` (RFC 9113 §6.9.1). Past a stream's window the
   server sends RST_STREAM `FLOW_CONTROL_ERROR` instead of `ENHANCE_YOUR_CALM`.

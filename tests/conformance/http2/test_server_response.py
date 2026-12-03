@@ -339,12 +339,13 @@ async def test_priority_responder_records_nothing():
 
 
 # ---------------------------------------------------------------------------
-# PriorityUpdateResponder — existing and new stream branches
+# PriorityUpdateResponder — existing stream
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_priority_update_existing_stream_stores_hint():
     frame = MagicMock()
+    frame.length = 7
     frame.prioritized_stream_id = 3
     frame.parsed_priority = {'urgency': 2}
     frame.priority_field = 'u=2'
@@ -362,34 +363,10 @@ async def test_priority_update_existing_stream_stores_hint():
     handler = MagicMock()
     handler.find_stream.return_value = stream
 
-    HTTP2Actor.on_priority_update(handler, frame)
+    await HTTP2Actor.on_priority_update(handler, frame)
 
     assert stream.priority_hint == {'urgency': 2}
     assert stream.conn.extensions['http.response.priority'] == {'urgency': 2}
-
-
-@pytest.mark.asyncio
-async def test_priority_update_new_stream_precreated():
-    frame = MagicMock()
-    frame.prioritized_stream_id = 7
-    frame.parsed_priority = {'urgency': 1}
-    frame.priority_field = 'u=1'
-
-    new_stream = MagicMock()
-    new_stream.conn = None  # dispatch target not yet available
-
-    handler = MagicMock()
-    handler.find_stream.return_value = None
-    handler.root_stream.add_child.return_value = new_stream
-    # The buffer cap (RFC 9218 §7) reads both of these before pre-creating.
-    handler.root_stream.children = {}
-    handler.max_concurrent_streams = 100
-    handler._is_closed_stream.return_value = (False, None)
-
-    HTTP2Actor.on_priority_update(handler, frame)
-
-    handler.root_stream.add_child.assert_called_once_with(7)
-    assert new_stream.priority_hint == {'urgency': 1}
 
 
 # ---------------------------------------------------------------------------

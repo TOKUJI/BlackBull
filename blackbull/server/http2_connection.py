@@ -46,9 +46,9 @@ _FRAME_SIZE_CONNECTION_ERROR_TYPES = frozenset({
 _STREAM_ONLY_FRAME_TYPES = frozenset({
     FrameTypes.DATA, FrameTypes.HEADERS, FrameTypes.PRIORITY,
     FrameTypes.RST_STREAM, FrameTypes.PUSH_PROMISE, FrameTypes.CONTINUATION})
-# §6.5, §6.7, §6.8, §6.9 with stream 0 handled per type.
+# §6.5, §6.7, §6.8, RFC 9218 §7.1; §6.9 handles stream 0 per type.
 _CONNECTION_ONLY_FRAME_TYPES = frozenset({
-    FrameTypes.SETTINGS, FrameTypes.PING, FrameTypes.GOAWAY})
+    FrameTypes.SETTINGS, FrameTypes.PING, FrameTypes.GOAWAY, FrameTypes.PRIORITY_UPDATE})
 # §6.3, §6.5, §6.8, §6.9: fixed or bounded payload lengths.
 _LENGTH_RULED_TYPES = frozenset({
     FrameTypes.PRIORITY, FrameTypes.WINDOW_UPDATE, FrameTypes.SETTINGS, FrameTypes.GOAWAY})
