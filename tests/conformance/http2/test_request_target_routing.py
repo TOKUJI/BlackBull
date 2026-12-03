@@ -69,7 +69,8 @@ async def test_push_delivers_path_components(monkeypatch, force_asgi):
 
 
 @pytest.mark.asyncio
-async def test_ordinary_connect_has_no_manufactured_path():
+async def test_ordinary_connect_never_reaches_the_application():
+    """RFC 9113 §8.5: no tunnel, so it is answered 501 like on HTTP/1.1."""
     seen = []
 
     async def app(conn, receive, send):
@@ -80,7 +81,7 @@ async def test_ordinary_connect_has_no_manufactured_path():
     actor, _ = _make_h2_actor(app=app)
     actor.receive = AsyncMock(side_effect=[_make_normal_connect_frame(), None])
     await actor.run()
-    assert seen == [('http', 'CONNECT', '', b'', b'')]
+    assert seen == []
 
 
 @pytest.mark.asyncio

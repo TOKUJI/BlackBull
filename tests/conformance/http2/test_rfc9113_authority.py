@@ -341,19 +341,18 @@ class TestAuthorityHostMapping:
             (b':scheme', b'https'), (b':path', b'/ws'),
             (b':authority', b'example.com:8443'),
         ])
-        scope = parse_headers(frame)
+        scope = parse_headers(frame, extended_connect=True)
         assert not frame.malformed
         assert scope.type == 'websocket'
         assert scope.headers.get(b'host') == b'example.com:8443'
 
-    def test_plain_connect_headers_untouched(self):
-        """RFC 9113 §8.5 gives :authority different semantics on plain
-        CONNECT — no mapping, no presence rejection (out of F.1 scope)."""
+    def test_plain_connect_builds_no_connection(self):
+        """RFC 9113 §8.5 gives :authority tunnel semantics on plain CONNECT,
+        which BlackBull does not implement: no Connection, yet well-formed."""
         frame = _load_frame([(b':method', b'CONNECT'),
                              (b':authority', b'example.com:443')])
-        scope = parse_headers(frame)
+        assert parse_headers(frame) is None
         assert not frame.malformed
-        assert scope.headers.get(b'host') == b''
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -977,19 +977,26 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 self.factory.rst_stream(stream.stream_id, ErrorCodes.REFUSED_STREAM))
             return True
 
-        conn = parse_headers(header_frame)
-        # RFC 9113 §8.1.1 / §8.2.1 — rejected here rather than dispatched.
-        # parse_payload sets the flag for field-level violations; parse_headers
-        # sets it for missing or empty required pseudo-headers.
-        if getattr(header_frame, 'malformed', False):
-            if _DEBUG:
-                logger.debug('Stream %d malformed HEADERS — %s',
-                             stream.stream_id, header_frame.malformed_reason)
-            await self.send_frame(
-                self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
+        conn = parse_headers(header_frame, self._ws_over_h2_enabled)
+        if conn is None:
+            if getattr(header_frame, 'malformed', False):
+                # RFC 9113 §8.1.1 / §8.2.1 — rejected here rather than dispatched.
+                if _DEBUG:
+                    logger.debug('Stream %d malformed HEADERS — %s',
+                                 stream.stream_id, header_frame.malformed_reason)
+                await self.send_frame(
+                    self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
+                return True
+            # A CONNECT that is not WebSocket: no tunnel, as on HTTP/1.1.
+            logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
+            await send(b'501 Not Implemented', HTTPStatus.NOT_IMPLEMENTED,
+                       [(b'content-type', b'text/plain')])
+            if header_frame.end_stream:
+                self._retire_stream(stream.stream_id, via_rst=False)
+            else:
+                await self._end_request(stream.stream_id)
             return True
 
-        assert conn is not None  # not malformed → parse_headers built a Connection
         self._fill_scope_connection(conn)
         try:
             # RFC 9113 §8.1.1: a length other than one canonical number is malformed.
@@ -1003,14 +1010,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         if conn.type == 'websocket':
             # RFC 8441 Extended CONNECT.  Threaded natively even under
             # BB_FORCE_ASGI_SCOPE — the WS extras live on the Connection, and
-            # that lane round-trips only the HTTP app boundary.  Reaching here
-            # with the setting off means a non-conforming peer: we never
-            # advertised ENABLE_CONNECT_PROTOCOL.
+            # that lane round-trips only the HTTP app boundary.
             stream.conn = conn
-            if not self._ws_over_h2_enabled:
-                await self.send_frame(self.factory.rst_stream(
-                    stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
-                return True
             stream.on_headers_received(end_stream=False)
             log_record = _start_record(conn)
             await self._handle_h2_websocket(stream, tg, log_record)

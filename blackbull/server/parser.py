@@ -85,13 +85,16 @@ def _request_headers_with_host(frame, *, require_present: bool) -> list | None:
     return frame.headers
 
 
-def parse_headers(frame) -> Connection | None:
-    """Build a native HTTP or WebSocket Connection, or None for a malformed head.
+def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
+    """Build a native HTTP or WebSocket Connection, or None for a malformed head
+    (``frame.malformed`` is set) or a CONNECT BlackBull does not implement.
 
+    *extended_connect* is whether this endpoint advertised
+    SETTINGS_ENABLE_CONNECT_PROTOCOL (RFC 8441 §3).
     The Connection's header names are lowercase tchar, its values carry no edge
     SP/HTAB and no CTL, ``host`` is one valid authority taken from
     ``:authority`` or Host, and ``scheme`` is lowercase.
-    None must coincide with frame.malformed; never expose partial connections.
+    Never expose partial connections.
     Validate required pseudo-fields and request-target octets (RFC 9113 §8.3.1)
     after field-level checks in parse_payload.
     """
@@ -163,7 +166,20 @@ def parse_headers(frame) -> Connection | None:
 
     protocol = frame.pseudo_headers.get(PseudoHeaders.PROTOCOL)
 
-    if connect and protocol == b'websocket':
+    if protocol is not None:
+        # RFC 8441 §3-4: Extended CONNECT, once advertised, with a target URI.
+        if not (connect and extended_connect):
+            frame._mark_malformed(':protocol outside an advertised Extended CONNECT')
+            return None
+        if scheme_pseudo is None or not path_pseudo:
+            frame._mark_malformed('Extended CONNECT without :scheme and :path')
+            return None
+        if protocol != b'websocket':
+            return None
+        # RFC 8441 §5.
+        if scheme not in ('http', 'https'):
+            frame._mark_malformed(f'WebSocket over :scheme {scheme!r}')
+            return None
         # RFC 8441 §4 — Extended CONNECT bootstrapping WebSocket over HTTP/2.
         # ``method`` is the true wire value, never a placeholder: it IS read
         # for websocket-typed Connections, by ``AccessLogRecord.from_conn``
@@ -171,10 +187,8 @@ def parse_headers(frame) -> Connection | None:
         # guard (``Cache``'s cacheable-methods check, for one).  Routing and
         # lifecycle events are unaffected — ``BlackBull._dispatch`` branches on
         # ``conn.type`` before any method-based dispatch.
-        # RFC 8441 requests carry ``:authority`` too — same grammar check
-        # and ``host`` mapping as plain requests, but presence is not
-        # enforced (the Extended CONNECT handshake already succeeded).
-        raw_headers = _request_headers_with_host(frame, require_present=False)
+        # RFC 8441 §4: ``:authority`` as on any request.
+        raw_headers = _request_headers_with_host(frame, require_present=True)
         if raw_headers is None:
             return None
         # ``subprotocols`` is derived from the request headers by the actor
@@ -186,25 +200,26 @@ def parse_headers(frame) -> Connection | None:
             headers=Headers.from_lowered(raw_headers), http_version='2',
         )
 
-    # Plain CONNECT is excluded from the host check: §8.5 gives its
-    # ``:authority`` tunnel semantics, and the presence rule only binds
-    # http/https requests.
-    #
+    if connect:
+        # RFC 9113 §8.5: a tunnel to ``:authority``, which BlackBull does not open.
+        if scheme_pseudo is not None or path_pseudo is not None:
+            frame._mark_malformed('CONNECT with :scheme or :path')
+        elif PseudoHeaders.AUTHORITY not in frame.pseudo_headers:
+            frame._mark_malformed('CONNECT without :authority')
+        return None
+
     # ``from_lowered`` is safe on every H/2 path: §8.2.1 makes an uppercase
     # field name malformed and ``HeadersFrame.parse_payload`` rejects the
     # frame before the pair reaches ``frame.headers``, so the list is
     # lowercase by protocol.  The injected ``host`` is a lowercase literal.
-    if connect:
-        headers = Headers.from_lowered(frame.headers)
-    else:
-        raw_headers = _request_headers_with_host(
-            frame, require_present=scheme in ('http', 'https'))
-        if raw_headers is None:
-            return None
-        headers = Headers.from_lowered(raw_headers)
+    raw_headers = _request_headers_with_host(
+        frame, require_present=scheme in ('http', 'https'))
+    if raw_headers is None:
+        return None
+    headers = Headers.from_lowered(raw_headers)
 
     # ``root_path`` is NOT taken from the client-controlled X-Forwarded-Prefix;
-    # only TrustedProxy sets it after verifying the peer.  Both branches leave
-    # it at the field default ('') — the RFC-safe empty mount.
+    # only TrustedProxy sets it after verifying the peer.  It stays at the
+    # field default ('') — the RFC-safe empty mount.
     return _build_h2_connection(method, path, raw_path,
                                 query_string, headers, scheme)
