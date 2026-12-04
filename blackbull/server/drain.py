@@ -1,24 +1,24 @@
-"""Notify the selected protocol that its worker is retiring."""
+"""Tell the protocols a server is serving that it is retiring their connections."""
 
 from collections.abc import Callable
 
 
-class ReloadDrain:
+class Drain:
     __slots__ = ('requested', '_listeners')
 
     def __init__(self) -> None:
         self.requested = False
-        self._listeners: list[Callable[[], None]] = []
+        self._listeners: dict[Callable[[], None], None] = {}
 
     def register(self, notify: Callable[[], None]) -> None:
-        self._listeners.append(notify)
+        self._listeners[notify] = None
         if self.requested:
             notify()
 
     def unregister(self, notify: Callable[[], None]) -> None:
-        self._listeners.remove(notify)
+        del self._listeners[notify]
 
     def begin(self) -> None:
         self.requested = True
-        for notify in self._listeners:
+        for notify in tuple(self._listeners):
             notify()

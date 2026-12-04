@@ -10,11 +10,10 @@ from ..event_aggregator import EventAggregator
 from ..request import ClientDisconnected
 from .cap_log import _LazyCapHitCounter
 from .deadline import Guard
-from .protocol_registry import (ConnectionView, ProtocolBinding, ReloadingConnectionView,
-                                ProtocolRegistry)
+from .protocol_registry import ConnectionView, ProtocolBinding, ProtocolRegistry
 from .recipient import (AbstractReader,
                         _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
-from .reload_drain import ReloadDrain
+from .drain import Drain
 from .sender import AbstractWriter
 
 logger = logging.getLogger(__name__)
@@ -59,8 +58,11 @@ class ConnectionActor(Actor):
         registry: ProtocolRegistry | None = None,
         bound_binding: ProtocolBinding | None = None,
         connection_id: str = '',
+        drain: Drain | None = None,
     ) -> None:
         super().__init__()
+        # Begun by ``Server.stop``; without one, nothing retires the connection.
+        self._drain = drain if drain is not None else Drain()
         self._reader = reader
         self._writer = writer
         self._app = app
@@ -127,7 +129,7 @@ class ConnectionActor(Actor):
             peername=self._peername, sockname=self._sockname, ssl=self._ssl,
             alpn=self._alpn, deadline=dl, connection_id=self._connection_id,
             stream_queue_depth=self._stream_queue_depth,
-            ws_queue_depth=self._ws_queue_depth,
+            ws_queue_depth=self._ws_queue_depth, drain=self._drain,
         )
 
     def _select(self, prefix: bytes, at_eof: bool,
@@ -225,13 +227,23 @@ class ConnectionActor(Actor):
         self._served_protocol = binding.name
         await binding.serve(self._make_conn(self._reader, dl))
 
-    @staticmethod
-    async def _guarded(dl: Guard, deadline: 'float | None', coro):
-        """Run *coro* under the connection deadline, if one is configured."""
-        if deadline is not None:
-            with dl.within(deadline):
-                return await coro
-        return await coro
+    async def _guarded(self, dl: Guard, deadline: 'float | None', coro):
+        """Run *coro*, detection, under the connection deadline if one is
+        configured; a retirement ends it while the peer has sent nothing."""
+        task = asyncio.current_task()
+
+        def close_idle():
+            if not self._reader.has_buffered():
+                task.cancel()
+
+        self._drain.register(close_idle)
+        try:
+            if deadline is not None:
+                with dl.within(deadline):
+                    return await coro
+            return await coro
+        finally:
+            self._drain.unregister(close_idle)
 
     def _fallback_binding(self) -> 'ProtocolBinding | None':
         """The cleartext catch-all (``http1``, registered last) — the binding a
@@ -264,43 +276,3 @@ class ConnectionActor(Actor):
 
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError
-
-
-class ReloadingConnectionActor(ConnectionActor):
-    """A reload worker's connection: idle ones close once the worker retires."""
-
-    def __init__(self, *args, drains: set, reload_registry, registry, **kwargs) -> None:
-        super().__init__(*args, registry=reload_registry, **kwargs)
-        self._drain = ReloadDrain()
-        self._drains = drains
-
-    async def run(self) -> None:
-        self._drains.add(self._drain)
-        try:
-            await super().run()
-        finally:
-            self._drains.discard(self._drain)
-
-    async def _dispatch(self) -> None:
-        if (self._bound_binding is None and self._drain.requested
-                and not self._reader.has_buffered()):
-            return
-        await super()._dispatch()
-
-    async def _guarded(self, dl: Guard, deadline: 'float | None', coro):
-        # Detection only: a peer that has sent nothing is idle.
-        task = asyncio.current_task()
-
-        def close_idle():
-            if not self._reader.has_buffered():
-                task.cancel()
-
-        self._drain.register(close_idle)
-        try:
-            return await ConnectionActor._guarded(dl, deadline, coro)
-        finally:
-            self._drain.unregister(close_idle)
-
-    def _make_conn(self, reader: AbstractReader, dl: Guard) -> ConnectionView:
-        return ReloadingConnectionView(**vars(super()._make_conn(reader, dl)),
-                                       reload_drain=self._drain)

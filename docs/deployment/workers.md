@@ -290,6 +290,21 @@ accepted finish**, for `BB_WORKER_DRAIN_TIMEOUT` — which sits inside the
 master's wait, so the drain ends in the worker rather than in a kill.
 Raising it past the master's wait only moves the deadline.
 
+While it drains:
+
+- HTTP/2 goes away in two steps (RFC 9113 §6.8): GOAWAY naming every stream,
+  with a PING; once the PING returns, GOAWAY with the last stream it serves.
+  Admitted streams finish; a later one is refused with `REFUSED_STREAM`, which
+  the client can retry on a new connection.
+- An established WebSocket is closed with code 1001 after a send in progress
+  finishes.
+- A connection that has sent nothing is closed.
+- HTTP/1.1 is not told: a keep-alive connection goes on serving requests
+  until it has been idle for `BB_KEEP_ALIVE_TIMEOUT`, or until the deadline
+  cuts it.
+- Raw handlers, including MQTT, own their sessions until they return or the
+  drain deadline expires.
+
 Nothing in flight is cancelled while that budget lasts. A cancelled handler
 means a client holding a half-written response, which is worse than the wait.
 What is left in the last half second (at most half the budget) *is* cut: its

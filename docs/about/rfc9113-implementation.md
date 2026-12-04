@@ -111,6 +111,11 @@ race; do not manufacture a failure for a completed response. Peer GOAWAY
 stops new work while permitting accepted responses to drain. Connection errors
 retire output owners and pending credit work before closing.
 
+A server shutdown must not refuse a stream the peer opened before it could see
+the GOAWAY (§6.8): announce with last stream 2^31-1 and a PING, and fix the
+last stream only when that PING's ACK returns. Later streams are refused with
+`REFUSED_STREAM`.
+
 Preserve RFC connection-versus-stream error scope when validating fixed-size
 control frames. SETTINGS, PING and GOAWAY on a non-zero stream, and a
 stream-only frame on stream 0, are connection `PROTOCOL_ERROR`s (§6.1–§6.10). A frame whose length or padding breaks its type's layout

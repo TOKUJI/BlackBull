@@ -21,7 +21,7 @@ from ..protocol.field_grammar import PROHIBITED_TRAILER_FIELDS
 from ..protocol.framing import SERVER_WIDE_ALLOW, method_is
 from .request_target import split_path_query
 from ..protocol.frame_types import (
-    ErrorCodes, FrameBase, FrameTypes, PseudoHeaders,
+    ErrorCodes, FrameBase, FrameTypes, PingFrameFlags, PseudoHeaders,
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
 )
 from ..protocol.stream import Stream, StreamState
@@ -32,7 +32,7 @@ from .parser import parse_headers
 from .deadline import Deadline
 from .cap_log import log_cap_hit
 from .connection_protocol import BufferReader
-from .reload_drain import ReloadDrain
+from .drain import Drain
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
                         _HTTP2_STREAM_QUEUE_DEPTH)
@@ -52,6 +52,11 @@ from .http1_actor import RequestActor
 logger = logging.getLogger(__name__)
 # DEBUG enablement is fixed at import.
 _DEBUG = debug_gate(logger)
+
+#: RFC 9113 §6.8: a graceful shutdown's first GOAWAY names every stream.
+_ANY_STREAM = 2**31 - 1
+#: The drain's PING, told from any other by its opaque data.
+_DRAIN_PING = b'drain\x00\x00\x00'
 
 
 
@@ -213,8 +218,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
     ``app._dispatcher`` instead.
     """
 
-    #: Set by the reload worker; ``None`` serves without a drain.
-    _reload_drain = None
+    #: The connection's drain; ``None`` serves without one.
+    _drain = None
+    _drain_announced = False
+    #: The final GOAWAY's last stream, once the drain's PING is answered.
+    _drain_cutoff: int | None = None
 
     def __init__(
         self,
@@ -649,6 +657,31 @@ class HTTP2Actor(Actor, HTTP2Connection):
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
+
+    def watch_drain(self, drain: Drain) -> Callable[[], None]:
+        """Go away when *drain* begins, until the returned call."""
+        assert isinstance(self._reader, BufferReader)
+        reader = self._reader
+        self._drain = drain
+        wakeups = None
+
+        def begin():
+            nonlocal wakeups
+            self._wake_reader, wakeups = reader.watch_wakeups(self._check_drain)
+            self._admit = self._admit_during_drain
+            self._complete_header_block = self._complete_during_drain
+            self._retire_stream = self._retire_during_drain
+            self.on_ping = self._on_ping_during_drain
+            self._wake_reader()
+
+        def unwatch():
+            drain.unregister(begin)
+            if wakeups is not None:
+                del self._admit, self._complete_header_block, self._retire_stream, self.on_ping
+                wakeups()
+
+        drain.register(begin)
+        return unwatch
 
     async def run(self) -> None:
         """HTTP/2 connection state machine — process frames until connection closes."""
@@ -1274,7 +1307,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         async def _run_ws():
             try:
-                await ws_actor.run(self._reload_drain)
+                await ws_actor.run(self._drain)
             finally:
                 _close_ws_record(log_record, ws_actor._disconnect_code, ws_actor.denial_status)
 
@@ -1417,65 +1450,53 @@ class HTTP2Actor(Actor, HTTP2Connection):
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError
 
+    # ------------------------------------------------------------------
+    # Drain (RFC 9113 §6.8): announce, confirm a round trip, then refuse
+    # ------------------------------------------------------------------
 
-class ReloadingHTTP2Actor(HTTP2Actor):
-    def watch_reload(self, drain: ReloadDrain) -> None:
-        self._reload_drain = drain
-        self._reload_cutoff: int | None = None
-
-    async def run(self) -> None:
-        assert isinstance(self._reader, BufferReader)
-        reader = self._reader
-        wakeups = None
-
-        def begin():
-            nonlocal wakeups
-            self._wake_reader, wakeups = reader.watch_wakeups(self._check_reload)
-            self._admit = self._admit_during_reload
-            self._complete_header_block = self._complete_during_reload
-            self._retire_stream = self._retire_during_reload
-            self._wake_reader()
-
-        self._reload_drain.register(begin)
-        try:
-            await super().run()
-        finally:
-            self._reload_drain.unregister(begin)
-            if wakeups is not None:
-                del self._admit, self._complete_header_block, self._retire_stream
-                wakeups()
-
-    async def _check_reload(self) -> None:
+    async def _check_drain(self) -> None:
         if self._goaway_sent:
             return
-        if self._reload_cutoff is None:
-            self._reload_cutoff = self._last_peer_stream_id
-            await self.send_frame(self.factory.goaway(self._reload_cutoff))
-        if not self._stream_tasks and self._open_block is None:
+        if not self._drain_announced:
+            self._drain_announced = True
+            await self.send_frame(self.factory.goaway(_ANY_STREAM))
+            await self.send_frame(self.factory.create(
+                FrameTypes.PING, 0, 0, data=_DRAIN_PING))
+        elif (self._drain_cutoff is not None and not self._stream_tasks
+                and self._open_block is None):
             raise IncompleteReadError(b'')
 
-    async def _admit_during_reload(self, frame):
+    async def _on_ping_during_drain(self, frame) -> None:
+        if (frame.flags & PingFrameFlags.ACK and frame.payload == _DRAIN_PING
+                and self._drain_cutoff is None and not self._goaway_sent):
+            # A round trip after the first GOAWAY: the peer opens no more.
+            self._drain_cutoff = self._last_peer_stream_id
+            await self.send_frame(self.factory.goaway(self._drain_cutoff))
+            return
+        await HTTP2Actor.on_ping(self, frame)
+
+    async def _admit_during_drain(self, frame):
         try:
-            await self._check_reload()
+            await self._check_drain()
         except IncompleteReadError:
             self._goaway_sent = True
             await self._writer.close()
             return SKIP
-        return await super()._admit(frame)
+        return await HTTP2Actor._admit(self, frame)
 
     def _goaway_last_stream_id(self) -> int:
-        if self._reload_cutoff is not None:
-            return self._reload_cutoff
+        if self._drain_cutoff is not None:
+            return self._drain_cutoff
         return super()._goaway_last_stream_id()
 
-    async def _complete_during_reload(self, frame, stream, send, tg) -> bool:
+    async def _complete_during_drain(self, frame, stream, send, tg) -> bool:
         # Decode the block first to preserve HPACK for the streams still open.
-        if self._reload_cutoff is not None and stream.stream_id > self._reload_cutoff:
+        if self._drain_cutoff is not None and stream.stream_id > self._drain_cutoff:
             await self._reset(stream.stream_id, ErrorCodes.REFUSED_STREAM)
             return True
-        return await super()._complete_header_block(frame, stream, send, tg)
+        return await HTTP2Actor._complete_header_block(self, frame, stream, send, tg)
 
-    def _retire_during_reload(self, *args, **kwargs) -> None:
-        super()._retire_stream(*args, **kwargs)
-        if self._reload_cutoff is not None and not self._stream_tasks:
+    def _retire_during_drain(self, *args, **kwargs) -> None:
+        HTTP2Actor._retire_stream(self, *args, **kwargs)
+        if self._drain_cutoff is not None and not self._stream_tasks:
             self._wake_reader()

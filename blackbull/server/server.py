@@ -26,7 +26,8 @@ from ..protocol.rsock import (
 )
 from .listener import HTTP, InheritedFd, Listener, Tcp, Unix
 from .conn_id import new_connection_id
-from .connection_actor import ConnectionActor, ReloadingConnectionActor
+from .connection_actor import ConnectionActor
+from .drain import Drain
 from .connection_protocol import ConnectionProtocol
 from .sender import AsyncioWriter, TLSWriter
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
@@ -845,8 +846,10 @@ class Server:
         self._connection_tasks: set = set()
         self._accept_gate = _AcceptGate(serving=self._connection_tasks)
         self._stopping = False
-        self._connection_actor = ConnectionActor
-        self._reload_drains: set | None = None
+        # Begun when the server stops: every connection it serves is retired.
+        self._retirement = Drain()
+        self._connection_actor = functools.partial(
+            ConnectionActor, drain=self._retirement, registry=self._protocol_registry)
         self._drain_timeout = None
         self._stopped_event = asyncio.Event()
         self._stop_done_event = asyncio.Event()
@@ -1030,7 +1033,6 @@ class Server:
                 alpn=alpn,
                 stream_queue_depth=self._stream_queue_depth,
                 ws_queue_depth=self._ws_queue_depth,
-                registry=self._protocol_registry,
                 bound_binding=bound_binding,
                 connection_id=new_connection_id(),
             )
@@ -1040,10 +1042,9 @@ class Server:
 
     def _serve_for_reload(self) -> None:
         """Serve as a reload worker: a retiring worker closes idle connections."""
-        self._reload_drains = set()
         self._connection_actor = functools.partial(
-            ReloadingConnectionActor, drains=self._reload_drains,
-            reload_registry=self._protocol_registry.for_reload())
+            ConnectionActor, drain=self._retirement,
+            registry=self._protocol_registry.for_reload())
 
     def open_socket(self, port=0, unix_path: str | None = None,
                     inherited_fd: int | None = None):
@@ -1422,9 +1423,7 @@ class Server:
         gate = self._accept_gate
         if not pending and not gate._held:
             return
-        if self._reload_drains is not None:
-            for drain in tuple(self._reload_drains):
-                drain.begin()
+        self._retirement.begin()
         logger.info('Draining %d connection(s), up to %.1fs',
                     gate.held, drain_timeout)
         budget = self._cleanup_budget

@@ -1,0 +1,178 @@
+"""``Server.stop`` drains every connection the way a retiring reload worker does.
+
+HTTP/2 goes away in two steps (RFC 9113 §6.8): GOAWAY with 2^31-1 and a PING,
+then, once the PING is answered, GOAWAY with the last stream served; a later
+stream is refused, and the connection closes when what it admitted is done.
+A WebSocket is told the server is going away (1001); a connection that has not
+yet said which protocol it speaks closes at once.
+"""
+import asyncio
+import ssl
+import struct
+import time
+
+import pytest
+from hpack import Decoder
+
+from blackbull import BlackBull
+from blackbull.client import WebSocketClient, WebSocketH2Client
+from blackbull.env import reset_settings_cache
+from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.server.ws_codec import WSOpcode
+from blackbull.utils import Scheme
+from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
+from tests.harness import read_h2_frame, served
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+GOAWAY, PING, HEADERS, RST = (FrameTypes.GOAWAY.value[0], FrameTypes.PING.value[0],
+                              FrameTypes.HEADERS.value[0], FrameTypes.RST_STREAM.value[0])
+
+
+def _app() -> BlackBull:
+    app = BlackBull()
+
+    @app.route(path='/slow')
+    async def slow(conn):
+        await asyncio.sleep(0.5)
+        return b'slow'
+
+    @app.route(path='/fast')
+    async def fast(conn):
+        return b'fast'
+
+    @app.route(path='/ws', scheme=Scheme.websocket)
+    async def ws(conn, receive, send):
+        await receive()
+        await send({'type': 'websocket.accept'})
+        while (await receive())['type'] != 'websocket.disconnect':
+            pass
+
+    return app
+
+
+def _get(stream_id: int, path: bytes) -> bytes:
+    return _make_headers_frame(stream_id, end_stream=True, fields=[
+        (b':method', b'GET'), (b':scheme', b'http'), (b':path', path), (b':authority', b'a')])
+
+
+async def test_http2_goes_away_in_two_steps():
+    async with served(_app()) as server:
+        wire = await h2_connect(server)
+        await wire.send(_get(1, b'/slow'))
+        await asyncio.sleep(0.1)
+        stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+        decoder, seen = Decoder(), []
+        # Inside the drain timeout: the connection closes once what it admitted is done.
+        async with asyncio.timeout(3):
+            while True:
+                try:
+                    kind, flags, stream_id, payload = await read_h2_frame(wire.reader)
+                except (asyncio.IncompleteReadError, ConnectionError):
+                    seen.append('EOF')
+                    break
+                if kind == GOAWAY:
+                    last, code = struct.unpack('>II', payload[:8])
+                    seen.append(('GOAWAY', last, ErrorCodes(code)))
+                    if last != 2**31 - 1:
+                        await wire.send(_get(5, b'/fast'))       # past the final GOAWAY
+                elif kind == PING and not flags & 1:
+                    seen.append('PING')
+                    # Another ACK is no answer; stream 3 was in flight before
+                    # the client saw the first GOAWAY; then the answer.
+                    await wire.send(_make_h2_frame(FrameTypes.PING, 1, 0, b'other\x00\x00\x00')
+                                    + _get(3, b'/fast')
+                                    + _make_h2_frame(FrameTypes.PING, 1, 0, payload))
+                elif kind == HEADERS:
+                    seen.append(('HEADERS', stream_id,
+                                 dict(decoder.decode(payload, raw=True))[b':status']))
+                elif kind == RST:
+                    seen.append(('RST', stream_id, ErrorCodes(int.from_bytes(payload, 'big'))))
+        await stop
+    assert seen[:2] == [('GOAWAY', 2**31 - 1, ErrorCodes.NO_ERROR), 'PING']
+    assert ('GOAWAY', 3, ErrorCodes.NO_ERROR) in seen
+    assert ('RST', 5, ErrorCodes.REFUSED_STREAM) in seen
+    assert {('HEADERS', 1, b'200'), ('HEADERS', 3, b'200')} <= set(seen)
+    assert seen[-1] == 'EOF'
+
+
+async def _goaways_until_closed(wire, told: asyncio.Event | None = None) -> list[int]:
+    """Answer the drain's PING; the last stream of each GOAWAY until EOF."""
+    seen = []
+    while True:
+        try:
+            kind, flags, _, payload = await read_h2_frame(wire.reader)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            return seen
+        if kind == GOAWAY:
+            seen.append(int.from_bytes(payload[:4], 'big'))
+            if told is not None:
+                told.set()
+        elif kind == PING and not flags & 1:
+            await wire.send(_make_h2_frame(FrameTypes.PING, 1, 0, payload))
+
+
+async def test_a_connection_that_reaches_its_protocol_after_the_drain_began_is_told():
+    app, held, release = _app(), asyncio.Event(), asyncio.Event()
+    accepted = []
+
+    @app.intercept('connection_accepted')
+    async def hold_the_second(event):
+        accepted.append(event)
+        if len(accepted) == 2:
+            held.set()
+            await release.wait()
+
+    async with served(app) as server:
+        first = await h2_connect(server)
+        await first.send(_get(1, b'/slow'))
+        second = await server.wire()
+        await second.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _make_h2_frame(FrameTypes.SETTINGS))
+        await asyncio.wait_for(held.wait(), 5)
+        told = asyncio.Event()
+        first_goaways = asyncio.create_task(_goaways_until_closed(first, told))
+        stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+        async with asyncio.timeout(3):
+            await told.wait()       # the drain has begun
+            release.set()
+            assert await _goaways_until_closed(second) == [2**31 - 1, 0]
+            assert await first_goaways == [2**31 - 1, 1]
+        await stop
+
+
+@pytest.fixture
+def h2_ws(monkeypatch):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    reset_settings_cache()
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.set_alpn_protocols(['h2'])
+    return ctx
+
+
+@pytest.mark.parametrize('client_type', [WebSocketClient, WebSocketH2Client], ids=['h1', 'h2'])
+async def test_a_websocket_is_told_the_server_is_going_away(client_type, h2_ws):
+    tls = h2_ws if client_type is WebSocketH2Client else None
+    async with served(_app(), tls=tls is not None) as server:
+        async with client_type('127.0.0.1', server.server.port, ssl=tls) as client:
+            ws = await asyncio.wait_for(client.connect('/ws'), 5)
+            stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+            message = await asyncio.wait_for(ws.receive(), 5)
+            await stop
+    if client_type is WebSocketH2Client:
+        assert message == (WSOpcode.CLOSE, struct.pack('>H', 1001))
+    else:
+        assert message == {'type': 'websocket.disconnect', 'code': 1001}
+
+
+async def test_a_connection_that_has_said_nothing_closes_at_once():
+    async with served(_app()) as server:
+        wire = await server.wire()
+        await asyncio.sleep(0.1)
+        started = time.monotonic()
+        stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+        async with asyncio.timeout(2):
+            assert await wire.reader.read() == b''
+        await stop
+        assert time.monotonic() - started < 2
