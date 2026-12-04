@@ -4470,6 +4470,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../drain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    drain
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../http1_actor/" class="md-nav__link">
         
   
@@ -5065,10 +5093,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.protocol_registry.ReloadingConnectionView" class="md-nav__link">
+  <a href="#blackbull.server.protocol_registry.ReloadingHttp1Binding" class="md-nav__link">
     <span class="md-ellipsis">
       
-        ReloadingConnectionView
+        ReloadingHttp1Binding
       
     </span>
   </a>
@@ -5188,34 +5216,6 @@
     
   
     reload
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../reload_drain/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    reload_drain
   
 
     
@@ -6517,10 +6517,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.protocol_registry.ReloadingConnectionView" class="md-nav__link">
+  <a href="#blackbull.server.protocol_registry.ReloadingHttp1Binding" class="md-nav__link">
     <span class="md-ellipsis">
       
-        ReloadingConnectionView
+        ReloadingHttp1Binding
       
     </span>
   </a>
@@ -7212,7 +7212,8 @@ fallback).  Cached, and rebuilt only by <a class="autorefs autorefs-internal" ti
 
     <div class="doc doc-contents ">
 
-        <p>A copy whose HTTP bindings hand their actors the connection's drain.</p>
+        <p>A copy whose HTTP/1.1 binding also closes an idle keep-alive
+connection when the worker retires.</p>
 
 
     </div>
@@ -7367,29 +7368,21 @@ answer wrongly.  Its dedicated port is where it stays reachable.</p>
 
 
 
-<h3 id="blackbull.server.protocol_registry.ReloadingConnectionView" class="doc doc-heading">
-            <code>ReloadingConnectionView</code>
+<h3 id="blackbull.server.protocol_registry.ReloadingHttp1Binding" class="doc doc-heading">
+            <code>ReloadingHttp1Binding</code>
 
 
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
-  </span>
-
-<a href="#blackbull.server.protocol_registry.ReloadingConnectionView" class="headerlink" title="Permanent link">&para;</a></h3>
+<a href="#blackbull.server.protocol_registry.ReloadingHttp1Binding" class="headerlink" title="Permanent link">&para;</a></h3>
 
 
     <div class="doc doc-contents ">
             <p class="doc doc-class-bases">
-              Bases: <code><a class="autorefs autorefs-internal" title="ConnectionView
-
-
-  
-      dataclass
-   (blackbull.server.protocol_registry.ConnectionView)" href="#blackbull.server.protocol_registry.ConnectionView">ConnectionView</a></code></p>
+              Bases: <code><a class="autorefs autorefs-internal" title="Http1Binding (blackbull.server.protocol_registry.Http1Binding)" href="#blackbull.server.protocol_registry.Http1Binding">Http1Binding</a></code></p>
 
 
 
-        <p>A reload worker's connection view: carries the drain its actor watches.</p>
+        <p>A reload worker's HTTP/1.1: an idle keep-alive connection closes when the
+worker retires.</p>
 
 
 

@@ -4721,6 +4721,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../api/blackbull/server/drain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    drain
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../api/blackbull/server/http1_actor/" class="md-nav__link">
         
   
@@ -5065,34 +5093,6 @@
     
   
     reload
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../api/blackbull/server/reload_drain/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    reload_drain
   
 
     
@@ -6656,6 +6656,21 @@ worker that receives it <strong>stops accepting and lets the requests it already
 accepted finish</strong>, for <code>BB_WORKER_DRAIN_TIMEOUT</code> — which sits inside the
 master's wait, so the drain ends in the worker rather than in a kill.
 Raising it past the master's wait only moves the deadline.</p>
+<p>While it drains:</p>
+<ul>
+<li>HTTP/2 goes away in two steps (RFC 9113 §6.8): GOAWAY naming every stream,
+  with a PING; once the PING returns, GOAWAY with the last stream it serves.
+  Admitted streams finish; a later one is refused with <code>REFUSED_STREAM</code>, which
+  the client can retry on a new connection.</li>
+<li>An established WebSocket is closed with code 1001 after a send in progress
+  finishes.</li>
+<li>A connection that has sent nothing is closed.</li>
+<li>HTTP/1.1 is not told: a keep-alive connection goes on serving requests
+  until it has been idle for <code>BB_KEEP_ALIVE_TIMEOUT</code>, or until the deadline
+  cuts it.</li>
+<li>Raw handlers, including MQTT, own their sessions until they return or the
+  drain deadline expires.</li>
+</ul>
 <p>Nothing in flight is cancelled while that budget lasts. A cancelled handler
 means a client holding a half-written response, which is worse than the wait.
 What is left in the last half second (at most half the budget) <em>is</em> cut: its

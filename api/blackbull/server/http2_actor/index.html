@@ -4470,6 +4470,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../drain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    drain
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../http1_actor/" class="md-nav__link">
         
   
@@ -4619,6 +4647,17 @@
     <span class="md-ellipsis">
       
         send_frame
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.http2_actor.HTTP2Actor.watch_drain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_drain
       
     </span>
   </a>
@@ -4950,34 +4989,6 @@
     
   
     reload
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../reload_drain/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    reload_drain
   
 
     
@@ -6035,6 +6046,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.http2_actor.HTTP2Actor.watch_drain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_drain
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6240,6 +6262,24 @@ surfacing to the caller.</p>
     <div class="doc doc-contents ">
 
         <p>Send a control frame and meter every emitted RST_STREAM at this boundary.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.http2_actor.HTTP2Actor.watch_drain" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch_drain</span><span class="p">(</span><span class="n">drain</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.http2_actor.HTTP2Actor.watch_drain" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Go away when <em>drain</em> begins, until the returned call.</p>
 
 
     </div>

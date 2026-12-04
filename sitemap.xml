@@ -397,6 +397,10 @@
          <lastmod>2026-12-04</lastmod>
     </url>
     <url>
+         <loc>https://TOKUJI.github.io/BlackBull/api/blackbull/server/drain/</loc>
+         <lastmod>2026-12-04</lastmod>
+    </url>
+    <url>
          <loc>https://TOKUJI.github.io/BlackBull/api/blackbull/server/http1_actor/</loc>
          <lastmod>2026-12-04</lastmod>
     </url>
@@ -446,10 +450,6 @@
     </url>
     <url>
          <loc>https://TOKUJI.github.io/BlackBull/api/blackbull/server/reload/</loc>
-         <lastmod>2026-12-04</lastmod>
-    </url>
-    <url>
-         <loc>https://TOKUJI.github.io/BlackBull/api/blackbull/server/reload_drain/</loc>
          <lastmod>2026-12-04</lastmod>
     </url>
     <url>

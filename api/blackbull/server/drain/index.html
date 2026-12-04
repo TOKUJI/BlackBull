@@ -10,13 +10,13 @@
       
       
       
-        <link rel="canonical" href="https://TOKUJI.github.io/BlackBull/api/blackbull/server/reload_drain/">
+        <link rel="canonical" href="https://TOKUJI.github.io/BlackBull/api/blackbull/server/drain/">
       
       
-        <link rel="prev" href="../reload/">
+        <link rel="prev" href="../deadline/">
       
       
-        <link rel="next" href="../reload_generation/">
+        <link rel="next" href="../http1_actor/">
       
       
         
@@ -27,7 +27,7 @@
     
     
       
-        <title>reload_drain - BlackBull</title>
+        <title>drain - BlackBull</title>
       
     
     
@@ -72,7 +72,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#blackbullserverreload_drain" class="md-skip">
+        <a href="#blackbullserverdrain" class="md-skip">
           Skip to content
         </a>
       
@@ -108,7 +108,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              reload_drain
+              drain
             
           </span>
         </div>
@@ -4467,6 +4467,92 @@
                 
   
   
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    drain
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    drain
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#blackbull.server.drain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drain
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
   
   
     <li class="md-nav__item">
@@ -4822,92 +4908,6 @@
   
 
       </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-    
-  
-  
-  
-    <li class="md-nav__item md-nav__item--active">
-      
-      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
-      
-      
-        
-      
-      
-        <label class="md-nav__link md-nav__link--active" for="__toc">
-          
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    reload_drain
-  
-
-    
-  </span>
-  
-  
-
-          <span class="md-nav__icon md-icon"></span>
-        </label>
-      
-      <a href="./" class="md-nav__link md-nav__link--active">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    reload_drain
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-      
-        
-
-<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
-  
-  
-  
-    
-  
-  
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#blackbull.server.reload_drain" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        reload_drain
-      
-    </span>
-  </a>
-  
-</li>
-      
-    </ul>
-  
-</nav>
-      
     </li>
   
 
@@ -5890,10 +5890,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#blackbull.server.reload_drain" class="md-nav__link">
+  <a href="#blackbull.server.drain" class="md-nav__link">
     <span class="md-ellipsis">
       
-        reload_drain
+        drain
       
     </span>
   </a>
@@ -5920,22 +5920,22 @@
   
 
 
-<h1 id="blackbullserverreload_drain"><code>blackbull.server.reload_drain</code><a class="headerlink" href="#blackbullserverreload_drain" title="Permanent link">&para;</a></h1>
+<h1 id="blackbullserverdrain"><code>blackbull.server.drain</code><a class="headerlink" href="#blackbullserverdrain" title="Permanent link">&para;</a></h1>
 
 
 <div class="doc doc-object doc-module">
 
 
 
-<h2 id="blackbull.server.reload_drain" class="doc doc-heading">
-            <code>blackbull.server.reload_drain</code>
+<h2 id="blackbull.server.drain" class="doc doc-heading">
+            <code>blackbull.server.drain</code>
 
 
-<a href="#blackbull.server.reload_drain" class="headerlink" title="Permanent link">&para;</a></h2>
+<a href="#blackbull.server.drain" class="headerlink" title="Permanent link">&para;</a></h2>
 
     <div class="doc doc-contents first">
 
-        <p>Notify the selected protocol that its worker is retiring.</p>
+        <p>Tell the protocols a server is serving that it is retiring their connections.</p>
 
 
 
