@@ -6185,7 +6185,9 @@ stream the peer reset or that ended, HEADERS is a connection
 refuses uppercase names and leading/trailing field whitespace. Validate
 pseudo-header order and uniqueness, method tokens, URI schemes, target and
 authority before dispatch. Normalize the scheme before host and ws/wss
-decisions; <code>:authority</code> becomes the application's host header. <code>:path</code> is
+decisions; <code>:authority</code> becomes the application's host header, and a Host
+that names another entity, after syntax- and scheme-based normalisation
+(RFC 3986 §6.2.2-6.2.3, IPv6 literals as addresses), is malformed (§8.3.1). <code>:path</code> is
 origin-form, or <code>*</code> for OPTIONS; absolute-form is HTTP/1.1 only, and HTTP/1.1
 answers any other target 400.</p>
 <p>Malformed trailers are malformed field sections, not successful request

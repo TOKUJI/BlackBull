@@ -4008,6 +4008,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.protocol.field_grammar.split_host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        split_host
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6127,6 +6138,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.protocol.field_grammar.split_host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        split_host
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6402,6 +6424,29 @@ removed, in order.</p>
 <p>Every returned name is lowercase tchar and every value is free of CTL.
 Raises <a class="autorefs autorefs-internal" href="#blackbull.protocol.field_grammar.FieldError"><code>FieldError</code></a> for a pair that is not two <code>bytes</code>, a name
 outside tchar, or a value with a CTL.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.protocol.field_grammar.split_host" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">split_host</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">default_port</span><span class="p">)</span></code>
+
+<a href="#blackbull.protocol.field_grammar.split_host" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Split a Host header value into <code>(host, port)</code>; never raises.</p>
+<p>Handles the RFC 3986 §3.2.2 IPv6 bracket form <code>[::1]:8100</code>, where a naive
+<code>value.split(b':')</code> yields <code>int(b'')</code> → <code>ValueError</code>.  A missing,
+non-numeric or unreadably long port falls back to <em>default_port</em>; the
+reg-name path cuts the host at the first <code>:</code> (§3.2.2 — a reg-name carries
+none), so no port text survives in the host.</p>
 
 
     </div>
