@@ -1,6 +1,7 @@
 """RFC 9113 §8.3.1: a Host naming another entity than ``:authority`` makes the
 request malformed, compared after scheme-based normalisation (RFC 3986 §6.2.3:
-host case, and a default or empty port) and as addresses for IPv6 literals."""
+host case, and a default or empty port), percent-encoded unreserved octets
+decoded (§6.2.2.2), and as addresses for IPv6 literals."""
 import pytest
 
 from tests.caps._drive import h2
@@ -27,6 +28,11 @@ CASES = {
     'another IPv6 address': (b'http', b'[::1]', [b'[::2]'], RESET),
     'an IPv6 address on another port': (b'http', b'[::1]', [b'[0::1]:8080'], RESET),
     'an IPv6 address and a name': (b'http', b'[::1]', [b'localhost'], RESET),
+    'a percent-encoded unreserved octet': (b'http', b'%65xample.com', [b'example.com'], 'complete'),
+    'an encoded capital': (b'http', b'example.com', [b'ex%41mple.com'], 'complete'),
+    'an encoded dot': (b'http', b'a%2Eb', [b'a.b'], 'complete'),
+    'a reserved escape in either hex case': (b'http', b'a%2Fb', [b'a%2fb'], 'complete'),
+    'a reserved escape against its octet': (b'http', b'a%21b', [b'a!b'], RESET),
     'one of two Host fields differs': (b'http', b'a', [b'a', b'b'], RESET),
     'a Host that is no authority': (b'http', b'a', [b'a:80:80'], RESET),
     # Past the interpreter's digit limit: read, never raised out of the stream.

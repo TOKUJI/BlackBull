@@ -3,6 +3,8 @@
 Keep framing and field validation in shared grammar helpers. Fast paths may
 reuse validated bytes but cannot weaken checks or change error scope.
 """
+import re
+import string
 from ipaddress import IPv6Address
 
 from ..protocol.frame_types import PseudoHeaders
@@ -61,8 +63,9 @@ _DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 
 def _same_entity(host: bytes, authority: bytes, scheme: str) -> bool:
-    """RFC 3986 §6.2.3 scheme-based normalisation: host case, and a default
-    or empty port; an IPv6 literal compares as an address (RFC 5952 §2)."""
+    """RFC 3986 §6.2.3 scheme-based normalisation: a default or empty port,
+    and the host as a registered name or, if an IPv6 literal, as an address
+    (RFC 5952 §2)."""
     default = _DEFAULT_PORTS.get(scheme)
     host_name, host_port = split_host(host, default)
     name, port = split_host(authority, default)
@@ -70,7 +73,20 @@ def _same_entity(host: bytes, authority: bytes, scheme: str) -> bool:
         return False
     if host.startswith(b'[') and authority.startswith(b'['):
         return IPv6Address(host_name) == IPv6Address(name)
-    return host_name.lower() == name.lower()
+    return _reg_name_key(host_name) == _reg_name_key(name)
+
+
+_PERCENT_ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + '-._~')
+
+
+def _reg_name_key(name: str) -> str:
+    """RFC 3986 §6.2.2: case-insensitive, with percent-encoded unreserved
+    octets decoded; a reserved octet's escape stays distinct from it (§2.2)."""
+    if '%' in name:
+        name = _PERCENT_ESCAPE.sub(
+            lambda m: c if (c := chr(int(m[1], 16))) in _UNRESERVED else m[0], name)
+    return name.lower()
 
 
 def _request_headers_with_host(frame, scheme: str) -> list | None:
