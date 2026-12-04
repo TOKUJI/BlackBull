@@ -1,6 +1,6 @@
 """RFC 9113 §8.3.1: a Host naming another entity than ``:authority`` makes the
 request malformed, compared after scheme-based normalisation (RFC 3986 §6.2.3:
-host case, and a default or empty port)."""
+host case, and a default or empty port) and as addresses for IPv6 literals."""
 import pytest
 
 from tests.caps._drive import h2
@@ -21,6 +21,12 @@ CASES = {
     'another port': (b'http', b'a', [b'a:8080'], RESET),
     'the default port of the other scheme': (b'https', b'a', [b'a:80'], RESET),
     'an IP literal and its default port': (b'http', b'[::1]', [b'[::1]:80'], 'complete'),
+    'an IPv6 address spelled out': (b'http', b'[::1]', [b'[0:0:0:0:0:0:0:1]'], 'complete'),
+    'an IPv4-mapped address in hex': (
+        b'http', b'[::ffff:1.2.3.4]', [b'[::FFFF:0102:0304]'], 'complete'),
+    'another IPv6 address': (b'http', b'[::1]', [b'[::2]'], RESET),
+    'an IPv6 address on another port': (b'http', b'[::1]', [b'[0::1]:8080'], RESET),
+    'an IPv6 address and a name': (b'http', b'[::1]', [b'localhost'], RESET),
     'one of two Host fields differs': (b'http', b'a', [b'a', b'b'], RESET),
     'a Host that is no authority': (b'http', b'a', [b'a:80:80'], RESET),
     # Past the interpreter's digit limit: read, never raised out of the stream.

@@ -3,6 +3,8 @@
 Keep framing and field validation in shared grammar helpers. Fast paths may
 reuse validated bytes but cannot weaken checks or change error scope.
 """
+from ipaddress import IPv6Address
+
 from ..protocol.frame_types import PseudoHeaders
 from ..protocol.field_grammar import (METHOD_TEXT, SCHEME_TEXT, URI_SCHEME_RE,
                                       method_token_is_valid)
@@ -60,11 +62,15 @@ _DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 def _same_entity(host: bytes, authority: bytes, scheme: str) -> bool:
     """RFC 3986 §6.2.3 scheme-based normalisation: host case, and a default
-    or empty port."""
+    or empty port; an IPv6 literal compares as an address (RFC 5952 §2)."""
     default = _DEFAULT_PORTS.get(scheme)
     host_name, host_port = split_host(host, default)
     name, port = split_host(authority, default)
-    return host_port == port and host_name.lower() == name.lower()
+    if host_port != port:
+        return False
+    if host.startswith(b'[') and authority.startswith(b'['):
+        return IPv6Address(host_name) == IPv6Address(name)
+    return host_name.lower() == name.lower()
 
 
 def _request_headers_with_host(frame, scheme: str) -> list | None:
