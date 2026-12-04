@@ -29,6 +29,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: `OPTIONS *` is answered 204 with the server-wide `Allow`, as on
+  HTTP/1.1, instead of being routed and answered 404 (BLA-703).
 - HTTP/2: a malformed CONNECT is refused with RST_STREAM `PROTOCOL_ERROR`
   instead of reaching the application: a plain CONNECT carrying `:scheme` or
   `:path` or lacking `:authority` (RFC 9113 §8.5), an Extended CONNECT lacking

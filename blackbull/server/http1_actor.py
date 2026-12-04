@@ -19,7 +19,7 @@ from ..connection import (
     Connection, bind_receive_channel)
 from ..headers import Headers
 from ..request import ClientDisconnected
-from ..protocol.framing import _CRLF, _HEAD_END, method_is
+from ..protocol.framing import _CRLF, _HEAD_END, SERVER_WIDE_ALLOW, method_is
 from ..protocol.http1 import (BODYLESS, FieldsTooLarge, LineCache, MessageError,
                               ReadLimitExceeded, Unimplemented, UnsupportedVersion,
                               connection_options, parse_head, persistent,
@@ -42,8 +42,6 @@ from .cap_log import log_cap_hit
 logger = logging.getLogger(__name__)
 
 _WS_GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'  # RFC 6455 §1.3
-# RFC 9112 §3.2.4 — the methods a server-wide ``OPTIONS *`` advertises.
-_SERVER_WIDE_ALLOW = b'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
 _HTTP_PORT  = 80
 _HTTPS_PORT = 443
 
@@ -786,7 +784,7 @@ class HTTP1Actor(Actor):
             # RFC 9112 §3.2.4 — ``OPTIONS *`` targets the origin, not a
             # resource, so it never routes.
             await send(b'', HTTPStatus.NO_CONTENT,
-                       [(b'allow', _SERVER_WIDE_ALLOW)])
+                       [(b'allow', SERVER_WIDE_ALLOW)])
             return True
 
         request_actor = self._request_actor

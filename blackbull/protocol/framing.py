@@ -209,6 +209,10 @@ def is_informational(status: int) -> bool:
     return 100 <= status < 200
 
 
+#: RFC 9110 §9.3.7 — what ``OPTIONS *`` advertises, on every transport.
+SERVER_WIDE_ALLOW = b'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
+
+
 def method_is(method: str | bytes | HTTPMethod | None, expected: str) -> bool:
     """Whether *method* is exactly *expected*.
 

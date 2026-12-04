@@ -87,7 +87,8 @@ def _request_headers_with_host(frame, *, require_present: bool) -> list | None:
 
 def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
     """Build a native HTTP or WebSocket Connection, or None for a malformed head
-    (``frame.malformed`` is set) or a CONNECT BlackBull does not implement.
+    (``frame.malformed`` is set) or for one the server answers itself: a
+    CONNECT BlackBull does not implement, or ``OPTIONS *``.
 
     *extended_connect* is whether this endpoint advertised
     SETTINGS_ENABLE_CONNECT_PROTOCOL (RFC 8441 §3).
@@ -166,7 +167,7 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
             if path_pseudo != b'*' or method != 'OPTIONS':
                 frame._mark_malformed(f'invalid :path {path_pseudo!r}')
                 return None
-            path, raw_path, query_string = '*', b'*', b''
+            path = None     # OPTIONS *, which names no resource to route
 
         if protocol is not None:
             # RFC 8441 §3: Extended CONNECT, and only once advertised; §5 for WebSocket.
@@ -200,7 +201,7 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
     frame.content_length = declared
 
     if protocol is None:
-        if connect:
+        if connect or path is None:
             return None
     elif protocol != b'websocket':
         return None
