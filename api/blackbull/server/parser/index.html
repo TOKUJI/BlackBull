@@ -6005,7 +6005,8 @@ reuse validated bytes but cannot weaken checks or change error scope.</p>
     <div class="doc doc-contents ">
 
         <p>Build a native HTTP or WebSocket Connection, or None for a malformed head
-(<code>frame.malformed</code> is set) or a CONNECT BlackBull does not implement.</p>
+(<code>frame.malformed</code> is set) or for one the server answers itself: a
+CONNECT BlackBull does not implement, or <code>OPTIONS *</code>.</p>
 <p><em>extended_connect</em> is whether this endpoint advertised
 SETTINGS_ENABLE_CONNECT_PROTOCOL (RFC 8441 §3).
 The Connection's header names are lowercase tchar, its values carry no edge
