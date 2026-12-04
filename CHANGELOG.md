@@ -29,6 +29,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: a request whose Host names another entity than `:authority` is
+  refused with RST_STREAM `PROTOCOL_ERROR` (RFC 9113 §8.3.1), comparing after
+  scheme-based normalisation: host case and a default or empty port. Before,
+  the Host was silently replaced (BLA-610).
 - HTTP/2: `OPTIONS *` is answered 204 with the server-wide `Allow`, as on
   HTTP/1.1, instead of being routed and answered 404 (BLA-703).
 - HTTP/2: a malformed CONNECT is refused with RST_STREAM `PROTOCOL_ERROR`

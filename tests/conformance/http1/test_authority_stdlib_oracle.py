@@ -25,10 +25,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from blackbull.protocol.field_grammar import HOST_FORBIDDEN_BYTES
-from blackbull.server.http1_actor import (
-    MessageError, HTTP1Actor, _parse_host_header,
-)
+from blackbull.protocol.field_grammar import HOST_FORBIDDEN_BYTES, split_host
+from blackbull.server.http1_actor import MessageError, HTTP1Actor
 
 _ACTOR = HTTP1Actor.__new__(HTTP1Actor)
 _ACTOR._ssl = False
@@ -180,13 +178,13 @@ class TestThePortMatchesTheStdlibUrlParser:
         (b'example.com:007', 7),
     ])
     def test_a_numeric_port_agrees(self, value, port):
-        assert _parse_host_header(value, 80)[1] == port
+        assert split_host(value, 80)[1] == port
         assert urlsplit('http://' + value.decode('ascii') + '/x').port == port
 
     @pytest.mark.parametrize('value', [b'example.com:', b'[::1]:',
                                        b'example.com', b'[::1]'])
     def test_a_missing_port_falls_back_where_the_stdlib_reports_none(self, value):
-        assert _parse_host_header(value, 80)[1] == 80
+        assert split_host(value, 80)[1] == 80
         assert urlsplit('http://' + value.decode('ascii') + '/x').port is None
 
     @pytest.mark.parametrize('value,expected', [
@@ -197,7 +195,7 @@ class TestThePortMatchesTheStdlibUrlParser:
         pytest.param(b'example.com:abc', 80, id='non-numeric-fallback'),
     ])
     def test_an_out_of_range_port_is_accepted(self, value, expected):
-        assert _parse_host_header(value, 80)[1] == expected
+        assert split_host(value, 80)[1] == expected
         with pytest.raises(ValueError):
             urlsplit('http://' + value.decode('ascii') + '/x').port
 
@@ -212,7 +210,7 @@ class TestTheHostMatchesTheStdlibUrlParser:
         b'example.com:abc', b'example.com:', b'a:b:c',
     ])
     def test_port_text_never_survives_in_the_host(self, value):
-        host, port = _parse_host_header(value, 80)
+        host, port = split_host(value, 80)
         assert ':' not in host
         assert host == urlsplit('http://' + value.decode('ascii') + '/x').hostname
         assert port == 80
@@ -230,7 +228,7 @@ class TestTheHostMatchesTheStdlibUrlParser:
         (b'[2001:db8::1]', '2001:db8::1', 80),
     ])
     def test_the_other_shapes_are_unchanged(self, value, host, port):
-        assert _parse_host_header(value, 80) == (host, port)
+        assert split_host(value, 80) == (host, port)
 
     @pytest.mark.parametrize('value,server', [
         (b'example.com:', ('example.com', 80)),   # the empty port still cuts

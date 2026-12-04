@@ -170,7 +170,7 @@ async def test_native_http2_authority_mapping_is_used_instead_of_literal_host():
         block = Encoder().encode([
             (b':method', b'GET'), (b':scheme', b'https'),
             (b':path', b'/item'), (b':authority', authority.encode()),
-            (b'host', b'ignored.example')])
+            (b'host', authority.upper().encode() + b':443')])
         flags = HeaderFrameFlags.END_HEADERS | HeaderFrameFlags.END_STREAM
         wire = (len(block).to_bytes(3, 'big') + FrameTypes.HEADERS
                 + bytes([flags]) + (1).to_bytes(4, 'big') + block)

@@ -314,10 +314,11 @@ class TestAuthorityHostMapping:
         assert scope.headers.get(b'host') == b'example.com:8443'
         assert scope.headers.get(b':authority') == b''  # never leaks
 
-    def test_authority_replaces_literal_host(self):
+    def test_authority_replaces_a_host_naming_the_same_entity(self):
+        """RFC 9113 §8.3.1: a Host naming another entity is malformed instead."""
         frame = _load_frame(
             _PSEUDO_TRIO + [(b':authority', b'real.example'),
-                            (b'host', b'spoofed.example')])
+                            (b'host', b'Real.Example')])
         scope = parse_headers(frame)
         assert not frame.malformed
         assert scope.headers.getlist(b'host') == [

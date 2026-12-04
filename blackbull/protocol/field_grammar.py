@@ -223,6 +223,36 @@ def authority_is_valid(value: bytes) -> bool:
 authority_is_valid = lru_cache(maxsize=256)(authority_is_valid)
 
 
+def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]:
+    """Split a Host header value into ``(host, port)``.
+
+    Handles the RFC 3986 §3.2.2 IPv6 bracket form ``[::1]:8100``, where a naive
+    ``value.split(b':')`` yields ``int(b'')`` → ``ValueError``.  A missing or
+    non-numeric port falls back to *default_port*; the reg-name path cuts the
+    host at the first ``:`` (§3.2.2 — a reg-name carries none), so no port text
+    survives in the host.
+    """
+    # ``host_field_value`` rejects non-ASCII on the request path; ``replace``
+    # keeps this total for every other caller.
+    def _dec(b: bytes) -> str:
+        return b.decode('utf-8', errors='replace')
+
+    if value.startswith(b'['):
+        end = value.find(b']')
+        if end != -1:
+            host = value[1:end]
+            rest = value[end + 1:]
+            if rest.startswith(b':') and rest[1:].isdigit():
+                return _dec(host), int(rest[1:])
+            return _dec(host), default_port
+        # Unterminated bracket — treat the whole value as the host.
+        return _dec(value), default_port
+    host, sep, port_s = value.partition(b':')
+    if sep and port_s.isdigit():
+        return _dec(host), int(port_s)
+    return _dec(host), default_port
+
+
 def host_field_value(fields: list[tuple[bytes, bytes]] | None) -> bytes | None:
     """Return the value of the one ``host`` field in *fields*, or ``None`` when
     there is none.

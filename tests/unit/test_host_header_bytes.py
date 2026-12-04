@@ -1,6 +1,6 @@
 """A Host header the parser cannot decode must be a 400, not a dropped call.
 
-`_parse_host_header` calls `value.decode('utf-8')` in five places with no
+`split_host` calls `value.decode('utf-8')` in five places with no
 guard, so `host_field_value` has to reject a high byte before the parser sees
 it.  It does that with the same forbidden-byte scan as the delimiters — the
 class carries `\\x80-\\xff` — which is why the two cannot drift apart: a value
@@ -16,8 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from blackbull.protocol.field_grammar import FieldError, host_field_value
-from blackbull.server.http1_actor import _parse_host_header
+from blackbull.protocol.field_grammar import FieldError, host_field_value, split_host
 
 
 def _headers(value: bytes) -> list:
@@ -46,7 +45,7 @@ class TestANonDecodableHostIsRejected:
         other call sites and a bare `decode` there is a latent repeat of
         the same defect.
         """
-        host, port = _parse_host_header(value, 80)
+        host, port = split_host(value, 80)
         assert isinstance(host, str)
         assert isinstance(port, int)
 
@@ -64,7 +63,7 @@ class TestValidHostsStillWork:
     ])
     def test_accepted(self, value, host, port):
         host_field_value(_headers(value))                # must not raise
-        assert _parse_host_header(value, 80) == (host, port)
+        assert split_host(value, 80) == (host, port)
 
     def test_the_existing_delimiter_rule_is_unchanged(self):
         with pytest.raises(FieldError):
