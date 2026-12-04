@@ -23,6 +23,11 @@ CASES = {
     'an IP literal and its default port': (b'http', b'[::1]', [b'[::1]:80'], 'complete'),
     'one of two Host fields differs': (b'http', b'a', [b'a', b'b'], RESET),
     'a Host that is no authority': (b'http', b'a', [b'a:80:80'], RESET),
+    # Past the interpreter's digit limit: read, never raised out of the stream.
+    'a zero-padded port past the digit limit': (
+        b'http', b'a', [b'a:' + b'0' * 4301 + b'80'], 'complete'),
+    'a zero-padded other port past the digit limit': (
+        b'https', b'a', [b'a:' + b'0' * 4301 + b'80'], RESET),
 }
 
 

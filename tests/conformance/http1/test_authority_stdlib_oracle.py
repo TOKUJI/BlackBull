@@ -199,6 +199,16 @@ class TestThePortMatchesTheStdlibUrlParser:
         with pytest.raises(ValueError):
             urlsplit('http://' + value.decode('ascii') + '/x').port
 
+    @pytest.mark.parametrize('port,expected', [
+        (b'0' * 4301 + b'80', 80),
+        (b'9' * 4301, 443),
+    ], ids=['zero-padded', 'unreadably-long'])
+    def test_a_port_past_the_digit_limit_never_raises(self, port, expected):
+        """Python refuses to convert more than 4300 digits; HTTP/1.1 and
+        HTTP/2 both read a peer's port through here."""
+        assert split_host(b'example.com:' + port, 443) == ('example.com', expected)
+        assert split_host(b'[::1]:' + port, 443) == ('::1', expected)
+
 
 class TestTheHostMatchesTheStdlibUrlParser:
     """RFC 3986 §3.2.2 — a reg-name contains no ``:``, so the first colon is
