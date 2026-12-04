@@ -25,6 +25,7 @@ from ..protocol.http1 import (BODYLESS, FieldsTooLarge, LineCache, MessageError,
                               connection_options, parse_head, persistent,
                               request_framing)
 from .deadline import Guard
+from .drain import Drain
 from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
 from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
                         AbstractReader, HTTP1Recipient, IncompleteReadError,
@@ -161,8 +162,9 @@ class HTTP1Actor(Actor):
     EventAggregator still receives the lifecycle events.
     """
 
-    #: Set by the reload worker; ``None`` serves without a drain.
-    _reload_drain = None
+    #: The connection's drain, which a WebSocket session watches; ``None``
+    #: serves without one.
+    _drain = None
 
     # Class-level defaults, because test doubles built with ``object.__new__``
     # never run ``__init__``.  Immutable ones only: a mutable class default is
@@ -190,8 +192,10 @@ class HTTP1Actor(Actor):
         ws_queue_depth: int = _WS_READ_INLINE,
         deadline: Guard | None = None,
         connection_id: str = '',
+        drain: Drain | None = None,
     ) -> None:
         super().__init__()
+        self._drain = drain
         self._reader = reader
         self._writer = writer
         self._app = app
@@ -633,7 +637,7 @@ class HTTP1Actor(Actor):
             ws_queue_depth=self._ws_queue_depth, http_send=send,
         )
         try:
-            await ws_actor.run(self._reload_drain)
+            await ws_actor.run(self._drain)
         finally:
             _close_ws_record(log_record, ws_actor._disconnect_code, ws_actor.denial_status)
 
@@ -817,11 +821,8 @@ class HTTP1Actor(Actor):
 
 
 class ReloadingHTTP1Actor(HTTP1Actor):
-    def watch_reload(self, drain) -> None:
-        self._reload_drain = drain
-
     async def run(self) -> None:
-        drain = self._reload_drain
+        drain = self._drain
         self._connection_task = asyncio.current_task()
         assert self._connection_task is not None
         self._waiting_for_head = False
@@ -838,7 +839,7 @@ class ReloadingHTTP1Actor(HTTP1Actor):
             self._connection_task.cancel()
 
     async def _read_headers(self, max_total: int) -> None:
-        if self._reload_drain.requested and not self._reader.buffered_len():
+        if self._drain.requested and not self._reader.buffered_len():
             self._request = b''
             raise IncompleteReadError(b'')
         self._waiting_for_head = True

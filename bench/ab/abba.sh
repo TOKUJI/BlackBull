@@ -165,7 +165,8 @@ abba_main() {
     git diff --quiet "$SHA_TREAT" -- "$PATHSPEC" || _ab_die \
         "the working tree under $PATHSPEC differs from REF_TREAT ($REF_TREAT) — check out REF_TREAT and commit or stash uncommitted changes"
 
-    mapfile -t AB_FILES < <(git diff --name-only "$SHA_BASE" "$SHA_TREAT" -- "$PATHSPEC")
+    # Both paths of a rename: the old one must come back at REF_BASE.
+    mapfile -t AB_FILES < <(git diff --no-renames --name-only "$SHA_BASE" "$SHA_TREAT" -- "$PATHSPEC")
     if [ "${#AB_FILES[@]}" -eq 0 ]; then
         [ "$SHA_BASE" = "$SHA_TREAT" ] && [ "$BASE_EXTRA_ENV" != "$TREAT_EXTRA_ENV" ] || _ab_die \
             "REF_BASE and REF_TREAT do not differ under $PATHSPEC (identical refs need differing BASE_EXTRA_ENV / TREAT_EXTRA_ENV)"

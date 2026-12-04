@@ -27,6 +27,18 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- `Server.stop` tells each connection that the server is going away. HTTP/2
+  goes away in two steps (RFC 9113 §6.8): GOAWAY 2^31-1 with a PING and, once
+  the PING returns, GOAWAY with the last stream served; later streams are
+  refused with `REFUSED_STREAM`. A WebSocket is closed with 1001, and a
+  connection that has sent nothing closes at once. Before, a stop sent no
+  GOAWAY or close code and waited for each connection to end on its own, up
+  to the drain timeout. HTTP/1.1 is unchanged. A reload worker's HTTP/2 also
+  goes away in the two steps, so a stream the client opened before seeing the
+  first GOAWAY is served rather than refused (BLA-613).
+
 ### Fixed
 
 - HTTP/2: a request whose Host names another entity than `:authority` is

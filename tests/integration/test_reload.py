@@ -122,6 +122,20 @@ def _read_h2_frame(reader):
     return header[3], int.from_bytes(header[5:], 'big'), reader.read(int.from_bytes(header[:3], 'big'))
 
 
+_H2_FINAL_GOAWAY = (7, 0, b'\x00\x00\x00\x01\x00\x00\x00\x00')
+
+
+def _drain_ping_ack(reader) -> bytes:
+    """RFC 9113 §6.8: the retiring worker's first GOAWAY names every stream and
+    a PING follows; return that PING's ACK, which earns the final GOAWAY."""
+    while (frame := _read_h2_frame(reader)) is not None and frame[0] != 7:
+        pass
+    assert frame == (7, 0, b'\x7f\xff\xff\xff\x00\x00\x00\x00')
+    frame = _read_h2_frame(reader)
+    assert frame is not None and frame[:2] == (6, 0)
+    return b'\x00\x00\x08\x06\x01\x00\x00\x00\x00' + frame[2]
+
+
 def _open_mqtt(port: int):
     sock = socket.create_connection(('127.0.0.1', port), timeout=4)
     try:
@@ -531,16 +545,14 @@ def test_auto_reload_picks_up_new_code(tmp_path: Path, child_env, entry):
                 assert reply.status == 200
                 assert reply.read() == b'v1'
             with held_h2.makefile('rb') as reader:
-                while (frame := _read_h2_frame(reader)) is not None and frame[0] != 7:
-                    pass
-                assert frame == (7, 0, b'\x00\x00\x00\x01\x00\x00\x00\x00')
-                held_h2.sendall(_H2_PING[11:])
+                ack = _drain_ping_ack(reader)
+                held_h2.sendall(_H2_PING[11:] + ack)
                 assert _read_h2_frame(reader) == (6, 0, b'12345678')
+                assert _read_h2_frame(reader) == _H2_FINAL_GOAWAY
             with late_h2.makefile('rb') as reader:
-                while (frame := _read_h2_frame(reader)) is not None and frame[0] != 7:
-                    pass
-                assert frame == (7, 0, b'\x00\x00\x00\x01\x00\x00\x00\x00')
-                # A stream opened past the reload cutoff is refused, not served.
+                late_h2.sendall(_drain_ping_ack(reader))
+                assert _read_h2_frame(reader) == _H2_FINAL_GOAWAY
+                # A stream opened past the final GOAWAY is refused, not served.
                 late_h2.sendall(_h2_get(late_encoder, 3, '/version'))
                 while (frame := _read_h2_frame(reader)) is not None and frame[:2] != (3, 3):
                     pass

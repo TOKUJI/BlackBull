@@ -17,7 +17,7 @@ from .deadline import Guard
 from .http1_actor import HTTP1Actor, ReloadingHTTP1Actor
 from .recipient import AbstractReader, _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE
 from .sender import AbstractWriter
-from .reload_drain import ReloadDrain
+from .drain import Drain
 
 
 _HTTP2_PREFACE_FIRST_LINE = b'PRI * HTTP/2.0\r\n'
@@ -69,6 +69,7 @@ class ConnectionView:
     connection_id: str
     stream_queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH
     ws_queue_depth: int = _WS_READ_INLINE
+    drain: Drain | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +199,14 @@ class Http2Binding(ProtocolBinding):
             stream_queue_depth=conn.stream_queue_depth,
             connection_id=conn.connection_id,
         )
-        await actor.run()
+        if conn.drain is None:
+            await actor.run()
+            return
+        unwatch = actor.watch_drain(conn.drain)
+        try:
+            await actor.run()
+        finally:
+            unwatch()
 
 
 class Http1Binding(ProtocolBinding):
@@ -219,7 +227,7 @@ class Http1Binding(ProtocolBinding):
             peername=conn.peername, sockname=conn.sockname, ssl=conn.ssl,
             ws_queue_depth=conn.ws_queue_depth,
             deadline=conn.deadline,
-            connection_id=conn.connection_id,
+            connection_id=conn.connection_id, drain=conn.drain,
         )
         await actor.run()
 
@@ -300,35 +308,18 @@ class RawBinding(ProtocolBinding):
         await self.handler(conn.reader, conn.writer, ctx)
 
 
-@dataclass
-class ReloadingConnectionView(ConnectionView):
-    """A reload worker's connection view: carries the drain its actor watches."""
-    reload_drain: ReloadDrain | None = None
-
-
-class ReloadingHttp2Binding(Http2Binding):
-    async def _run(self, conn: ReloadingConnectionView) -> None:
-        from .http2_actor import ReloadingHTTP2Actor  # noqa: PLC0415
-        actor = ReloadingHTTP2Actor(
-            conn.reader, conn.writer, conn.app, conn.aggregator,
-            peername=conn.peername, sockname=conn.sockname, ssl=conn.ssl,
-            stream_queue_depth=conn.stream_queue_depth,
-            connection_id=conn.connection_id,
-        )
-        actor.watch_reload(conn.reload_drain)
-        await actor.run()
-
-
 class ReloadingHttp1Binding(Http1Binding):
-    async def serve(self, conn: ReloadingConnectionView) -> None:
+    """A reload worker's HTTP/1.1: an idle keep-alive connection closes when the
+    worker retires."""
+
+    async def serve(self, conn: ConnectionView) -> None:
         actor = ReloadingHTTP1Actor(
             conn.reader, conn.writer, conn.app, conn.aggregator,
             peername=conn.peername, sockname=conn.sockname, ssl=conn.ssl,
             ws_queue_depth=conn.ws_queue_depth,
             deadline=conn.deadline,
-            connection_id=conn.connection_id,
+            connection_id=conn.connection_id, drain=conn.drain,
         )
-        actor.watch_reload(conn.reload_drain)
         await actor.run()
 
 
@@ -354,8 +345,9 @@ class ProtocolRegistry:
         self._detection_order: tuple[ProtocolBinding, ...] = tuple(self._cleartext)
 
     def for_reload(self) -> 'ProtocolRegistry':
-        """A copy whose HTTP bindings hand their actors the connection's drain."""
-        reloading = {Http2Binding: ReloadingHttp2Binding, Http1Binding: ReloadingHttp1Binding}
+        """A copy whose HTTP/1.1 binding also closes an idle keep-alive
+        connection when the worker retires."""
+        reloading = {Http1Binding: ReloadingHttp1Binding}
         copy = object.__new__(ProtocolRegistry)
         copy._cleartext = [reloading[type(b)]() if type(b) in reloading else b
                            for b in self._cleartext]

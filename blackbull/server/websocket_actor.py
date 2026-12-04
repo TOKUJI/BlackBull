@@ -16,7 +16,7 @@ from .permessage_deflate import (
     DeflateParams, InboundDecompressor, OutboundCompressor,
 )
 from .recipient import AbstractReader, RecipientFactory, _WS_READ_INLINE
-from .reload_drain import ReloadDrain
+from .drain import Drain
 from .sender import AbstractWriter, SenderFactory
 
 
@@ -130,10 +130,10 @@ class WebSocketActor(Actor):
             return
         await self._aggregator.on_websocket_message(self._conn, message)
 
-    async def run(self, reload_drain: ReloadDrain | None = None) -> None:
+    async def run(self, drain: Drain | None = None) -> None:
         retiring = sending = close_sent = False
         retire = None
-        if reload_drain is not None and not reload_drain.requested:
+        if drain is not None and not drain.requested:
             task = asyncio.current_task()
             assert task is not None
             send = self._send
@@ -161,9 +161,9 @@ class WebSocketActor(Actor):
                     raise asyncio.CancelledError
 
             self._send = send_before_retirement
-            reload_drain.register(retire)
+            drain.register(retire)
         try:
-            if reload_drain is not None and reload_drain.requested:
+            if drain is not None and drain.requested:
                 return
             try:
                 await self._app(self._conn, self._ws_receive, self._send)
@@ -177,7 +177,7 @@ class WebSocketActor(Actor):
                 await self._refuse_unanswered()
         finally:
             if retire is not None:
-                reload_drain.unregister(retire)
+                drain.unregister(retire)
                 del self._send
             # Cancel the reader before closing: a full queue can leave it
             # blocked in queue.put(), which EOF cannot wake.
