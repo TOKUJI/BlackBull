@@ -712,6 +712,9 @@ class _QuerySpec(NamedTuple):
 # Sentinel distinguishing "key absent from the query string" from any value.
 _QUERY_MISSING = object()
 
+#: Shared empty lookup for handlers with no declared query parameters.
+_NO_QUERY: dict = {}
+
 
 def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
                            names: frozenset[str]) -> dict[str, bytes]:
@@ -988,15 +991,15 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
-        query: dict = {}
+        query = _NO_QUERY
         if has_query:
             raw_qs = conn.query_string or b''
             if fast_query:
                 query = (_declared_query_values(raw_qs, query_by_raw, query_names)
-                         if raw_qs else {})
+                         if raw_qs else _NO_QUERY)
             else:
                 query = (dict(parse_qsl(raw_qs.decode('latin-1'), keep_blank_values=True))
-                         if raw_qs else {})
+                         if raw_qs else _NO_QUERY)
         for name, kind, payload in plan:
             if kind is _CONN:
                 kwargs[name] = conn
