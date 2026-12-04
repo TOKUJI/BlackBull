@@ -17,7 +17,7 @@ import json
 import re
 import inspect
 import types
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 import uuid as _uuid
 import warnings
 from .di import Depends, _resolve_depends
@@ -713,6 +713,45 @@ class _QuerySpec(NamedTuple):
 _QUERY_MISSING = object()
 
 
+def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
+                           names: frozenset[str]) -> dict[str, bytes]:
+    """Raw values for the declared query names only, last occurrence winning.
+
+    A field without ``=`` is present with an empty value, as in
+    ``parse_qsl(..., keep_blank_values=True)``.  Extra fields are skipped
+    without decoding; a percent-encoded name is decoded because the full
+    parse decoded names too.
+    """
+    values: dict[str, bytes] = {}
+    for part in raw.split(b'&'):
+        if not part:
+            continue
+        name, sep, value = part.partition(b'=')
+        if not sep:
+            value = b''
+        declared = by_raw_name.get(name)
+        if declared is None and b'%' in name:
+            decoded = unquote_plus(name.decode('latin-1'))
+            if decoded in names:
+                declared = decoded
+        if declared is not None:
+            values[declared] = value
+    return values
+
+
+def _coerce_declared_query(spec: _QuerySpec, raw: bytes) -> Any:
+    """Coerce one raw declared value, decoding only when the fast path cannot.
+
+    ``int`` on bytes has the same lexical forms as ``int`` on the decoded
+    string except for percent-encoding, so digit-only values skip ``str``.
+    """
+    if spec.type is int:
+        digits = raw[1:] if raw[:1] in (b'+', b'-') else raw
+        if digits.isdigit():
+            return int(raw)
+    return spec.coercer(unquote_plus(raw.decode('latin-1')))
+
+
 def _conn_of(target, receive):
     """Reuse a Connection or recover/build one from an ASGI scope.
 
@@ -938,17 +977,31 @@ class _Unbound(Exception):
 def _binder(plan: tuple, has_query: bool, fn_name: str):
     """``bind(conn, ws)``: the handler's keyword arguments for *plan*, which
     holds neither the body nor Depends."""
+    query_specs = tuple((name, payload) for name, kind, payload in plan
+                        if kind is _QUERY)
+    # A non-ASCII parameter name keeps the full parser: its raw spelling is
+    # ambiguous between latin-1 and UTF-8, and that is not the hot path.
+    fast_query = bool(query_specs) and all(name.isascii() for name, _ in query_specs)
+    if fast_query:
+        query_by_raw = {name.encode('ascii'): name for name, _ in query_specs}
+        query_names = frozenset(name for name, _ in query_specs)
+
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
+        query: dict = {}
         if has_query:
             raw_qs = conn.query_string or b''
-            query = (dict(parse_qsl(raw_qs.decode('latin-1'), keep_blank_values=True))
-                     if raw_qs else {}).get
+            if fast_query:
+                query = (_declared_query_values(raw_qs, query_by_raw, query_names)
+                         if raw_qs else {})
+            else:
+                query = (dict(parse_qsl(raw_qs.decode('latin-1'), keep_blank_values=True))
+                         if raw_qs else {})
         for name, kind, payload in plan:
             if kind is _CONN:
                 kwargs[name] = conn
             elif kind is _QUERY:
-                raw = query(name, _QUERY_MISSING)
+                raw = query.get(name, _QUERY_MISSING)
                 if raw is _QUERY_MISSING:
                     if payload.required:
                         detail = f'missing required query parameter {name!r} for handler {fn_name!r}'
@@ -956,9 +1009,11 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                     kwargs[name] = payload.default
                 else:
                     try:
-                        kwargs[name] = payload.coercer(raw)
+                        kwargs[name] = (_coerce_declared_query(payload, raw)
+                                        if fast_query else payload.coercer(raw))
                     except (ValueError, TypeError) as exc:
-                        detail = (f'query parameter {name!r}: cannot coerce {raw!r} '
+                        shown = raw.decode('latin-1') if isinstance(raw, bytes) else raw
+                        detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
             elif kind is _PATH:

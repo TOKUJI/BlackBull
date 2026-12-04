@@ -29,7 +29,7 @@ profiles BlackBull's runtime supports today:
 
 | Profile         | Endpoint               | Status |
 |-----------------|------------------------|--------|
-| baseline        | GET/POST `/baseline11` | ✓ |
+| baseline        | GET/POST `/baseline11` | ✓ (declared `a`/`b` ints; a non-integer value is 400) |
 | pipelined       | GET/POST `/baseline11` | ✓ (same endpoint, pipeline-driven workload) |
 | limited-conn    | GET/POST `/baseline11` | ✓ |
 | json            | GET `/json/{count}`    | ✓ |
