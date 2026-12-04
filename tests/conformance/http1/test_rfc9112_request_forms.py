@@ -6,6 +6,9 @@ send — and assert the status BlackBull actually returns.
 """
 import pytest
 
+from blackbull import BlackBull
+from tests.harness import exchange
+
 from .conftest import send_raw
 
 # RFC 9112 §3.2.3: CONNECT names ``host ":" port``, and RFC 9110 §9.3.6 rejects
@@ -49,32 +52,6 @@ class TestRequestTargetForms:
                      b'GET * HTTP/1.1\r\nHost: localhost\r\n\r\n')
         assert r.status == 400
 
-    @pytest.mark.parametrize('target', CONNECT_TARGETS)
-    def test_a_well_formed_connect_is_not_implemented(self, h1_app, target):
-        # COMP-METHOD-CONNECT — tunneling is not implemented.
-        r = send_raw('127.0.0.1', h1_app.port,
-                     b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n\r\n')
-        assert r.status == 501
-
-    @pytest.mark.parametrize('target', BAD_CONNECT_TARGETS + [b'example.com:' + b'9' * 4400],
-                             ids=lambda target: target[:20].decode())
-    def test_a_connect_target_other_than_host_and_port_is_rejected(self, h1_app, target):
-        r = send_raw('127.0.0.1', h1_app.port,
-                     b'CONNECT ' + target + b' HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
-        assert r.status == 400
-
-    @pytest.mark.parametrize('rest,status', [
-        (b'HTTP/1.1\r\n', 400),
-        (b'HTTP/1.0\r\n', 501),
-        (b'HTTP/1.1\r\nHost: user@example.com\r\n', 400),
-        (b'HTTP/1.1\r\nHost: example.com:443\r\nContent-Length: abc\r\n', 400),
-        (b'HTTP/1.1\r\nHost: example.com:443\r\nTransfer-Encoding: chunked, gzip\r\n', 400),
-    ], ids=['no Host', 'HTTP/1.0 without Host', 'invalid Host', 'invalid Content-Length',
-            'chunked not final'])
-    def test_a_connect_head_is_graded_as_any_other(self, h1_app, rest, status):
-        r = send_raw('127.0.0.1', h1_app.port, b'CONNECT example.com:443 ' + rest + b'\r\n')
-        assert r.status == status
-
     def test_non_ascii_request_target_rejected(self, h1_app):
         # MAL-NON-ASCII-URL — raw non-ASCII bytes in the target.
         r = send_raw('127.0.0.1', h1_app.port,
@@ -95,6 +72,40 @@ class TestRequestTargetForms:
                      b'Content-Type: text/plain\r\n'
                      b'Content-Type: text/html\r\n\r\n')
         assert r.status == 400
+
+
+async def _connect(request: bytes) -> int:
+    [response] = await exchange(BlackBull(), request)
+    return response.status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target', CONNECT_TARGETS)
+async def test_a_well_formed_connect_is_not_implemented(target):
+    # COMP-METHOD-CONNECT — tunneling is not implemented.
+    assert await _connect(
+        b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n\r\n') == 501
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target', BAD_CONNECT_TARGETS + [b'example.com:' + b'9' * 4400],
+                         ids=lambda target: target[:20].decode())
+async def test_a_connect_target_other_than_host_and_port_is_rejected(target):
+    assert await _connect(
+        b'CONNECT ' + target + b' HTTP/1.1\r\nHost: example.com:443\r\n\r\n') == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rest,status', [
+    (b'HTTP/1.1\r\n', 400),
+    (b'HTTP/1.0\r\n', 501),
+    (b'HTTP/1.1\r\nHost: user@example.com\r\n', 400),
+    (b'HTTP/1.1\r\nHost: example.com:443\r\nContent-Length: abc\r\n', 400),
+    (b'HTTP/1.1\r\nHost: example.com:443\r\nTransfer-Encoding: chunked, gzip\r\n', 400),
+], ids=['no Host', 'HTTP/1.0 without Host', 'invalid Host', 'invalid Content-Length',
+        'chunked not final'])
+async def test_a_connect_head_is_graded_as_any_other(rest, status):
+    assert await _connect(b'CONNECT example.com:443 ' + rest + b'\r\n') == status
 
 
 # RFC 3986 §3.2.2 — the bracket forms, on both H1 authority paths.  The first
