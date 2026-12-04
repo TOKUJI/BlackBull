@@ -3,13 +3,17 @@
 Keep framing and field validation in shared grammar helpers. Fast paths may
 reuse validated bytes but cannot weaken checks or change error scope.
 """
+import re
+import string
+from ipaddress import IPv6Address
+
 from ..protocol.frame_types import PseudoHeaders
 from ..protocol.field_grammar import (METHOD_TEXT, SCHEME_TEXT, URI_SCHEME_RE,
                                       method_token_is_valid)
 from ..protocol.framing import method_is, parse_content_length
 from ..connection import Connection
 from ..headers import Headers
-from ..protocol.field_grammar import FieldError, authority_is_valid, host_field_value
+from ..protocol.field_grammar import FieldError, authority_is_valid, host_field_value, split_host
 from .request_target import split_path_query
 
 
@@ -55,13 +59,44 @@ def _build_h2_connection(method: str, path: str, raw_path: bytes,
     return c
 
 
-def _request_headers_with_host(frame, *, require_present: bool) -> list | None:
-    """Return the request's fields with at most one ``host``: ``:authority``
-    when present (replacing any Host), else the one Host field; either is a
-    valid authority.
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
 
-    *require_present* demands one of them (RFC 9113 §8.3.1).  Returns ``None``
-    after marking the frame malformed (RST_STREAM PROTOCOL_ERROR).
+
+def _same_entity(host: bytes, authority: bytes, scheme: str) -> bool:
+    """RFC 3986 §6.2.3 scheme-based normalisation: a default or empty port,
+    and the host as a registered name or, if an IPv6 literal, as an address
+    (RFC 5952 §2)."""
+    default = _DEFAULT_PORTS.get(scheme)
+    host_name, host_port = split_host(host, default)
+    name, port = split_host(authority, default)
+    if host_port != port:
+        return False
+    if host.startswith(b'[') and authority.startswith(b'['):
+        return IPv6Address(host_name) == IPv6Address(name)
+    return _reg_name_key(host_name) == _reg_name_key(name)
+
+
+_PERCENT_ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + '-._~')
+
+
+def _reg_name_key(name: str) -> str:
+    """RFC 3986 §6.2.2: case-insensitive, with percent-encoded unreserved
+    octets decoded; a reserved octet's escape stays distinct from it (§2.2)."""
+    if '%' in name:
+        name = _PERCENT_ESCAPE.sub(
+            lambda m: c if (c := chr(int(m[1], 16))) in _UNRESERVED else m[0], name)
+    return name.lower()
+
+
+def _request_headers_with_host(frame, scheme: str) -> list | None:
+    """Return the request's fields with at most one ``host``: ``:authority``
+    when present (replacing any Host, which must name the same entity), else
+    the one Host field; either is a valid authority.
+
+    An http or https request must carry one of them (RFC 9113 §8.3.1).
+    Returns ``None`` after marking the frame malformed (RST_STREAM
+    PROTOCOL_ERROR).
     """
     value = frame.pseudo_headers.get(PseudoHeaders.AUTHORITY)
     if value is not None:
@@ -71,15 +106,23 @@ def _request_headers_with_host(frame, *, require_present: bool) -> list | None:
         if not authority_is_valid(value):
             frame._mark_malformed(f'invalid :authority {value!r}')
             return None
-        return ([(k, v) for (k, v) in frame.headers if k != b'host']
-                + [(b'host', value)])
+        fields = [f for f in frame.headers if f[0] != b'host']
+        if len(fields) != len(frame.headers):
+            # RFC 9113 §8.3.1 (SHOULD).
+            for name, host in frame.headers:
+                if name == b'host' and not (authority_is_valid(host)
+                                            and _same_entity(host, value, scheme)):
+                    frame._mark_malformed(f'Host {host!r} differs from :authority {value!r}')
+                    return None
+        fields.append((b'host', value))
+        return fields
 
     try:
         host = host_field_value([f for f in frame.headers if f[0] == b'host'])
     except FieldError as exc:
         frame._mark_malformed(str(exc))
         return None
-    if host is None and require_present:
+    if host is None and scheme in _DEFAULT_PORTS:
         frame._mark_malformed('missing :authority and Host')
         return None
     return frame.headers
@@ -182,8 +225,7 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
         # field name malformed and ``HeadersFrame.parse_payload`` rejects the
         # frame before the pair reaches ``frame.headers``, so the list is
         # lowercase by protocol.  The injected ``host`` is a lowercase literal.
-        raw_headers = _request_headers_with_host(
-            frame, require_present=scheme in ('http', 'https'))
+        raw_headers = _request_headers_with_host(frame, scheme)
         if raw_headers is None:
             return None
         headers = Headers.from_lowered(raw_headers)

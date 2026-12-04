@@ -223,6 +223,51 @@ def authority_is_valid(value: bytes) -> bool:
 authority_is_valid = lru_cache(maxsize=256)(authority_is_valid)
 
 
+def _long_port(digits: bytes, default_port: int | None) -> int | None:
+    """A port past the interpreter's digit limit: its value without leading
+    zeros, or *default_port* when even that is too long to read."""
+    try:
+        return int(digits.lstrip(b'0') or b'0')
+    except ValueError:
+        return default_port
+
+
+def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]:
+    """Split a Host header value into ``(host, port)``; never raises.
+
+    Handles the RFC 3986 §3.2.2 IPv6 bracket form ``[::1]:8100``, where a naive
+    ``value.split(b':')`` yields ``int(b'')`` → ``ValueError``.  A missing,
+    non-numeric or unreadably long port falls back to *default_port*; the
+    reg-name path cuts the host at the first ``:`` (§3.2.2 — a reg-name carries
+    none), so no port text survives in the host.
+    """
+    # ``host_field_value`` rejects non-ASCII on the request path; ``replace``
+    # keeps this total for every other caller.
+    def _dec(b: bytes) -> str:
+        return b.decode('utf-8', errors='replace')
+
+    if value.startswith(b'['):
+        end = value.find(b']')
+        if end != -1:
+            host = value[1:end]
+            rest = value[end + 1:]
+            if rest.startswith(b':') and rest[1:].isdigit():
+                try:
+                    return _dec(host), int(rest[1:])
+                except ValueError:
+                    return _dec(host), _long_port(rest[1:], default_port)
+            return _dec(host), default_port
+        # Unterminated bracket — treat the whole value as the host.
+        return _dec(value), default_port
+    host, sep, port_s = value.partition(b':')
+    if sep and port_s.isdigit():
+        try:
+            return _dec(host), int(port_s)
+        except ValueError:
+            return _dec(host), _long_port(port_s, default_port)
+    return _dec(host), default_port
+
+
 def host_field_value(fields: list[tuple[bytes, bytes]] | None) -> bytes | None:
     """Return the value of the one ``host`` field in *fields*, or ``None`` when
     there is none.

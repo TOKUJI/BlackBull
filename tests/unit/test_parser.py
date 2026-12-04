@@ -885,7 +885,7 @@ def _h2_conn(fields):
 
 
 @pytest.mark.parametrize('fields,host', [
-    ([(b':authority', b'real.example'), (b'host', b'spoofed.example')], b'real.example'),
+    ([(b':authority', b'real.example'), (b'host', b'REAL.example:443')], b'real.example'),
     ([(b':authority', b'example.com:8443')], b'example.com:8443'),
 ])
 def test_h2_authority_becomes_the_host_as_on_http1(fields, host):

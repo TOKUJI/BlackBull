@@ -33,9 +33,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.xdist_group('reference_peers')]
 _R, _E = Category.REJECT_DIFFER, Category.ERROR_DIFFER
 _NGINX_ACCEPTS = 'nginx answers 200; RFC 9113 {} says a request carrying it is malformed'
 KNOWN_SERVER: dict[tuple[str, str], tuple[Category, str]] = {
-    ('host_authority_disagree', 'nginx'): (_R, 'nginx answers 400 to any Host beside :authority; '
-                                              'RFC 9113 §8.3.1 allows Host, and only SHOULD-rejects '
-                                              'a disagreeing one'),
+    ('host_authority_disagree', 'nghttpd'): (_R, 'nghttpd answers 200; RFC 9113 §8.3.1 says a '
+                                                'Host naming another entity SHOULD be malformed'),
     ('host_authority_agree', 'nginx'): (_R, 'nginx answers 400 to any Host beside :authority; '
                                            'RFC 9113 §8.3.1 allows an agreeing Host'),
     ('field_value_leading_space', 'nginx'): (_R, _NGINX_ACCEPTS.format('§8.2.1')),

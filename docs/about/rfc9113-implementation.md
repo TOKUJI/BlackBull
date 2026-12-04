@@ -141,7 +141,9 @@ Use the same HTTP field grammar across transports. HTTP/2 additionally
 refuses uppercase names and leading/trailing field whitespace. Validate
 pseudo-header order and uniqueness, method tokens, URI schemes, target and
 authority before dispatch. Normalize the scheme before host and ws/wss
-decisions; `:authority` becomes the application's host header. `:path` is
+decisions; `:authority` becomes the application's host header, and a Host
+that names another entity, after syntax- and scheme-based normalisation
+(RFC 3986 §6.2.2-6.2.3, IPv6 literals as addresses), is malformed (§8.3.1). `:path` is
 origin-form, or `*` for OPTIONS; absolute-form is HTTP/1.1 only, and HTTP/1.1
 answers any other target 400.
 
