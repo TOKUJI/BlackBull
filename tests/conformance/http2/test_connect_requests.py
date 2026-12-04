@@ -9,6 +9,8 @@ from hpack import Decoder
 from blackbull.env import reset_settings_cache
 from blackbull.protocol.frame_types import FrameTypes
 from tests.caps._drive import h2, make_app
+from tests.conformance.http1.test_rfc9112_request_forms import (
+    BAD_CONNECT_TARGETS, CONNECT_TARGETS)
 from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
 from tests.harness import read_h2_frame, served
 
@@ -62,6 +64,15 @@ async def test_the_server(monkeypatch, advertised, fields, answer):
         monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
         reset_settings_cache()
     assert await h2(_make_headers_frame(1, fields=fields), probe=True) == answer
+
+
+@pytest.mark.parametrize('authority,answer', [
+    *((target, ':status 501') for target in CONNECT_TARGETS),
+    *((target, RESET) for target in BAD_CONNECT_TARGETS),
+])
+async def test_a_plain_connect_names_a_host_and_port(authority, answer):
+    assert await h2(_make_headers_frame(1, fields=[(M, b'CONNECT'), (A, authority)]),
+                    probe=True) == answer
 
 
 CL = b'content-length'

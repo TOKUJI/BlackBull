@@ -8,6 +8,15 @@ import pytest
 
 from .conftest import send_raw
 
+# RFC 9112 §3.2.3: CONNECT names ``host ":" port``, and RFC 9110 §9.3.6 rejects
+# an empty or invalid port.  HTTP/2's CONNECT ``:authority`` is the same
+# (RFC 9113 §8.5).
+CONNECT_TARGETS = [b'example.com:443', b'[::1]:443', b'192.0.2.1:80',
+                   b'example.com:1', b'example.com:65535']
+BAD_CONNECT_TARGETS = [b'example.com', b'example.com:', b'example.com:abc', b':443',
+                       b'example.com:0', b'example.com:65536', b'[::1]', b'::1:443',
+                       b'user@example.com:443', b'/path', b'*', b'443']
+
 
 @pytest.mark.integration
 class TestRequestTargetForms:
@@ -40,11 +49,31 @@ class TestRequestTargetForms:
                      b'GET * HTTP/1.1\r\nHost: localhost\r\n\r\n')
         assert r.status == 400
 
-    def test_connect_not_implemented(self, h1_app):
+    @pytest.mark.parametrize('target', CONNECT_TARGETS)
+    def test_a_well_formed_connect_is_not_implemented(self, h1_app, target):
         # COMP-METHOD-CONNECT — tunneling is not implemented.
         r = send_raw('127.0.0.1', h1_app.port,
-                     b'CONNECT localhost:80 HTTP/1.1\r\nHost: localhost\r\n\r\n')
-        assert r.status in (400, 405, 501)
+                     b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n\r\n')
+        assert r.status == 501
+
+    @pytest.mark.parametrize('target', BAD_CONNECT_TARGETS + [b'example.com:' + b'9' * 4400],
+                             ids=lambda target: target[:20].decode())
+    def test_a_connect_target_other_than_host_and_port_is_rejected(self, h1_app, target):
+        r = send_raw('127.0.0.1', h1_app.port,
+                     b'CONNECT ' + target + b' HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
+        assert r.status == 400
+
+    @pytest.mark.parametrize('rest,status', [
+        (b'HTTP/1.1\r\n', 400),
+        (b'HTTP/1.0\r\n', 501),
+        (b'HTTP/1.1\r\nHost: user@example.com\r\n', 400),
+        (b'HTTP/1.1\r\nHost: example.com:443\r\nContent-Length: abc\r\n', 400),
+        (b'HTTP/1.1\r\nHost: example.com:443\r\nTransfer-Encoding: chunked, gzip\r\n', 400),
+    ], ids=['no Host', 'HTTP/1.0 without Host', 'invalid Host', 'invalid Content-Length',
+            'chunked not final'])
+    def test_a_connect_head_is_graded_as_any_other(self, h1_app, rest, status):
+        r = send_raw('127.0.0.1', h1_app.port, b'CONNECT example.com:443 ' + rest + b'\r\n')
+        assert r.status == status
 
     def test_non_ascii_request_target_rejected(self, h1_app):
         # MAL-NON-ASCII-URL — raw non-ASCII bytes in the target.
