@@ -272,6 +272,11 @@ Anything else is answered `400 Bad Request` and the connection closes; the
 handler is not called.  An HTTP/1.0 request's `Upgrade` is ignored and the
 request is served as ordinary HTTP (RFC 9110 §7.8).
 
+An HTTP/2 Extended CONNECT is held to the same version rule (RFC 8441 §5):
+without exactly one `Sec-WebSocket-Version: 13` it is answered `400` and its
+stream ends, before the handler.  On both transports a refused version is
+answered with `Sec-WebSocket-Version: 13` (RFC 6455 §4.4).
+
 ### Handshakes that carry a body are refused
 
 A handshake request that declares content — `Content-Length` above

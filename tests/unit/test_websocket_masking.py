@@ -28,7 +28,8 @@ async def _upgrade(server, transport):
     else:
         wire = await h2_connect(server)
         block = Encoder().encode([(b':method', b'CONNECT'), (b':protocol', b'websocket'),
-            (b':scheme', b'http'), (b':path', b'/ws'), (b':authority', b'localhost')])
+            (b':scheme', b'http'), (b':path', b'/ws'), (b':authority', b'localhost'),
+            (b'sec-websocket-version', b'13')])
         await wire.send(_make_h2_frame(FrameTypes.HEADERS, 4, 1, block))
         while True:
             kind, _, sid, payload = await read_h2_frame(wire.reader)

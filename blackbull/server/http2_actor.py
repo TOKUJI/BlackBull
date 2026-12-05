@@ -1039,6 +1039,15 @@ class HTTP2Actor(Actor, HTTP2Connection):
         declared = stream.expected_content_length = header_frame.content_length
 
         if conn.type == 'websocket':
+            from .websocket_actor import WS_VERSION, version_is_13  # noqa: PLC0415
+            if not version_is_13(conn.headers):
+                # RFC 8441 §5 keeps RFC 6455's version: refused as on HTTP/1.1.
+                await send(b'', HTTPStatus.BAD_REQUEST, [WS_VERSION])
+                if header_frame.end_stream:
+                    self._retire_stream(stream.stream_id, via_rst=False)
+                else:
+                    await self._end_request(stream.stream_id)
+                return True
             # RFC 8441 Extended CONNECT.  Threaded natively even under
             # BB_FORCE_ASGI_SCOPE — the WS extras live on the Connection, and
             # that lane round-trips only the HTTP app boundary.

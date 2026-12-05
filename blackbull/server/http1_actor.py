@@ -688,10 +688,9 @@ class HTTP1Actor(Actor):
                        [(b'content-type', b'text/plain')])
             return False
         accept_key = b64encode(sha1(keys[0][1] + _WS_GUID).digest())
-        versions = headers.getlist(b'sec-websocket-version')
-        if len(versions) != 1 or versions[0][1] != b'13':
-            await send(b'', HTTPStatus.BAD_REQUEST,
-                       [(b'sec-websocket-version', b'13')])
+        from .websocket_actor import WS_VERSION, version_is_13  # noqa: PLC0415
+        if not version_is_13(headers):
+            await send(b'', HTTPStatus.BAD_REQUEST, [WS_VERSION])
             return False
 
         # Used when the handler calls websocket.accept without a subprotocol.

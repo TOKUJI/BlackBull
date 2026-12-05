@@ -80,7 +80,7 @@ async def test_live_server_fragments_field_sections(monkeypatch, force_asgi, kin
                 if kind == 'grpc':
                     fields.append((b'content-type', b'application/grpc'))
                 elif kind == 'websocket':
-                    fields.append((b':protocol', b'websocket'))
+                    fields += [(b':protocol', b'websocket'), (b'sec-websocket-version', b'13')]
                 writer.write(_make_h2_frame(FrameTypes.HEADERS, 5 if kind == 'http' else 4, sid, encoder.encode(fields)))
                 if kind == 'grpc':
                     writer.write(_make_h2_frame(FrameTypes.DATA, 1, sid, encode_message(b'')))
