@@ -41,6 +41,11 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- A CONNECT whose target is not `host:port` with a port from 1 to 65535
+  (RFC 9112 §3.2.3, RFC 9110 §9.3.6) is refused: 400 on HTTP/1.1, and
+  RST_STREAM `PROTOCOL_ERROR` on HTTP/2 (RFC 9113 §8.5). HTTP/1.1 also grades
+  a CONNECT's Host and framing as it does any other request's. Before, each
+  was answered 501 (BLA-616).
 - HTTP/2: a request whose Host names another entity than `:authority` is
   refused with RST_STREAM `PROTOCOL_ERROR` (RFC 9113 §8.3.1), comparing after
   normalisation: host case, percent-encoded unreserved octets, a default or

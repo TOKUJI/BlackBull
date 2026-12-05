@@ -22,7 +22,9 @@ consume bytes. Upgrade-based h2c and plain CONNECT tunnels are not supported:
 a well-formed CONNECT is answered 501 as on HTTP/1.1, and so is an Extended
 CONNECT for a protocol other than WebSocket. RFC 8441 WebSocket requires
 explicit enablement; until then `:protocol` is malformed. A CONNECT that breaks
-RFC 9113 §8.5 or RFC 8441 §4-5 is malformed. `OPTIONS *` is answered 204 with
+RFC 9113 §8.5 or RFC 8441 §4-5 is malformed, as is a plain CONNECT whose
+`:authority` is not `host:port` with a port from 1 to 65535; HTTP/1.1 answers
+that target 400 (RFC 9110 §9.3.6). `OPTIONS *` is answered 204 with
 the server-wide Allow, as on HTTP/1.1, and never routed.
 
 ## HPACK and field blocks

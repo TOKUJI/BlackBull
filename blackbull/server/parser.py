@@ -13,7 +13,8 @@ from ..protocol.field_grammar import (METHOD_TEXT, SCHEME_TEXT, URI_SCHEME_RE,
 from ..protocol.framing import method_is, parse_content_length
 from ..connection import Connection
 from ..headers import Headers
-from ..protocol.field_grammar import FieldError, authority_is_valid, host_field_value, split_host
+from ..protocol.field_grammar import (FieldError, authority_is_valid, connect_target_is_valid,
+                                      host_field_value, split_host)
 from .request_target import split_path_query
 
 
@@ -180,8 +181,12 @@ def parse_headers(frame, extended_connect: bool = False) -> Connection | None:
         if scheme_pseudo is not None or path_pseudo is not None:
             frame._mark_malformed('CONNECT with :scheme or :path')
             return None
-        if PseudoHeaders.AUTHORITY not in frame.pseudo_headers:
+        authority = frame.pseudo_headers.get(PseudoHeaders.AUTHORITY)
+        if authority is None:
             frame._mark_malformed('CONNECT without :authority')
+            return None
+        if not connect_target_is_valid(authority):
+            frame._mark_malformed(f'CONNECT :authority is not host:port: {authority!r}')
             return None
         headers = Headers.from_lowered(frame.headers)
     else:

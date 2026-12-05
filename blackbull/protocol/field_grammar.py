@@ -223,6 +223,15 @@ def authority_is_valid(value: bytes) -> bool:
 authority_is_valid = lru_cache(maxsize=256)(authority_is_valid)
 
 
+def connect_target_is_valid(value: bytes) -> bool:
+    """Whether *value* is CONNECT's ``host ":" port`` (RFC 9112 §3.2.3) with a
+    port a connection can name, 1 to 65535 (RFC 9110 §9.3.6)."""
+    port = value.rpartition(b':')[2]
+    digits = port.lstrip(b'0')
+    return (port != value and port.isdigit() and 0 < len(digits) <= 5
+            and int(digits) <= 65535 and authority_is_valid(value))
+
+
 def _long_port(digits: bytes, default_port: int | None) -> int | None:
     """A port past the interpreter's digit limit: its value without leading
     zeros, or *default_port* when even that is too long to read."""

@@ -11,6 +11,7 @@ from binascii import Error as BinasciiError
 from collections.abc import Awaitable, Callable
 from hashlib import sha1
 from http import HTTPStatus
+from typing import NoReturn
 
 from ..actor import Actor, Message
 from ..env import get_settings
@@ -53,8 +54,8 @@ _H1_TLS_EXTENSIONS = {'http.response.trailers': {}}
 _H1_EXTENSIONS = {'http.response.pathsend': {}, **_H1_TLS_EXTENSIONS}
 
 from ..protocol.field_grammar import (
-    METHOD_TEXT, URI_SCHEME_RE, VERSION_TEXT, FieldError, host_field_value,
-    list_members, split_host)
+    METHOD_TEXT, URI_SCHEME_RE, VERSION_TEXT, FieldError, connect_target_is_valid,
+    host_field_value, list_members, split_host)
 
 
 def _reject_oversized_head(head: bytes, max_total: int) -> None:
@@ -73,6 +74,21 @@ def _reject_oversized_head(head: bytes, max_total: int) -> None:
     raise FieldsTooLarge(
         f'header block {len(head)} bytes > BB_HEADER_MAX_TOTAL={max_total}',
         len(head), max_total)
+
+
+def _refuse_connect(target: bytes, raw: list, index: dict, version: bytes) -> NoReturn:
+    """Answer CONNECT, which opens no tunnel here: 501 for a well-formed
+    request, 400 (``MessageError``) for any other."""
+    if not connect_target_is_valid(target):
+        raise MessageError(f'CONNECT target is not host:port: {target!r}')
+    request_framing(Headers._adopt(raw, index))
+    try:
+        host_value = host_field_value(index.get(b'host'))
+    except FieldError as exc:
+        raise MessageError(str(exc)) from None
+    if version != b'HTTP/1.0' and host_value is None:
+        raise MessageError('missing Host header on CONNECT (RFC 9112 §3.2)')
+    raise Unimplemented(f'CONNECT (tunneling) is not implemented: {target!r}')
 
 
 # ---------------------------------------------------------------------------
@@ -474,10 +490,7 @@ class HTTP1Actor(Actor):
         authority_override: bytes | None = None
         asterisk_form = False
         if method_is(method, 'CONNECT'):
-            # authority-form target (§3.2.3) — tunnel establishment, which
-            # BlackBull does not implement.  Answer 501, not a spurious 404.
-            raise Unimplemented(
-                f'CONNECT (tunneling) is not implemented: {path!r}')
+            _refuse_connect(path, raw, index, version)
 
         if path == b'*':
             # asterisk-form (§3.2.4) — a server-wide request, valid only for
