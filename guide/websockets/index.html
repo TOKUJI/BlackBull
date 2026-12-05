@@ -6713,10 +6713,11 @@ RFC 8441.</p>
 <p>Register the protocols the server supports before starting:</p>
 <div class="highlight"><pre><span></span><code><span class="n">app</span><span class="o">.</span><span class="n">available_ws_protocols</span> <span class="o">=</span> <span class="p">[</span><span class="s1">'chat'</span><span class="p">,</span> <span class="s1">'superchat'</span><span class="p">]</span>
 </code></pre></div>
-<p>On HTTP/1.1, BlackBull picks the first protocol from the client's
-<code>Sec-WebSocket-Protocol</code> offer that appears in this list and
-returns it in the 101 handshake response.  If there is no match,
-or if the client did not offer any protocol, no
+<p>When the handler accepts without naming a subprotocol, BlackBull
+picks the first protocol from the client's <code>Sec-WebSocket-Protocol</code>
+offer that appears in this list and returns it in the handshake
+response: the 101 on HTTP/1.1, the 200 on HTTP/2.  If there is no
+match, or if the client did not offer any protocol, no
 <code>Sec-WebSocket-Protocol</code> header is sent and the connection
 proceeds without a subprotocol.</p>
 <p>The list accepts <code>str</code> or <code>bytes</code> values.  Common protocol names:</p>
