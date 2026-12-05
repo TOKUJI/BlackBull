@@ -7,11 +7,19 @@ rules here.
 
 For automatic reviews triggered when a pull request is opened:
 
-- Assess whether the change is concise and whether it fits the existing code.
-  Check for duplicated logic, opportunities to consolidate similar behavior,
-  and violations of established responsibility boundaries. Flag concrete,
-  actionable problems introduced or made worse by the change.
-- Post only actionable findings on GitHub. Include the affected line, evidence,
+- Review correctness and security first. Check that equivalent operations
+  behave consistently across affected protocols, including HTTP/1.1, HTTP/2
+  and gRPC. Check that the implementation is concise and fits the existing
+  code. Look for repeated work that can be shared across old and new paths
+  within established responsibility boundaries. Keep comments and docs to
+  what users or maintainers need to avoid mistakes.
+- Once correctness and security findings are resolved, measure the affected
+  paths together against the PR base. Prefer both elapsed-time measurements
+  (ABBA where feasible) and executed bytecode counts on the same workloads.
+  Investigate suspected regressions, implement justified improvements and
+  repeat the comparison against the same base.
+- Post only actionable findings introduced or worsened by the change on GitHub.
+  Include the affected line, evidence,
   and impact for each finding. Keep the overall assessment and reviewed
   revision metadata, including base and head SHAs, out of the posted review text.
 
