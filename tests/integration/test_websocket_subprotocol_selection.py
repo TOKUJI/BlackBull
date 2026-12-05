@@ -16,7 +16,7 @@ from tests.harness import read_h2_frame, served
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-def _app(named: str | None, reported: list) -> BlackBull:
+def _app(named: str | bytes | None, reported: list) -> BlackBull:
     app = BlackBull()
     app.available_ws_protocols = ['chat', 'superchat']
 
@@ -62,7 +62,9 @@ async def _http2(server, offer: bytes) -> tuple[int, bytes | None]:
     (b'superchat, chat', None, b'superchat'),
     (b'other', None, None),
     (b'chat, superchat', 'superchat', b'superchat'),
-], ids=['the first offer listed', 'no offer listed', 'the handler names one'])
+    (b'chat, superchat', b'superchat', b'superchat'),
+], ids=['the first offer listed', 'no offer listed', 'the handler names one',
+        'the handler names one in bytes'])
 async def test_both_transports_select_the_same_subprotocol(
         monkeypatch, transport, accepted, offer, named, selected):
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')

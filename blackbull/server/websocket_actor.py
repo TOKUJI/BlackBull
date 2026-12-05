@@ -253,8 +253,9 @@ class WebSocketActor(Actor):
             else:
                 offered, extra = event.get('subprotocol'), event.get('headers')
             if offered is not None:
-                protocol = offered.decode('utf-8') if isinstance(offered, bytes) else offered
-                if protocol not in self._conn.subprotocols:
+                if isinstance(offered, bytes):
+                    offered = offered.decode('utf-8')
+                if offered not in self._conn.subprotocols:
                     raise ValueError('selected a WebSocket subprotocol the client did not offer')
             # Checked before the response goes out: a refused header must
             # fail the accept, not arrive silently shortened.
