@@ -17,9 +17,11 @@ from hpack import Decoder
 from blackbull import BlackBull
 from blackbull.client import WebSocketClient, WebSocketH2Client
 from blackbull.env import reset_settings_cache
+from blackbull.native import NativeWSMessage
 from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
 from blackbull.server.ws_codec import WSOpcode
 from blackbull.utils import Scheme
+from tests.caps._drive import WS_UPGRADE
 from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
 from tests.harness import read_h2_frame, served
 
@@ -164,6 +166,28 @@ async def test_a_websocket_is_told_the_server_is_going_away(client_type, h2_ws):
         assert message == (WSOpcode.CLOSE, struct.pack('>H', 1001))
     else:
         assert message == {'type': 'websocket.disconnect', 'code': 1001}
+
+
+@pytest.mark.parametrize('close', [
+    NativeWSMessage.close(1000), {'type': 'websocket.close', 'code': 1000},
+], ids=['native', 'dict'])
+async def test_stop_after_application_close_sends_one_close(close):
+    app = BlackBull()
+
+    @app.route(path='/ws', scheme=Scheme.websocket)
+    async def ws(conn, receive, send):
+        await receive()
+        await send(NativeWSMessage.accept())
+        await send(close)
+        await asyncio.Event().wait()
+
+    async with served(app) as server:
+        wire = await server.wire()
+        await wire.send(WS_UPGRADE)
+        assert (await wire.response()).status == 101
+        assert await wire.recv_exactly(4) == bytes.fromhex('88 02 03 e8')
+        await server.server.stop(drain_timeout=5.0)
+        assert await wire.recv_all() == b''
 
 
 async def test_a_connection_that_has_said_nothing_closes_at_once():
