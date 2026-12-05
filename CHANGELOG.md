@@ -41,6 +41,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2: the 413 for a declared body over `BB_MAX_BODY_SIZE` carries no body,
+  as the 501 for CONNECT does. Its body waited for flow-control credit on the
+  frame loop, so a client with a closed window stalled the whole connection
+  until `BB_WRITE_TIMEOUT` (BLA-738).
 - WebSocket over HTTP/2: a handler that accepts without naming a subprotocol
   gets the first one the client offered that `available_ws_protocols` lists,
   as on HTTP/1.1, and `websocket_connected` reports it on both. Before, the

@@ -19,6 +19,7 @@ explicitly, so octets we decline can never be re-read as the next request.
 """
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -29,6 +30,10 @@ from blackbull.protocol.frame_types import (
 )
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.sender import AsyncioWriter
+from blackbull.env import reset_settings_cache
+from tests.caps._drive import make_app
+from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame
+from tests.harness import read_h2_frame, served
 
 pytestmark = pytest.mark.asyncio
 
@@ -190,3 +195,33 @@ class TestAnUndeclaredOverCapBodyIsRefusedMidStream:
         await actor.run()
 
         assert _rst_codes(actor) == []
+
+
+async def test_the_413_needs_no_flow_control_credit(monkeypatch):
+    """Answered on the frame loop, it must not wait for a WINDOW_UPDATE that
+    only that loop could read."""
+    monkeypatch.setenv('BB_MAX_BODY_SIZE', '10')
+    reset_settings_cache()
+    async with served(make_app()) as server:
+        wire = await server.wire()
+        await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _make_h2_frame(
+            FrameTypes.SETTINGS, 0, 0, (4).to_bytes(2, 'big') + (0).to_bytes(4, 'big')))
+        while True:     # SETTINGS_INITIAL_WINDOW_SIZE 0, acknowledged both ways
+            kind, flags, _, _ = await read_h2_frame(wire.reader)
+            if kind == FrameTypes.SETTINGS.value[0]:
+                if flags & 1:
+                    break
+                await wire.send(_make_h2_frame(FrameTypes.SETTINGS, 1))
+        await wire.send(_make_headers_frame(1, fields=[
+            (b':method', b'POST'), (b':scheme', b'http'), (b':path', b'/'),
+            (b':authority', b'a'), (b'content-length', b'100')])
+            + _make_h2_frame(FrameTypes.PING, 0, 0, b'p' * 8))
+        statuses = []
+        async with asyncio.timeout(2):
+            while True:
+                kind, flags, _, payload = await read_h2_frame(wire.reader)
+                if kind == FrameTypes.HEADERS.value[0]:
+                    statuses.append(dict(Decoder().decode(payload, raw=True))[b':status'])
+                if kind == FrameTypes.PING.value[0] and flags & 1:
+                    break
+        assert statuses == [b'413']
