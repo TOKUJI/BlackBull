@@ -26,7 +26,10 @@ from ..protocol.http1 import (BODYLESS, FieldsTooLarge, LineCache, MessageError,
                               connection_options, parse_head, persistent,
                               request_framing)
 from .deadline import Guard
+from .conn_id import new_connection_id
 from .drain import Drain
+from .permessage_deflate import negotiate_offer as _negotiate_deflate
+from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
 from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
                         AbstractReader, HTTP1Recipient, IncompleteReadError,
@@ -627,8 +630,6 @@ class HTTP1Actor(Actor):
 
     async def _handle_upgrade(self, conn: Connection, send) -> None:
         """Handle WebSocket upgrade, threading the native Connection."""
-        from .conn_id import new_connection_id  # noqa: PLC0415
-        from .websocket_actor import WebSocketActor  # noqa: PLC0415
         aggregator = self._aggregator
         if aggregator is None:
             # No aggregator — use a silent dispatcher so WebSocketActor can fire
@@ -688,7 +689,6 @@ class HTTP1Actor(Actor):
                        [(b'content-type', b'text/plain')])
             return False
         accept_key = b64encode(sha1(keys[0][1] + _WS_GUID).digest())
-        from .websocket_actor import WS_VERSION, version_is_13  # noqa: PLC0415
         if not version_is_13(headers):
             await send(b'', HTTPStatus.BAD_REQUEST, [WS_VERSION])
             return False
@@ -704,7 +704,6 @@ class HTTP1Actor(Actor):
         # RFC 7692 permessage-deflate negotiation.  Cached on the Connection so
         # WebSocketActor can pick it up after the handshake commits, and
         # echoed back as ``Sec-WebSocket-Extensions`` in the 101 response.
-        from .permessage_deflate import negotiate_offer as _negotiate_deflate  # noqa: PLC0415
         deflate_params, deflate_response = _negotiate_deflate(headers)
 
         async def _send_101(subprotocol=None, app_headers=None):
