@@ -6669,6 +6669,10 @@ what the client offered.</p>
 Anything else is answered <code>400 Bad Request</code> and the connection closes; the
 handler is not called.  An HTTP/1.0 request's <code>Upgrade</code> is ignored and the
 request is served as ordinary HTTP (RFC 9110 §7.8).</p>
+<p>An HTTP/2 Extended CONNECT is held to the same version rule (RFC 8441 §5):
+without exactly one <code>Sec-WebSocket-Version: 13</code> it is answered <code>400</code> and its
+stream ends, before the handler.  On both transports a refused version is
+answered with <code>Sec-WebSocket-Version: 13</code> (RFC 6455 §4.4).</p>
 <h3 id="handshakes-that-carry-a-body-are-refused">Handshakes that carry a body are refused<a class="headerlink" href="#handshakes-that-carry-a-body-are-refused" title="Permanent link">&para;</a></h3>
 <p>A handshake request that declares content — <code>Content-Length</code> above
 zero, or any <code>Transfer-Encoding</code> — is answered <code>400 Bad Request</code> and
