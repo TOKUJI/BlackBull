@@ -61,6 +61,7 @@ def _make_extended_connect_frame(
         (b':scheme', scheme.encode()),
         (b':path', path.encode()),
         (b':authority', b'localhost'),
+        (b'sec-websocket-version', b'13'),
     ]
     if isinstance(subprotocols, str):
         subprotocols = (subprotocols,) if subprotocols else ()
@@ -85,6 +86,7 @@ def _make_split_extended_connect_frames(
         (b':scheme', b'https'),
         (b':path', path.encode()),
         (b':authority', b'localhost'),
+        (b'sec-websocket-version', b'13'),
     ])
     split = len(block) // 2
     return (

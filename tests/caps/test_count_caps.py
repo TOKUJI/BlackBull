@@ -185,7 +185,7 @@ ROWS = [
     Row('h2_ws_max_streams_per_connection', 'h2-ws', 'RST_STREAM REFUSED_STREAM',
         setting='h2_ws_max_streams_per_connection', documented='REFUSED_STREAM',
         env={'BB_H2_ENABLE_WEBSOCKET': '1', 'BB_H2_WS_MAX_STREAMS_PER_CONNECTION': '1'},
-        provoke=lambda: h2(*(h2_request(sid, (b':protocol', b'websocket'), method=b'CONNECT',
+        provoke=lambda: h2(*(h2_request(sid, (b':protocol', b'websocket'), (b'sec-websocket-version', b'13'), method=b'CONNECT',
                                         path=b'/ws') for sid in (1, 3)))),
     Row('compression_max_inflight', 'compression', 'uncompressed',
         setting='compression_max_inflight', provoke=_past_compression_inflight,

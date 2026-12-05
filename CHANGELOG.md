@@ -41,6 +41,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- WebSocket over HTTP/2: an Extended CONNECT without exactly one
+  `Sec-WebSocket-Version: 13` is answered 400 with `Sec-WebSocket-Version: 13`,
+  as on HTTP/1.1 (RFC 8441 §5, RFC 6455 §4.4). Before, it reached the handler
+  whatever its version (BLA-658).
 - A CONNECT whose target is not `host:port` with a port from 1 to 65535
   (RFC 9112 §3.2.3, RFC 9110 §9.3.6) is refused: 400 on HTTP/1.1, and
   RST_STREAM `PROTOCOL_ERROR` on HTTP/2 (RFC 9113 §8.5). HTTP/1.1 also grades

@@ -415,6 +415,7 @@ async def test_h2_websocket_denial_leaves_the_connection_open(h2_ws, incomplete,
         await wire.send(h2_section(encoder.encode([
             (b':method', b'CONNECT'), (b':protocol', b'websocket'),
             (b':scheme', scheme), (b':path', b'/ws'), (b':authority', b'localhost'),
+            (b'sec-websocket-version', b'13'),
         ]), end_stream=False))
         result = await h2_terminal(wire, 1, decoder)
         if incomplete:

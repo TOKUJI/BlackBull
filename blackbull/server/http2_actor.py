@@ -32,7 +32,11 @@ from .parser import parse_headers
 from .deadline import Deadline
 from .cap_log import log_cap_hit
 from .connection_protocol import BufferReader
+from .conn_id import new_connection_id
 from .drain import Drain
+from .http2_ws import HTTP2StreamReader, HTTP2WSWriter
+from .permessage_deflate import negotiate_offer as _negotiate_deflate
+from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
                         _HTTP2_STREAM_QUEUE_DEPTH)
@@ -1020,25 +1024,24 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 await self.send_frame(
                     self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
                 return True
-            # Answered as on HTTP/1.1, without a body: on the frame loop, a
-            # write must not wait for credit.
             if header_frame.pseudo_headers[PseudoHeaders.METHOD] == b'OPTIONS':
                 # RFC 9110 §9.3.7: ``OPTIONS *`` addresses the server.
-                await send(b'', HTTPStatus.NO_CONTENT, [(b'allow', SERVER_WIDE_ALLOW)])
+                await self._answer_and_end(send, HTTPStatus.NO_CONTENT,
+                                           [(b'allow', SERVER_WIDE_ALLOW)], header_frame)
             else:
                 # A CONNECT that is not WebSocket: no tunnel.
                 logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
-                await send(b'', HTTPStatus.NOT_IMPLEMENTED, [])
-            if header_frame.end_stream:
-                self._retire_stream(stream.stream_id, via_rst=False)
-            else:
-                await self._end_request(stream.stream_id)
+                await self._answer_and_end(send, HTTPStatus.NOT_IMPLEMENTED, [], header_frame)
             return True
 
         self._fill_scope_connection(conn)
         declared = stream.expected_content_length = header_frame.content_length
 
         if conn.type == 'websocket':
+            if not version_is_13(conn.headers):
+                # RFC 8441 §5 keeps RFC 6455's version: refused as on HTTP/1.1.
+                await self._answer_and_end(send, HTTPStatus.BAD_REQUEST, [WS_VERSION], header_frame)
+                return True
             # RFC 8441 Extended CONNECT.  Threaded natively even under
             # BB_FORCE_ASGI_SCOPE — the WS extras live on the Connection, and
             # that lane round-trips only the HTTP app boundary.
@@ -1096,6 +1099,16 @@ class HTTP2Actor(Actor, HTTP2Connection):
                    [(b'content-type', b'text/plain')])
         await self._end_request(stream.stream_id)
         return True
+
+    async def _answer_and_end(self, send, status: HTTPStatus, fields: list,
+                              header_frame) -> None:
+        """Answer as on HTTP/1.1 but without a body, which on the frame loop
+        cannot wait for credit, and end the stream."""
+        await send(b'', status, fields)
+        if header_frame.end_stream:
+            self._retire_stream(header_frame.stream_id, via_rst=False)
+        else:
+            await self._end_request(header_frame.stream_id)
 
     async def _end_request(self, stream_id: int) -> None:
         """§8.1: after a complete response, stop the peer sending its request.
@@ -1236,10 +1249,6 @@ class HTTP2Actor(Actor, HTTP2Connection):
         the same key the H/1.1 path uses — so ``WebSocketActor`` is shared
         between the two transports unchanged.
         """
-        from .conn_id import new_connection_id  # noqa: PLC0415
-        from .websocket_actor import WebSocketActor  # noqa: PLC0415
-        from .http2_ws import HTTP2StreamReader, HTTP2WSWriter  # noqa: PLC0415
-
         # Without this per-connection cap a peer may hold
         # ``max_concurrent_streams`` idle WS streams.  ``0`` disables it.
         cfg = get_settings()
@@ -1263,7 +1272,6 @@ class HTTP2Actor(Actor, HTTP2Connection):
         # RFC 7692 permessage-deflate negotiation, shared with the HTTP/1.1
         # handshake: the offer decides, the answer rides the 200, and the
         # parameters reach WebSocketActor through ``conn._ws``.
-        from .permessage_deflate import negotiate_offer as _negotiate_deflate  # noqa: PLC0415
         deflate_params, deflate_response = _negotiate_deflate(conn.headers)
 
         async def _ws_send_200(subprotocol=None, app_headers=None):

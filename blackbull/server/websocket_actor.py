@@ -22,6 +22,15 @@ from .sender import AbstractWriter, SenderFactory
 
 _DISCONNECT_HOOK_TIMEOUT = 5.0
 
+#: RFC 6455 §4.4: the version a refused handshake names.
+WS_VERSION = (b'sec-websocket-version', b'13')
+
+
+def version_is_13(headers) -> bool:
+    """RFC 6455 §4.2.1 and §11.3: exactly one Sec-WebSocket-Version, 13."""
+    versions = headers.getlist(b'sec-websocket-version')
+    return len(versions) == 1 and versions[0][1] == b'13'
+
 
 # Application accept headers must not replace handshake-owned fields.
 _HANDSHAKE_OWNED = frozenset({

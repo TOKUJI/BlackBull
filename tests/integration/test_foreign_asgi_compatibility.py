@@ -185,7 +185,7 @@ async def test_foreign_websocket_can_reject_with_lifespan_state(transport, monke
         async with ws_type('127.0.0.1', server.server.port, ssl=context) as client:
             if client_type is HTTP2Client:
                 reply = await client.request(
-                    'CONNECT', '/ws', headers=[(b':protocol', b'websocket')])
+                    'CONNECT', '/ws', headers=[(b':protocol', b'websocket'), (b'sec-websocket-version', b'13')])
                 assert reply.status == 403
             else:
                 with pytest.raises(HandshakeError, match='status=403'):

@@ -99,7 +99,7 @@ async def test_server_updates_hpack_across_live_streams(monkeypatch, force_asgi,
                     if kind == 'grpc':
                         fields.append((b'content-type', b'application/grpc'))
                     elif kind == 'websocket':
-                        fields.append((b':protocol', b'websocket'))
+                        fields += [(b':protocol', b'websocket'), (b'sec-websocket-version', b'13')]
                     writer.write(_make_h2_frame(FrameTypes.HEADERS, 5 if kind == 'http' else 4,
                                                sid, encoder.encode(fields)))
                     if kind == 'grpc':
