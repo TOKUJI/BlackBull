@@ -1027,11 +1027,13 @@ class HTTP2Actor(Actor, HTTP2Connection):
             if header_frame.pseudo_headers[PseudoHeaders.METHOD] == b'OPTIONS':
                 # RFC 9110 §9.3.7: ``OPTIONS *`` addresses the server.
                 await self._answer_and_end(send, HTTPStatus.NO_CONTENT,
-                                           [(b'allow', SERVER_WIDE_ALLOW)], header_frame)
+                                           [(b'allow', SERVER_WIDE_ALLOW)],
+                                           header_frame.stream_id, header_frame.end_stream)
             else:
                 # A CONNECT that is not WebSocket: no tunnel.
                 logger.warning('501 Not Implemented: CONNECT on stream %d', stream.stream_id)
-                await self._answer_and_end(send, HTTPStatus.NOT_IMPLEMENTED, [], header_frame)
+                await self._answer_and_end(send, HTTPStatus.NOT_IMPLEMENTED, [],
+                                           header_frame.stream_id, header_frame.end_stream)
             return True
 
         self._fill_scope_connection(conn)
@@ -1040,7 +1042,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         if conn.type == 'websocket':
             if not version_is_13(conn.headers):
                 # RFC 8441 §5 keeps RFC 6455's version: refused as on HTTP/1.1.
-                await self._answer_and_end(send, HTTPStatus.BAD_REQUEST, [WS_VERSION], header_frame)
+                await self._answer_and_end(send, HTTPStatus.BAD_REQUEST, [WS_VERSION],
+                                           header_frame.stream_id, header_frame.end_stream)
                 return True
             # RFC 8441 Extended CONNECT.  Threaded natively even under
             # BB_FORCE_ASGI_SCOPE — the WS extras live on the Connection, and
@@ -1094,21 +1097,19 @@ class HTTP2Actor(Actor, HTTP2Connection):
             'BB_MAX_BODY_SIZE=%d', stream.stream_id, declared, cap)
         log_cap_hit('max_body_size', requested=declared, limit=cap,
                     scope_path=conn.path, protocol='http2')
-        await send(b'413 Content Too Large',
-                   HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                   [(b'content-type', b'text/plain')])
-        await self._end_request(stream.stream_id)
+        await self._answer_and_end(send, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, [],
+                                   stream.stream_id, False)
         return True
 
     async def _answer_and_end(self, send, status: HTTPStatus, fields: list,
-                              header_frame) -> None:
+                              stream_id: int, ended: int) -> None:
         """Answer as on HTTP/1.1 but without a body, which on the frame loop
         cannot wait for credit, and end the stream."""
         await send(b'', status, fields)
-        if header_frame.end_stream:
-            self._retire_stream(header_frame.stream_id, via_rst=False)
+        if ended:
+            self._retire_stream(stream_id, via_rst=False)
         else:
-            await self._end_request(header_frame.stream_id)
+            await self._end_request(stream_id)
 
     async def _end_request(self, stream_id: int) -> None:
         """§8.1: after a complete response, stop the peer sending its request.
