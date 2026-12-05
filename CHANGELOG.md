@@ -41,6 +41,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- WebSocket over HTTP/2: a handler that accepts without naming a subprotocol
+  gets the first one the client offered that `available_ws_protocols` lists,
+  as on HTTP/1.1. Before, the HTTP/2 200 carried none (BLA-659).
 - WebSocket over HTTP/2: an Extended CONNECT without exactly one
   `Sec-WebSocket-Version: 13` is answered 400 with `Sec-WebSocket-Version: 13`,
   as on HTTP/1.1 (RFC 8441 §5, RFC 6455 §4.4). Before, it reached the handler

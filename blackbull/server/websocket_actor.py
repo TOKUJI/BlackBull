@@ -262,8 +262,7 @@ class WebSocketActor(Actor):
             ws_bag = self._conn._ws or {}
             send_101 = ws_bag.pop('send_101', None)
             if send_101:
-                subprotocol = offered or ws_bag.pop('auto_subprotocol', None)
-                await send_101(subprotocol, app_headers)
+                await send_101(offered or self._listed_offer(), app_headers)
             self._accepted = True
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the
@@ -280,6 +279,16 @@ class WebSocketActor(Actor):
         else:
             await self._ws_send(event)
         self._ws_receive.send_touch()
+
+    def _listed_offer(self) -> str | None:
+        """The first subprotocol the client offered that the app lists in
+        ``available_ws_protocols``."""
+        listed = getattr(self._app, 'available_ws_protocols', ())
+        if not (listed and (offers := self._conn.subprotocols)):
+            return None
+        listed = {p.decode('utf-8', errors='replace') if isinstance(p, bytes) else p
+                  for p in listed}
+        return next((p for p in offers if p in listed), None)
 
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError

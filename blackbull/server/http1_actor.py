@@ -693,14 +693,6 @@ class HTTP1Actor(Actor):
             await send(b'', HTTPStatus.BAD_REQUEST, [WS_VERSION])
             return False
 
-        # Used when the handler calls websocket.accept without a subprotocol.
-        auto_subprotocol = None
-        if ((supported := getattr(self._app, 'available_ws_protocols', ()))
-                and (client_protos := conn.subprotocols)):
-            available = {(p.decode('utf-8', errors='replace') if isinstance(p, bytes) else p)
-                         for p in supported}
-            auto_subprotocol = next((p for p in client_protos if p in available), None)
-
         # RFC 7692 permessage-deflate negotiation.  Cached on the Connection so
         # WebSocketActor can pick it up after the handshake commits, and
         # echoed back as ``Sec-WebSocket-Extensions`` in the 101 response.
@@ -723,7 +715,6 @@ class HTTP1Actor(Actor):
 
         conn._ws = {
             'send_101': _send_101,
-            'auto_subprotocol': auto_subprotocol,
             'deflate': deflate_params,
         }
         return True
