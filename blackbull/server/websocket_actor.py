@@ -253,8 +253,9 @@ class WebSocketActor(Actor):
             else:
                 offered, extra = event.get('subprotocol'), event.get('headers')
             if offered is not None:
-                protocol = offered.decode('utf-8') if isinstance(offered, bytes) else offered
-                if protocol not in self._conn.subprotocols:
+                if isinstance(offered, bytes):
+                    offered = offered.decode('utf-8')
+                if offered not in self._conn.subprotocols:
                     raise ValueError('selected a WebSocket subprotocol the client did not offer')
             # Checked before the response goes out: a refused header must
             # fail the accept, not arrive silently shortened.
@@ -262,8 +263,8 @@ class WebSocketActor(Actor):
             ws_bag = self._conn._ws or {}
             send_101 = ws_bag.pop('send_101', None)
             if send_101:
-                subprotocol = offered or ws_bag.pop('auto_subprotocol', None)
-                await send_101(subprotocol, app_headers)
+                offered = offered or self._listed_offer()
+                await send_101(offered, app_headers)
             self._accepted = True
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the
@@ -280,6 +281,16 @@ class WebSocketActor(Actor):
         else:
             await self._ws_send(event)
         self._ws_receive.send_touch()
+
+    def _listed_offer(self) -> str | None:
+        """The first subprotocol the client offered that the app lists in
+        ``available_ws_protocols``."""
+        listed = getattr(self._app, 'available_ws_protocols', ())
+        if not (listed and (offers := self._conn.subprotocols)):
+            return None
+        listed = {p.decode('utf-8', errors='replace') if isinstance(p, bytes) else p
+                  for p in listed}
+        return next((p for p in offers if p in listed), None)
 
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError

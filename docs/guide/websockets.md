@@ -332,10 +332,11 @@ Register the protocols the server supports before starting:
 app.available_ws_protocols = ['chat', 'superchat']
 ```
 
-On HTTP/1.1, BlackBull picks the first protocol from the client's
-`Sec-WebSocket-Protocol` offer that appears in this list and
-returns it in the 101 handshake response.  If there is no match,
-or if the client did not offer any protocol, no
+When the handler accepts without naming a subprotocol, BlackBull
+picks the first protocol from the client's `Sec-WebSocket-Protocol`
+offer that appears in this list and returns it in the handshake
+response: the 101 on HTTP/1.1, the 200 on HTTP/2.  If there is no
+match, or if the client did not offer any protocol, no
 `Sec-WebSocket-Protocol` header is sent and the connection
 proceeds without a subprotocol.
 
