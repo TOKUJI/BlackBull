@@ -106,14 +106,14 @@ def _request_headers_with_host(frame, scheme: str) -> list | None:
         if not authority_is_valid(value):
             frame._mark_malformed(f'invalid :authority {value!r}')
             return None
-        fields = [f for f in frame.headers if f[0] != b'host']
-        if len(fields) != len(frame.headers):
-            # RFC 9113 §8.3.1 (SHOULD).
-            for name, host in frame.headers:
-                if name == b'host' and not (authority_is_valid(host)
-                                            and _same_entity(host, value, scheme)):
-                    frame._mark_malformed(f'Host {host!r} differs from :authority {value!r}')
-                    return None
+        fields = []
+        for field in frame.headers:
+            if field[0] != b'host':
+                fields.append(field)
+            elif (host := field[1]) != value and not (
+                    authority_is_valid(host) and _same_entity(host, value, scheme)):
+                frame._mark_malformed(f'Host {host!r} differs from :authority {value!r}')
+                return None
         fields.append((b'host', value))
         return fields
 

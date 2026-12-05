@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from blackbull.event_aggregator import EventAggregator
+from blackbull.native import NativeWSMessage
+from blackbull.server.drain import Drain
 from blackbull.server.recipient import AbstractReader, _WS_READ_INLINE
 from blackbull.server.sender import AbstractWriter
 from blackbull.server.websocket_actor import WebSocketActor
@@ -179,6 +181,28 @@ class TestActorEndReleasesTheReader:
             await run
         await _settle()
         assert _released(actor)
+
+    @pytest.mark.parametrize("close", [
+        NativeWSMessage.close(1000), {"type": "websocket.close", "code": 1000},
+    ])
+    async def test_drain_after_application_close_sends_one_close(self, close):
+        drain = Drain()
+        sent = asyncio.Event()
+
+        async def app(conn, receive, send):
+            await send(NativeWSMessage.accept())
+            await send(close)
+            sent.set()
+            await asyncio.Event().wait()
+
+        writer = _FakeWriter()
+        actor = WebSocketActor(_ScriptedReader([]), writer, _ws_conn(), app, _agg())
+        task = asyncio.create_task(actor.run(drain))
+        await asyncio.wait_for(sent.wait(), 2)
+        drain.begin()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert writer.written == bytes.fromhex("88 02 03 e8")
 
     async def test_peer_close_releases_and_reports_the_code_once(self):
         async def app(conn, receive, send):

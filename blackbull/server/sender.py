@@ -1812,13 +1812,14 @@ class WebSocketSender(BaseSender):
     consistency but are unused for WebSocket connections.
     """
 
-    __slots__ = ('_compressor',)
+    __slots__ = ('_compressor', 'close_sent')
 
     def __init__(self, writer: AbstractWriter, *, compressor=None):
         super().__init__(writer)
         # An [`OutboundCompressor`][] when permessage-deflate is negotiated;
         # ``None`` sends outbound frames verbatim (RSV1=0).
         self._compressor = compressor
+        self.close_sent = False
 
     def _frame_payload(self, raw: bytes,
                        opcode: WSOpcode) -> tuple[bytes, bytes]:
@@ -1835,6 +1836,7 @@ class WebSocketSender(BaseSender):
     async def _send_close(self, code: int) -> None:
         await self._write(encode_frame(code.to_bytes(2, 'big'),
                                        opcode=WSOpcode.CLOSE))
+        self.close_sent = True
 
     async def __call__(self, body: _WSSenderEvent | NativeWSMessage,
                        _status: int | None = None,

@@ -243,29 +243,20 @@ def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]
     """
     # ``host_field_value`` rejects non-ASCII on the request path; ``replace``
     # keeps this total for every other caller.
-    def _dec(b: bytes) -> str:
-        return b.decode('utf-8', errors='replace')
-
     if value.startswith(b'['):
         end = value.find(b']')
-        if end != -1:
-            host = value[1:end]
-            rest = value[end + 1:]
-            if rest.startswith(b':') and rest[1:].isdigit():
-                try:
-                    return _dec(host), int(rest[1:])
-                except ValueError:
-                    return _dec(host), _long_port(rest[1:], default_port)
-            return _dec(host), default_port
-        # Unterminated bracket — treat the whole value as the host.
-        return _dec(value), default_port
-    host, sep, port_s = value.partition(b':')
-    if sep and port_s.isdigit():
+        if end == -1:
+            return value.decode('utf-8', 'replace'), default_port
+        host = value[1:end]
+        port = value[end + 2:] if value[end + 1:end + 2] == b':' else b''
+    else:
+        host, _, port = value.partition(b':')
+    if port and port.isdigit():
         try:
-            return _dec(host), int(port_s)
+            default_port = int(port)
         except ValueError:
-            return _dec(host), _long_port(port_s, default_port)
-    return _dec(host), default_port
+            default_port = _long_port(port, default_port)
+    return host.decode('utf-8', 'replace'), default_port
 
 
 def host_field_value(fields: list[tuple[bytes, bytes]] | None) -> bytes | None:

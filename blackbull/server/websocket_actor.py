@@ -131,12 +131,12 @@ class WebSocketActor(Actor):
         await self._aggregator.on_websocket_message(self._conn, message)
 
     async def run(self, drain: Drain | None = None) -> None:
-        retiring = sending = close_sent = False
+        retiring = sending = False
+        app_send = self._send
         retire = None
         if drain is not None and not drain.requested:
             task = asyncio.current_task()
             assert task is not None
-            send = self._send
 
             def retire():
                 nonlocal retiring
@@ -144,29 +144,25 @@ class WebSocketActor(Actor):
                 if not sending:
                     task.cancel()
 
-            async def send_before_retirement(event, *args, **kwargs):
-                nonlocal sending, close_sent
+            async def send_before_retirement(event, _status=None, _headers=None):
+                nonlocal sending
                 if retiring:
                     raise asyncio.CancelledError
                 sending = True
                 try:
-                    await send(event, *args, **kwargs)
-                    if isinstance(event, NativeWSMessage):
-                        close_sent |= event.kind == NativeWSMessage.CLOSE
-                    elif isinstance(event, dict):
-                        close_sent |= event.get('type') == ASGIEvent.WS_CLOSE
+                    await self._send(event, _status, _headers)
                 finally:
                     sending = False
                 if retiring:
                     raise asyncio.CancelledError
 
-            self._send = send_before_retirement
+            app_send = send_before_retirement
             drain.register(retire)
         try:
             if drain is not None and drain.requested:
                 return
             try:
-                await self._app(self._conn, self._ws_receive, self._send)
+                await self._app(self._conn, self._ws_receive, app_send)
                 if self.denial_status is not None and not self._denied:
                     raise RuntimeError('WebSocket application left the HTTP denial incomplete')
             except ClientDisconnected:
@@ -178,10 +174,9 @@ class WebSocketActor(Actor):
         finally:
             if retire is not None:
                 drain.unregister(retire)
-                del self._send
             # Cancel the reader before closing: a full queue can leave it
             # blocked in queue.put(), which EOF cannot wake.
-            going_away = retiring and self._accepted and not close_sent
+            going_away = retiring and self._accepted and not self._ws_send.close_sent
             try:
                 if going_away:
                     await self._ws_receive.shutdown(close_code=WSCloseCode.GOING_AWAY)
