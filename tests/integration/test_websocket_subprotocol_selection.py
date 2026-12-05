@@ -1,6 +1,6 @@
 """Both transports pick the first offered subprotocol that the app lists in
 ``available_ws_protocols``, unless the handler names one (RFC 6455 §4.2.2,
-RFC 8441 §5)."""
+RFC 8441 §5), and ``websocket_connected`` reports the one committed."""
 import asyncio
 
 import pytest
@@ -16,9 +16,13 @@ from tests.harness import read_h2_frame, served
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-def _app(named: str | None) -> BlackBull:
+def _app(named: str | None, reported: list) -> BlackBull:
     app = BlackBull()
     app.available_ws_protocols = ['chat', 'superchat']
+
+    @app.on('websocket_connected')
+    async def connected(event):
+        reported.append(event.detail['subprotocol'])
 
     @app.route(path='/ws', scheme=Scheme.websocket)
     async def ws(conn, receive, send):
@@ -63,5 +67,7 @@ async def test_both_transports_select_the_same_subprotocol(
         monkeypatch, transport, accepted, offer, named, selected):
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
     reset_settings_cache()
-    async with served(_app(named)) as server:
+    reported = []
+    async with served(_app(named, reported)) as server:
         assert await transport(server, offer) == (accepted, selected)
+    assert reported == [selected and selected.decode()]

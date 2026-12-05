@@ -262,7 +262,8 @@ class WebSocketActor(Actor):
             ws_bag = self._conn._ws or {}
             send_101 = ws_bag.pop('send_101', None)
             if send_101:
-                await send_101(offered or self._listed_offer(), app_headers)
+                offered = offered or self._listed_offer()
+                await send_101(offered, app_headers)
             self._accepted = True
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the
