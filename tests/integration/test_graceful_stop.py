@@ -17,7 +17,7 @@ from hpack import Decoder
 from blackbull import BlackBull
 from blackbull.client import WebSocketClient, WebSocketH2Client
 from blackbull.env import reset_settings_cache
-from blackbull.native import NativeWSMessage
+from blackbull.native import NativeResponse, NativeWSMessage
 from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
 from blackbull.server.ws_codec import WSOpcode
 from blackbull.utils import Scheme
@@ -188,6 +188,60 @@ async def test_stop_after_application_close_sends_one_close(close):
         assert await wire.recv_exactly(4) == bytes.fromhex('88 02 03 e8')
         await server.server.stop(drain_timeout=5.0)
         assert await wire.recv_all() == b''
+
+
+@pytest.mark.parametrize(('head_sent', 'request_head'), [
+    (False, b'GET /hold HTTP/1.1\r\nHost: x\r\n\r\n'),
+    (True, b'GET /hold HTTP/1.1\r\nHost: x\r\n\r\n'),
+    (False, b'POST /hold HTTP/1.1\r\nHost: x\r\nContent-Length: 4096\r\n\r\n'),
+], ids=['before-head', 'after-head', 'unread-body'])
+async def test_http1_finishes_current_response_during_stop(head_sent, request_head):
+    app = _app()
+    active, finish = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    @app.route(path='/hold', methods=['GET', 'POST'])
+    async def hold(conn, receive, send):
+        requests.append(conn.path)
+        if head_sent:
+            await send(NativeResponse(header=[(b'content-length', b'2')],
+                                      body=b'o', more_body=True))
+        active.set()
+        await finish.wait()
+        if head_sent:
+            await send(NativeResponse(body=b'k'))
+        else:
+            await send(NativeResponse.complete(200, [], b'ok'))
+
+    async with served(app) as server:
+        wire = await server.wire()
+        ws = await server.wire()
+        await ws.send(WS_UPGRADE)
+        assert (await ws.response()).status == 101
+        await wire.send(request_head)
+        await asyncio.wait_for(active.wait(), 2)
+        if head_sent:
+            head = await wire.recv_until()
+            assert b'connection: close' not in head.lower()
+            assert await wire.recv_exactly(1) == b'o'
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(server.server.stop(drain_timeout=5.0))
+            try:
+                # The WebSocket close marks the start of the server drain.
+                assert await ws.recv_exactly(4) == bytes.fromhex('88 02 03 e9')
+                if request_head.startswith(b'GET'):
+                    await wire.send(request_head)
+            finally:
+                finish.set()
+            if head_sent:
+                assert await wire.recv_exactly(1) == b'k'
+            else:
+                response = await wire.response()
+                assert response.status == 200
+                assert response.body == b'ok'
+                assert response.header(b'connection') == b'close'
+            assert await asyncio.wait_for(wire.closed(), 2)
+    assert requests == ['/hold']
 
 
 async def test_a_connection_that_has_said_nothing_closes_at_once():

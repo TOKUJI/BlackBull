@@ -299,9 +299,8 @@ While it drains:
 - An established WebSocket is closed with code 1001 after a send in progress
   finishes.
 - A connection that has sent nothing is closed.
-- HTTP/1.1 is not told: a keep-alive connection goes on serving requests
-  until it has been idle for `BB_KEEP_ALIVE_TIMEOUT`, or until the deadline
-  cuts it.
+- HTTP/1.1 finishes the current response and closes the connection. It sends
+  `Connection: close` if the response headers are still pending.
 - Raw handlers, including MQTT, own their sessions until they return or the
   drain deadline expires.
 
