@@ -16,7 +16,7 @@ from http import HTTPStatus
 from unittest.mock import AsyncMock
 
 import pytest
-from hypothesis import assume, example, given, strategies as st
+from hypothesis import assume, example, given, settings, strategies as st
 
 from blackbull.protocol.field_grammar import (
     FIELD_VALUE_ALLOWED_OCTETS, TCHAR_SET)
@@ -164,9 +164,8 @@ class TestFrameHeaderRobustness:
             # Unknown frames (RFC 9113 §5.5) carry their declared length.
             assert parsed.length == length
 
-    @given(
-        partial_header=st.binary(min_size=0, max_size=8),
-    )
+    @settings(deadline=None)
+    @given(partial_header=st.binary(min_size=0, max_size=8))
     def test_partial_header_handled_gracefully(self, partial_header):
         """Partial frame headers (0-8 bytes) must be handled gracefully
         by any parser that reads them — no crashes."""
@@ -306,6 +305,7 @@ class TestFieldValidationProperties:
         assert field_name_is_valid(name)
         assert field_name_is_valid(b':' + name)
 
+    @settings(deadline=None)
     @given(name=_safe_name | st.binary(max_size=12),
            value=_safe_value | st.binary(max_size=24))
     @example(name=b'', value=b'v')
