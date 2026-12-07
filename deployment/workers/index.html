@@ -6665,9 +6665,8 @@ Raising it past the master's wait only moves the deadline.</p>
 <li>An established WebSocket is closed with code 1001 after a send in progress
   finishes.</li>
 <li>A connection that has sent nothing is closed.</li>
-<li>HTTP/1.1 is not told: a keep-alive connection goes on serving requests
-  until it has been idle for <code>BB_KEEP_ALIVE_TIMEOUT</code>, or until the deadline
-  cuts it.</li>
+<li>HTTP/1.1 finishes the current response and closes the connection. It sends
+  <code>Connection: close</code> if the response headers are still pending.</li>
 <li>Raw handlers, including MQTT, own their sessions until they return or the
   drain deadline expires.</li>
 </ul>
