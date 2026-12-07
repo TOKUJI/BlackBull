@@ -99,6 +99,7 @@ async def test_a_peer_that_reads_within_the_drain_deadline_gets_everything(proto
         stopping = asyncio.create_task(server.stop(drain_timeout=10.0))
         received = await asyncio.wait_for(_received(reader), 20)
         writer.close()
+        await writer.wait_closed()
         await stopping
         await asyncio.wait_for(running, 10)
         assert received + 1 > len(BODY)
