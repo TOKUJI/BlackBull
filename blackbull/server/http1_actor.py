@@ -237,7 +237,8 @@ class HTTP1Actor(Actor):
         dl = self._deadline
         max_body_size = cfg.max_body_size
         self._writer.warn_dicts = warns_app_dicts(self._app)
-        send = SenderFactory.http1(self._writer)
+        drain = self._drain
+        send = SenderFactory.http1(self._writer, drain=drain)
         # Quantifies the between-request gap (dispatch_done(N) →
         # loop_start(N+1)) on a keep-alive connection.
         _loop_start_perf: float = 0.0
@@ -434,15 +435,16 @@ class HTTP1Actor(Actor):
                     if verdict is CONNECTION_MUST_CLOSE:
                         break
                     if (verdict is CONNECTION_NEEDS_DRAIN
-                            and not await _drain(inner_receive, cfg.keep_alive_timeout)):
+                            and ((drain is not None and drain.requested)
+                                 or not await _drain(inner_receive, cfg.keep_alive_timeout))):
                         break
                     if send.close_announced:
                         self._persistent = False
                 # Cleared once its body is settled: the close below reads it.
                 self._request = b''
 
-                # RFC 9112 §9.1 — honour Connection: close.
-                if not self._persistent:
+                # Shutdown may have started after the response head went out.
+                if not self._persistent or (drain is not None and drain.requested):
                     break
 
                 keep_alive = True

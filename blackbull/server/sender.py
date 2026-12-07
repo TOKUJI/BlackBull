@@ -25,6 +25,7 @@ from ..protocol.frame_types import (HeaderFrameFlags, DataFrameFlags, ErrorCodes
 from .cap_log import log_cap_hit
 from .constants import WSCloseCode
 from .deadline import SharedGuard
+from .drain import Drain
 from .ws_codec import WSOpcode, encode_frame, encode_frame_header
 import logging
 from ..asgi import (
@@ -562,12 +563,14 @@ class HTTP1Sender(BaseSender):
         '_completed', '_trailers_started', '_content_length',
         '_body_bytes', '_suppress_body', '_informational',
         '_response_started', '_poisoned', 'request_body', 'close_announced',
+        '_drain',
     )
     _raise_when_gone = True
 
     def __init__(self, writer: AbstractWriter, *,
-                 supports_interim: bool = True):
+                 supports_interim: bool = True, drain: Drain | None = None):
         super().__init__(writer)
+        self._drain = drain
         self.supports_interim = supports_interim
         self._buffered_status: int | None = None
         self._buffered_headers: _MinimalResponseHeaders | None = None
@@ -789,13 +792,13 @@ class HTTP1Sender(BaseSender):
         self._chunked = False
         self._content_length = None
         self._body_bytes = 0
-        self._informational = is_informational(status)
         self._suppress_body = suppress = (self._head_mode
                                           or code in NO_CONTENT_GENERATED_STATUSES)
+        self._informational = suppress and is_informational(status)
         lengths = head.content_length
         # Chunked trailers leave no room for a length: it is discarded, not read.
-        stated = (None if self._expect_trailers and not suppress
-                  else stated_response_length(code, lengths))
+        stated = (stated_response_length(code, lengths)
+                  if lengths and (suppress or not self._expect_trailers) else None)
         if head.transfer_encoding:
             pairs = [
                 (name, value) for name, value in head
@@ -833,31 +836,25 @@ class HTTP1Sender(BaseSender):
             else:
                 framing = _content_length_line(stated)
                 self._content_length = stated
+                self._track_content_length(body_len, more_body)
         else:
             if stated is not None and stated != body_len:
                 raise ValueError(
                     'Content-Length does not match the response body')
             framing = _content_length_line(body_len)
-            self._content_length = body_len
+            self._content_length = self._body_bytes = body_len
 
-        if self.request_body is not None and not self._informational:
-            framing += self._close_unless_settled(pairs)
+        if (drain := self._drain) is not None and drain.requested and code >= 200:
+            self.close_announced = True
+        elif (body := self.request_body) is not None and not self._informational:
+            self.close_announced = not body.drain_settles()
+        else:
+            return pairs, framing
+        if self.close_announced and not any(
+                name == b'connection' and b'close' in list_members(value)
+                for name, value in pairs):
+            framing += _CONNECTION_CLOSE_LINE
         return pairs, framing
-
-    def _close_unless_settled(self, fields: HeaderList) -> bytes:
-        """``connection: close`` when the request body does not settle now.
-
-        Deciding after the response would close a connection the client may
-        already have reused (RFC 9112 §9.6).
-        """
-        # Per head, so it describes the head actually written.
-        self.close_announced = not self.request_body.drain_settles()
-        if not self.close_announced:
-            return b''
-        if any(name == b'connection' and b'close' in list_members(value)
-               for name, value in fields):
-            return b''
-        return _CONNECTION_CLOSE_LINE
 
     def _track_content_length(self, content_len: int, more_body: bool) -> None:
         """Reject a declared-length stream that crosses its wire boundary."""
@@ -879,7 +876,6 @@ class HTTP1Sender(BaseSender):
                      body: bytes, more_body: bool = False) -> None:
         fields, framing = self._ensure_framing_headers(
             status, head, len(body), more_body)
-        self._track_content_length(len(body), more_body)
         if not self._informational:
             self._started = True
 
@@ -976,7 +972,6 @@ class HTTP1Sender(BaseSender):
         self._buffered_headers = None
         fields, framing = self._ensure_framing_headers(
             status, head, size, more_body=False)
-        self._track_content_length(size, more_body=False)
         if not self._informational:
             self._started = True
 
@@ -1905,9 +1900,10 @@ class SenderFactory:
         return AsyncioWriter(stream_writer)
 
     @staticmethod
-    def http1(stream_writer, *, supports_interim: bool = True) -> HTTP1Sender:
+    def http1(stream_writer, *, supports_interim: bool = True,
+              drain: Drain | None = None) -> HTTP1Sender:
         return HTTP1Sender(SenderFactory._ensure_writer(stream_writer),
-                           supports_interim=supports_interim)
+                           supports_interim=supports_interim, drain=drain)
 
     @staticmethod
     def http2(stream_writer, factory, stream_id: int,
