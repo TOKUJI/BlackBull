@@ -7,7 +7,7 @@ from blackbull import BlackBull
 from blackbull.env import reset_settings_cache
 from tests.harness import exchange
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = pytest.mark.asyncio
 
 
 def _app() -> BlackBull:
