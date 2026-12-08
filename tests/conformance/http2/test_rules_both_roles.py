@@ -141,6 +141,8 @@ RULES: dict[str, tuple[tuple[bytes, ...], str]] = {
     # §6.10, §4.3
     'continuation-without-headers': ((F(CONT, 4, 1, b''),), 'GOAWAY PROTOCOL_ERROR'),
     'block-interrupted': ((OPEN_BLOCK,), 'GOAWAY PROTOCOL_ERROR'),
+    'block-interrupted-by-an-undecodable-block': ((OPEN_BLOCK, F(HEADERS, 4, 3, b'\x80')),
+                                                  'GOAWAY PROTOCOL_ERROR'),
     'continuation-on-another-stream': ((OPEN_BLOCK, F(CONT, 4, 3, b'')),
                                        'GOAWAY PROTOCOL_ERROR'),
     'block-malformed-across-frames': (

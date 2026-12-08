@@ -46,7 +46,8 @@ CONTINUATION requirement.
 Encoded field accumulation needs byte and time bounds before decoding.
 An undecoded or corrupt block affects connection-wide decoder state; it cannot
 be handled by resetting only its stream. Keep other frame types off the
-connection while a field block is open.
+connection while a field block is open, and refuse one before decoding it:
+its block may reference entries the open block adds.
 
 Accumulated CONTINUATION bytes are bounded by `BB_HEADER_MAX_TOTAL`
 (client: `BB_CLIENT_HEAD_MAX_TOTAL`) and an unfinished block by
