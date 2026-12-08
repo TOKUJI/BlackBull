@@ -1014,7 +1014,7 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                         kwargs[name] = (_coerce_declared_query(payload, raw)
                                         if fast_query else payload.coercer(raw))
                     except (ValueError, TypeError) as exc:
-                        shown = raw.decode('latin-1') if isinstance(raw, bytes) else raw
+                        shown = unquote_plus(raw.decode('latin-1')) if isinstance(raw, bytes) else raw
                         detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc

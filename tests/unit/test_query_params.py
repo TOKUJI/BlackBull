@@ -171,6 +171,13 @@ class TestQueryParam400s:
         assert exc_info.value.status == HTTPStatus.BAD_REQUEST
 
     @pytest.mark.asyncio
+    async def test_the_400_names_the_decoded_value(self):
+        wrapper = _adapt_handler(_qp_page_int, '/search')
+        with pytest.raises(HTTPException) as exc_info:
+            await wrapper(_scope(b'page=x%20y'), None, AsyncMock())
+        assert "'x y'" in exc_info.value.detail
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('qs,path_params,error', [
         pytest.param(b'', {'item_id': '5'}, HTTPException, id='missing-query'),
         pytest.param(b'q=x', {'item_id': 'abc'}, TypeError, id='bad-path'),
