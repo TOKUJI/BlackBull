@@ -48,9 +48,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 - HTTP/2, server and client: a frame other than CONTINUATION while a field
   block is open is a `PROTOCOL_ERROR` before the frame is decoded (RFC 9113
-  §6.10). Before, an interposed HEADERS whose block referenced a table entry
-  the open block adds was a `COMPRESSION_ERROR`, and over h2c the close then
-  reset the connection before the peer read the GOAWAY (BLA-729).
+  §6.10). Before, an interposed HEADERS whose block could not be decoded was
+  a `COMPRESSION_ERROR` (BLA-729).
 - HTTP/2: the 413 for a declared body over `BB_MAX_BODY_SIZE` carries no body,
   as the 501 for CONNECT does. Its body waited for flow-control credit on the
   frame loop, so a client with a closed window stalled the whole connection
