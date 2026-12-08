@@ -67,16 +67,9 @@ async def pipeline():
     return Response(_PIPELINE_BODY, content_type=_PLAIN)
 
 
-async def _baseline_handler(conn: Connection):
-    """Shared by /baseline11 and /baseline2: sum the integer query params,
-    add the body if it is an integer, return text/plain."""
-    total = 0
-    for vals in _qs(conn).values():
-        for v in vals:
-            try:
-                total += int(v)
-            except ValueError:
-                pass
+async def _baseline_response(conn: Connection, a: int, b: int):
+    """Add the integer request body, if any, to the declared query sum."""
+    total = a + b
     if conn.method == 'POST':
         body = await conn.body()
         if body:
@@ -88,13 +81,13 @@ async def _baseline_handler(conn: Connection):
 
 
 @app.route(path='/baseline11', methods=[HTTPMethod.GET, HTTPMethod.POST])
-async def baseline11(conn: Connection):
-    return await _baseline_handler(conn)
+async def baseline11(conn: Connection, a: int = 0, b: int = 0):
+    return await _baseline_response(conn, a, b)
 
 
 @app.route(path='/baseline2', methods=[HTTPMethod.GET, HTTPMethod.POST])
-async def baseline2(conn: Connection):
-    return await _baseline_handler(conn)
+async def baseline2(conn: Connection, a: int = 0, b: int = 0):
+    return await _baseline_response(conn, a, b)
 
 
 def _json_payload(count: int, m: float):

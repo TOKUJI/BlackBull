@@ -29,6 +29,11 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- Simplified handlers with typed query parameters read only the declared names
+  from the query string instead of parsing all of it, and a digit-only `int`
+  value is converted without decoding. The contract is unchanged: the last
+  occurrence wins, a field without `=` is empty, and a failed coercion is 400
+  (BLA-743).
 - `Server.stop` tells each connection that the server is going away. HTTP/2
   goes away in two steps (RFC 9113 §6.8): GOAWAY 2^31-1 with a PING and, once
   the PING returns, GOAWAY with the last stream served; later streams are
