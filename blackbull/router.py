@@ -716,14 +716,13 @@ _QUERY_MISSING = object()
 _NO_QUERY: dict = {}
 
 
-def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
-                           names: frozenset[str]) -> dict[str, bytes]:
+def _declared_query_values(raw: bytes, declared_names: dict) -> dict[str, bytes]:
     """Raw values for the declared query names only, last occurrence winning.
 
-    A field without ``=`` is present with an empty value, as in
-    ``parse_qsl(..., keep_blank_values=True)``.  Extra fields are skipped
-    without decoding; a percent-encoded name is decoded because the full
-    parse decoded names too.
+    *declared_names* maps each name, as ASCII bytes and as str, to itself.  A
+    field without ``=`` is present with an empty value, as in
+    ``parse_qsl(..., keep_blank_values=True)``; a percent-encoded name is
+    decoded, as the full parse did.
     """
     values: dict[str, bytes] = {}
     for part in raw.split(b'&'):
@@ -732,11 +731,9 @@ def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
         name, sep, value = part.partition(b'=')
         if not sep:
             value = b''
-        declared = by_raw_name.get(name)
+        declared = declared_names.get(name)
         if declared is None and b'%' in name:
-            decoded = unquote_plus(name.decode('latin-1'))
-            if decoded in names:
-                declared = decoded
+            declared = declared_names.get(unquote_plus(name.decode('latin-1')))
         if declared is not None:
             values[declared] = value
     return values
@@ -986,15 +983,15 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
     # ambiguous between latin-1 and UTF-8, and that is not the hot path.
     fast_query = bool(query_specs) and all(name.isascii() for name, _ in query_specs)
     if fast_query:
-        query_by_raw = {name.encode('ascii'): name for name, _ in query_specs}
-        query_names = frozenset(name for name, _ in query_specs)
+        declared_names = {spelling: name for name, _ in query_specs
+                          for spelling in (name, name.encode('ascii'))}
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
         if has_query:
             raw_qs = conn.query_string or b''
             if fast_query:
-                query = (_declared_query_values(raw_qs, query_by_raw, query_names)
+                query = (_declared_query_values(raw_qs, declared_names)
                          if raw_qs else _NO_QUERY)
             else:
                 query = (dict(parse_qsl(raw_qs.decode('latin-1'), keep_blank_values=True))
