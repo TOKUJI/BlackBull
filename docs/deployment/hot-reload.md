@@ -54,11 +54,9 @@ workers have been retired, the master starts a fresh generation.
 Reload respects the configured HTTP worker count with a port-bound protocol.
 Set `workers=1` if you were relying on the former automatic downgrade.
 
-A retiring worker drains as on [shutdown](workers.md#shutdown), except that
-HTTP/1.1 closes an idle connection at once; an underway request or a head
-already in the receive buffer can finish on that worker. Reconnect a WebSocket
-or raw session after reload. In-memory MQTT broker state is replaced with the
-worker.
+A retiring worker drains as on [shutdown](workers.md#shutdown). Reconnect a
+WebSocket or raw session after reload. In-memory MQTT broker state is replaced
+with the worker.
 
 `BB_WORKER_DRAIN_TIMEOUT` bounds the drain. A request cut off at that deadline
 can have an unknown outcome.

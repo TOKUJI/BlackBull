@@ -461,7 +461,7 @@ class HTTP1Actor(Actor):
         finally:
             if self._request and any(self._request_framing):
                 # The close must not reset a peer still sending this body.
-                self._reader.body_unread = True
+                self._reader.peer_sending = True
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -820,34 +820,9 @@ class HTTP1Actor(Actor):
             raise IncompleteReadError(b'')
         self._request = head
 
+    def awaiting_request(self) -> bool:
+        """No request is underway: the next head is awaited, or not yet read."""
+        return not self._request
+
     async def _handle(self, msg: Message) -> None:  # never reached
         raise NotImplementedError
-
-
-class ReloadingHTTP1Actor(HTTP1Actor):
-    async def run(self) -> None:
-        drain = self._drain
-        self._connection_task = asyncio.current_task()
-        assert self._connection_task is not None
-        self._waiting_for_head = False
-        close_if_idle = self._close_if_idle
-        drain.register(close_if_idle)
-        try:
-            await super().run()
-        finally:
-            drain.unregister(close_if_idle)
-            del self._connection_task
-
-    def _close_if_idle(self):
-        if self._waiting_for_head and not self._reader.buffered_len():
-            self._connection_task.cancel()
-
-    async def _read_headers(self, max_total: int) -> None:
-        if self._drain.requested and not self._reader.buffered_len():
-            self._request = b''
-            raise IncompleteReadError(b'')
-        self._waiting_for_head = True
-        try:
-            await super()._read_headers(max_total)
-        finally:
-            self._waiting_for_head = False

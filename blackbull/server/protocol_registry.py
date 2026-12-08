@@ -14,7 +14,7 @@ from typing import Any
 
 from ..event_aggregator import EventAggregator
 from .deadline import Guard
-from .http1_actor import HTTP1Actor, ReloadingHTTP1Actor
+from .http1_actor import HTTP1Actor
 from .recipient import AbstractReader, _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE
 from .sender import AbstractWriter
 from .drain import Drain
@@ -70,6 +70,9 @@ class ConnectionView:
     stream_queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH
     ws_queue_depth: int = _WS_READ_INLINE
     drain: Drain | None = None
+    #: Set by a binding whose protocol idles between requests; a retirement
+    #: closes the connection while it returns true.
+    awaiting_request: Callable[[], bool] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +232,7 @@ class Http1Binding(ProtocolBinding):
             deadline=conn.deadline,
             connection_id=conn.connection_id, drain=conn.drain,
         )
+        conn.awaiting_request = actor.awaiting_request
         await actor.run()
 
     async def on_detect_timeout(self, conn: ConnectionView) -> None:
@@ -308,21 +312,6 @@ class RawBinding(ProtocolBinding):
         await self.handler(conn.reader, conn.writer, ctx)
 
 
-class ReloadingHttp1Binding(Http1Binding):
-    """A reload worker's HTTP/1.1: an idle keep-alive connection closes when the
-    worker retires."""
-
-    async def serve(self, conn: ConnectionView) -> None:
-        actor = ReloadingHTTP1Actor(
-            conn.reader, conn.writer, conn.app, conn.aggregator,
-            peername=conn.peername, sockname=conn.sockname, ssl=conn.ssl,
-            ws_queue_depth=conn.ws_queue_depth,
-            deadline=conn.deadline,
-            connection_id=conn.connection_id, drain=conn.drain,
-        )
-        await actor.run()
-
-
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -343,18 +332,6 @@ class ProtocolRegistry:
         self._ports: dict[str, RawBinding] = {}
         # Registration updates the cached detection order before accepts start.
         self._detection_order: tuple[ProtocolBinding, ...] = tuple(self._cleartext)
-
-    def for_reload(self) -> 'ProtocolRegistry':
-        """A copy whose HTTP/1.1 binding also closes an idle keep-alive
-        connection when the worker retires."""
-        reloading = {Http1Binding: ReloadingHttp1Binding}
-        copy = object.__new__(ProtocolRegistry)
-        copy._cleartext = [reloading[type(b)]() if type(b) in reloading else b
-                           for b in self._cleartext]
-        copy._alpn = {b.alpn_token: b for b in copy._cleartext if b.alpn_token}
-        copy._ports = self._ports
-        copy._detection_order = tuple(self._ports.values()) + tuple(copy._cleartext)
-        return copy
 
     def register(
         self,

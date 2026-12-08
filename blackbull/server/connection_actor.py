@@ -42,6 +42,9 @@ class ConnectionActor(Actor):
     finally.
     """
 
+    #: What the selected binding serves; ``None`` while detecting.
+    _view: ConnectionView | None = None
+
     def __init__(
         self,
         reader: AbstractReader,
@@ -123,7 +126,7 @@ class ConnectionActor(Actor):
                         self._peername, self._served_protocol, elapsed_ms)
 
     def _make_conn(self, reader: AbstractReader, dl: Guard) -> ConnectionView:
-        return ConnectionView(
+        self._view = view = ConnectionView(
             reader=reader, writer=self._writer, app=self._app,
             aggregator=self._aggregator,
             peername=self._peername, sockname=self._sockname, ssl=self._ssl,
@@ -131,6 +134,7 @@ class ConnectionActor(Actor):
             stream_queue_depth=self._stream_queue_depth,
             ws_queue_depth=self._ws_queue_depth, drain=self._drain,
         )
+        return view
 
     def _select(self, prefix: bytes, at_eof: bool,
                 order: 'tuple[ProtocolBinding, ...]') -> 'ProtocolBinding | None':
@@ -196,54 +200,59 @@ class ConnectionActor(Actor):
             await self._bound_binding.serve(self._make_conn(self._reader, dl))
             return
 
-        # The discriminator is protocol-agnostic: no hardcoded byte counts, no
-        # delimiters, no HTTP knowledge.  Each binding reads its own framing.
-        alpn_binding = self._registry.by_alpn(self._alpn)
+        self._dl = dl
+        retire = self._retire_if_idle
+        self._drain.register(retire)
         try:
-            if alpn_binding is not None:
-                # ALPN pre-commits the protocol; still wait for its declared
-                # prefix length under the deadline so a silent peer is timed out.
-                await self._guarded(
-                    dl, deadline, self._peek(alpn_binding.detect_prefix_len))
-                binding = alpn_binding
-            else:
-                binding = await self._guarded(
-                    dl, deadline,
-                    self._peek_and_select(self._registry.detection_order))
-        except (asyncio.TimeoutError, TimeoutError):
-            # Slowloris at detection: hand the "peer was too slow" decision to
-            # the binding that would have served it — ALPN's committed binding,
-            # else the cleartext catch-all (http1, which emits a 408).  The
-            # status string lives in the binding, not here.
-            timeout_binding = (alpn_binding if alpn_binding is not None
-                               else self._fallback_binding())
-            await self._on_detect_timeout(timeout_binding, deadline, dl)
-            return
+            # The discriminator is protocol-agnostic: no hardcoded byte counts, no
+            # delimiters, no HTTP knowledge.  Each binding reads its own framing.
+            alpn_binding = self._registry.by_alpn(self._alpn)
+            try:
+                if alpn_binding is not None:
+                    # ALPN pre-commits the protocol; still wait for its declared
+                    # prefix length under the deadline so a silent peer is timed out.
+                    await self._guarded(
+                        dl, deadline, self._peek(alpn_binding.detect_prefix_len))
+                    binding = alpn_binding
+                else:
+                    binding = await self._guarded(
+                        dl, deadline,
+                        self._peek_and_select(self._registry.detection_order))
+            except (asyncio.TimeoutError, TimeoutError):
+                # Slowloris at detection: hand the "peer was too slow" decision to
+                # the binding that would have served it — ALPN's committed binding,
+                # else the cleartext catch-all (http1, which emits a 408).  The
+                # status string lives in the binding, not here.
+                timeout_binding = (alpn_binding if alpn_binding is not None
+                                   else self._fallback_binding())
+                await self._on_detect_timeout(timeout_binding, deadline, dl)
+                return
 
-        if binding is None:
-            # No binding claimed the prefix — only reachable if the registry has
-            # no http1 fallback (it always does for HTTP listeners).  Close.
+            if binding is None:
+                # No binding claimed the prefix — only reachable if the registry has
+                # no http1 fallback (it always does for HTTP listeners).  Close.
+                return
+            self._served_protocol = binding.name
+            await binding.serve(self._make_conn(self._reader, dl))
+        finally:
+            self._drain.unregister(retire)
+
+    def _retire_if_idle(self) -> None:
+        """Close the connection, lingering, while it awaits a request."""
+        view = self._view
+        if self._reader.has_buffered() or (
+                view is not None and (view.awaiting_request is None
+                                      or not view.awaiting_request())):
             return
-        self._served_protocol = binding.name
-        await binding.serve(self._make_conn(self._reader, dl))
+        self._reader.peer_sending = True
+        self._dl._task.cancel()
 
     async def _guarded(self, dl: Guard, deadline: 'float | None', coro):
-        """Run *coro*, detection, under the connection deadline if one is
-        configured; a retirement ends it while the peer has sent nothing."""
-        task = asyncio.current_task()
-
-        def close_idle():
-            if not self._reader.has_buffered():
-                task.cancel()
-
-        self._drain.register(close_idle)
-        try:
-            if deadline is not None:
-                with dl.within(deadline):
-                    return await coro
-            return await coro
-        finally:
-            self._drain.unregister(close_idle)
+        """Run *coro*, detection, under the connection deadline if one is configured."""
+        if deadline is not None:
+            with dl.within(deadline):
+                return await coro
+        return await coro
 
     def _fallback_binding(self) -> 'ProtocolBinding | None':
         """The cleartext catch-all (``http1``, registered last) — the binding a

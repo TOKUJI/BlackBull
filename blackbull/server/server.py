@@ -1040,12 +1040,6 @@ class Server:
         finally:
             self._accept_gate.finish(admission)
 
-    def _serve_for_reload(self) -> None:
-        """Serve as a reload worker: a retiring worker closes idle connections."""
-        self._connection_actor = functools.partial(
-            ConnectionActor, drain=self._retirement,
-            registry=self._protocol_registry.for_reload())
-
     def open_socket(self, port=0, unix_path: str | None = None,
                     inherited_fd: int | None = None):
         from .reload_generation import CONTROL_ENV, LAYOUT_ENV, listener_layout  # noqa: PLC0415
