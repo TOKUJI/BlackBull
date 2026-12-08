@@ -991,7 +991,6 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
-        query = _NO_QUERY
         if has_query:
             raw_qs = conn.query_string or b''
             if fast_query:
