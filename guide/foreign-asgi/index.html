@@ -6146,7 +6146,9 @@ but before sending <code>lifespan.startup.complete</code> also aborts it.
 See <a href="../listeners/">Listeners</a> for startup and cleanup ownership.</p>
 <h2 id="http-errors-and-disconnects">HTTP errors and disconnects<a class="headerlink" href="#http-errors-and-disconnects" title="Permanent link">&para;</a></h2>
 <ul>
-<li>An exception or return before <code>http.response.start</code> produces <code>500</code>.</li>
+<li>Before <code>http.response.start</code>, an unhandled HTTP/1.1 body read error produces
+  <code>400</code> for invalid framing or <code>413</code> for a size violation. An application failure
+  or a return without a response produces <code>500</code>.</li>
 <li>An exception or return before a started response completes ends the
   exchange; a replacement <code>500</code> is not sent. H1 ends the connection; H2 ends
   the affected stream.</li>
