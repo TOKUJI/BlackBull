@@ -481,9 +481,10 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         """Close after briefly discarding whatever the peer is still sending.
 
         Reads and discards up to *max_bytes* for at most *timeout* seconds,
-        then closes.  A connection that wrote a response and may still have
-        unread bytes — resident, a request body still arriving, or nothing
-        arrived and no EOF — lingers once; otherwise its buffer and EOF decide.
+        then closes.  A connection whose peer may still be sending
+        (``reader.peer_sending``), or that wrote a response and may still have
+        unread bytes — resident, or nothing arrived and no EOF — lingers once;
+        otherwise its buffer and EOF decide.
         The Internals page explains why a rejection has to close this way and
         why both bounds are needed.  nginx calls it ``lingering_close``.
         """

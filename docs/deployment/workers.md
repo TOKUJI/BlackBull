@@ -301,7 +301,7 @@ While it drains:
 - A connection awaiting a request is closed at once: one that has sent
   nothing, or HTTP/1.1 between requests. The close lingers, so a request sent
   at that moment is read off rather than answered with a reset; the client
-  retries it.
+  can retry it.
 - HTTP/1.1 finishes the current response, or a request head it has already
   received, and closes the connection. It sends `Connection: close` if the
   response headers are still pending.
