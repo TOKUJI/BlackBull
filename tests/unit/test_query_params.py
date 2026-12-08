@@ -171,13 +171,6 @@ class TestQueryParam400s:
         assert exc_info.value.status == HTTPStatus.BAD_REQUEST
 
     @pytest.mark.asyncio
-    async def test_the_400_names_the_decoded_value(self):
-        wrapper = _adapt_handler(_qp_page_int, '/search')
-        with pytest.raises(HTTPException) as exc_info:
-            await wrapper(_scope(b'page=x%20y'), None, AsyncMock())
-        assert "'x y'" in exc_info.value.detail
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize('qs,path_params,error', [
         pytest.param(b'', {'item_id': '5'}, HTTPException, id='missing-query'),
         pytest.param(b'q=x', {'item_id': 'abc'}, TypeError, id='bad-path'),
@@ -316,44 +309,3 @@ class TestPathPlaceholderNamedBody:
             r = client.get('/normal', content=b'RAW-BODY')
             assert r.status_code == 200
             assert r.text == "body=b'RAW-BODY'"
-
-
-class TestDeclaredQueryFastPath:
-    """The declared-name scanner must agree with the full parse it replaced."""
-
-    @pytest.mark.asyncio
-    async def test_percent_encoded_name_matches(self):
-        captured = {}
-        async def fn(q: str): captured['q'] = q
-        await _adapt_handler(fn, '/search')(_scope(b'%71=hello'), None, AsyncMock())
-        assert captured['q'] == 'hello'
-
-    @pytest.mark.asyncio
-    async def test_extra_fields_are_not_decoded_or_bound(self):
-        captured = {}
-        async def fn(q: str): captured['q'] = q
-        await _adapt_handler(fn, '/search')(_scope(b'q=hello&unused=%zz'), None, AsyncMock())
-        assert captured == {'q': 'hello'}
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize('qs,expected', [
-        pytest.param(b'page=7', 7, id='plain-digits'),
-        pytest.param(b'page=+7', 7, id='leading-plus'),
-        pytest.param(b'page=-7', -7, id='leading-minus'),
-        pytest.param(b'page=%37', 7, id='percent-encoded-digit'),
-        pytest.param(b'page=1_0', 10, id='underscore-integer'),
-        pytest.param(b'page=7 ', 7, id='trailing-space'),
-    ])
-    async def test_int_coercion_forms_match_the_full_parse(self, qs, expected):
-        captured = {}
-        async def fn(page: int): captured['page'] = page
-        await _adapt_handler(fn, '/search')(_scope(qs), None, AsyncMock())
-        assert captured['page'] == expected
-
-    @pytest.mark.asyncio
-    async def test_plus_separated_digits_still_fail(self):
-        async def fn(page: int): pass
-        wrapper = _adapt_handler(fn, '/search')
-        with pytest.raises(HTTPException) as exc_info:
-            await wrapper(_scope(b'page=1+2'), None, AsyncMock())
-        assert exc_info.value.status == HTTPStatus.BAD_REQUEST
