@@ -32,6 +32,7 @@ _MAX_FLOW_WINDOW = 2**31 - 1        # §6.9.1, §6.5.2
 _CLOSED_STREAMS_CAP = 1024
 #: In ``_late_data``: the peer's END_STREAM arrived after our reset.
 _LATE_ENDED = 1 << 40
+CONTINUATION_OCTET = FrameTypes.CONTINUATION.value[0]
 
 # CVE-2019-9518: empty frames are metered unless they carry the flag that ends
 # their stream or field block; those are bounded by the stream count.
@@ -194,6 +195,9 @@ class HTTP2Connection:
 
     async def _load(self, data: bytes):
         """The frame in *data*, or ``None`` after ending the connection over it."""
+        if self._open_block is not None and data[3] != CONTINUATION_OCTET:
+            await self._interrupted_block(data[3])
+            return None
         try:
             return self.factory.load(data)
         except Exception as exc:
@@ -210,17 +214,23 @@ class HTTP2Connection:
             await self._connection_error(ErrorCodes.INTERNAL_ERROR,
                                          f'failed to parse a frame: {exc!r}')
 
+    async def _interrupted_block(self, octet: int) -> None:
+        """§6.10: a block is atomic on the wire, unknown types included.
+
+        Answered before the interposed frame is loaded: a field block it
+        carries may reference table entries the open block has yet to add.
+        """
+        try:
+            name = FrameTypes(bytes((octet,))).name
+        except ValueError:
+            name = 'unknown'
+        await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
+                                     f'expected CONTINUATION, got {name}')
+
     async def _admit(self, frame):
         """The stream *frame* belongs to, ``None`` for a connection frame or an
         idle-stream PRIORITY, or [`SKIP`][] once the frame is answered."""
         frame_type = frame.FrameType()
-        open_block = self._open_block
-        if open_block is not None and frame_type is not FrameTypes.CONTINUATION:
-            # §6.10: a block is atomic on the wire, unknown types included.
-            name = frame_type.name if frame_type is not None else 'unknown'
-            await self._connection_error(ErrorCodes.PROTOCOL_ERROR,
-                                         f'expected CONTINUATION, got {name}')
-            return SKIP
         if frame_type is None:
             return SKIP     # §5.5
         length = frame.length
@@ -253,6 +263,7 @@ class HTTP2Connection:
                 ErrorCodes.PROTOCOL_ERROR, f'{frame_type.name} with stream_id {stream_id}')
             return SKIP
         if frame_type is FrameTypes.CONTINUATION:
+            open_block = self._open_block
             if open_block is None:
                 await self._connection_error(
                     ErrorCodes.PROTOCOL_ERROR,

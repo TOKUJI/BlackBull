@@ -40,7 +40,7 @@ from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
                         _HTTP2_STREAM_QUEUE_DEPTH)
-from .http2_connection import SKIP, HTTP2Connection
+from .http2_connection import CONTINUATION_OCTET, SKIP, HTTP2Connection
 from .sender import AbstractWriter, FlowControlStalled, SenderFactory
 from ..native import warns_app_dicts
 from .access_log import (
@@ -819,6 +819,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     f'{DEFAULT_MAX_FRAME_SIZE}')
                 _signal_recipients(self._recipients)
                 return
+            if self._open_block is not None and data[3] != CONTINUATION_OCTET:
+                await self._interrupted_block(data[3])
+                continue
             try:
                 frame = self.factory.load(data)
             except Exception as exc:
