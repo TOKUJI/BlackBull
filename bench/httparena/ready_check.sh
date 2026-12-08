@@ -104,7 +104,7 @@ echo "  PASS [server up on :8080]"
 
 # --- probes ---------------------------------------------------------------
 probe "/pipeline 200"                "ok"      curl -s http://127.0.0.1:8080/pipeline
-probe "/baseline11 sum"              "^3$"     curl -s "http://127.0.0.1:8080/baseline11?int=1&int=2"
+probe "/baseline11 sum"              "^3$"     curl -s "http://127.0.0.1:8080/baseline11?a=1&b=2"
 
 # ── Probe applicability ────────────────────────────────────────────────────
 # Which listeners a framework must expose depends on the profiles it

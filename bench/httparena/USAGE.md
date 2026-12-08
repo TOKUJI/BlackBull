@@ -20,7 +20,7 @@
 主なルート:
 
 - `GET /pipeline` → `ok`
-- `GET/POST /baseline11` → クエリ数値と POST ボディを足した結果を返す
+- `GET/POST /baseline11` → クエリの `a` と `b`、POST ボディを足した結果を返す
 - `GET /json/{count}` → JSON レスポンスを返す
 - `POST /upload` → ボディ長を返す
 - `GET /ws` → WebSocket echo
@@ -70,7 +70,7 @@ docker run --rm --network host \
 
 ```bash
 curl -s "http://localhost:8080/pipeline"
-curl -s "http://localhost:8080/baseline11?a=1&b=2&c=3"
+curl -s "http://localhost:8080/baseline11?a=1&b=2"
 curl -s "http://localhost:8080/json/3?m=2.0" | python3 -m json.tool
 curl -sk "https://localhost:8081/baseline11?a=10"
 ```
@@ -78,7 +78,7 @@ curl -sk "https://localhost:8081/baseline11?a=10"
 期待値:
 
 - `/pipeline` → `ok`
-- `/baseline11?a=1&b=2&c=3` → `6`
+- `/baseline11?a=1&b=2` → `3`
 - `/json/3?m=2.0` → JSON レスポンス
 - HTTPS 側でも応答する
 

@@ -85,7 +85,7 @@ docker run --rm --network host \
 
 # In another terminal:
 curl -s "http://localhost:8080/pipeline"                  # → ok
-curl -s "http://localhost:8080/baseline11?a=1&b=2&c=3"     # → 6
+curl -s "http://localhost:8080/baseline11?a=1&b=2"         # → 3
 curl -s "http://localhost:8080/json/3?m=2.0" | python3 -m json.tool
 curl -sk "https://localhost:8081/baseline11?a=10"          # → 10
 ```
