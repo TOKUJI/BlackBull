@@ -10,9 +10,10 @@ import pytest
 from blackbull import ASGIApp, BlackBull, Response
 from blackbull.client import HTTP1Client, HTTP2Client, WebSocketClient, WebSocketH2Client
 from blackbull.env import reset_settings_cache
-from blackbull.router import ConfigurationError
+from blackbull.router import ConfigurationError, HTTPException
 from blackbull.protocol.frame_types import ErrorCodes
 from blackbull.server import Server
+from blackbull.protocol.http1 import ChunkedDecoder, MessageError
 from blackbull.server.ws_codec import WSOpcode
 from blackbull.utils import Scheme
 from blackbull.websocket import WebSocket
@@ -142,6 +143,56 @@ async def test_failing_before_the_response_starts_answers_500_and_logs(
 
     assert reply.status == 500
     assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+@pytest.mark.parametrize('mounted', [False, True])
+@pytest.mark.parametrize('source, expected', [('receive', 400), ('app', 500)])
+async def test_only_a_transport_body_error_keeps_its_status(
+        source, expected, mounted, monkeypatch, caplog):
+    async def reject(decoder):
+        raise MessageError('invalid body')
+
+    async def chunks():
+        yield b'abc'
+
+    monkeypatch.setattr(ChunkedDecoder, 'next', reject)
+
+    async def foreign(scope, receive, send):
+        if scope['type'] == 'http':
+            if source == 'app':
+                raise HTTPException(HTTPStatus.BAD_REQUEST)
+            await receive()
+
+    if mounted:
+        host = BlackBull()
+        host.mount('/foreign', ASGIApp(foreign, mounted=True))
+    else:
+        host = ASGIApp(foreign)
+    async with served(host) as server:
+        async with HTTP1Client('127.0.0.1', server.server.port) as client:
+            reply = await client.request('POST', '/foreign/', body=chunks())
+    assert (reply.status, reply.body) == (expected, HTTPStatus(expected).phrase.encode())
+    assert reply.headers.get(b'content-type') == b'text/plain; charset=utf-8'
+    assert ('Exception in ASGI application' in caplog.text) == (source == 'app')
+
+
+async def test_foreign_app_reading_a_stream_over_the_body_limit_answers_413(monkeypatch):
+    monkeypatch.setenv('BB_MAX_BODY_SIZE', '4')
+
+    async def read_body(scope, receive, send):
+        if scope['type'] == 'http':
+            while (await receive()).get('more_body'):
+                pass
+
+    async def chunks():
+        yield b'abc'
+        yield b'def'
+
+    async with served(read_body, asgi=True) as server:
+        async with HTTP1Client('127.0.0.1', server.server.port) as client:
+            reply = await client.request('POST', '/', body=chunks())
+
+    assert reply.status == 413
 
 
 @CLIENTS

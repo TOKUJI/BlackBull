@@ -11,12 +11,13 @@ from .asgi import _ASGIAppAdapter
 from .connection import Connection, disconnected
 from .event import EventDispatcher, EventHooks
 from .event_aggregator import emit_scope_end, handler_event, request_received_event
-from .native import NativeWSMessage, _native_from_asgi, raw_receive
+from .headers import _as_response_fields
+from .native import NativeResponse, NativeWSMessage, _native_from_asgi, raw_receive
 from .request import ClientDisconnected
-from .response import Response
-from .router import _HandledResponseError
+from .router import _HandledResponseError, _RequestBodyError
 
 logger = logging.getLogger(__name__)
+_ERROR_HEADERS = _as_response_fields([(b'content-type', b'text/plain; charset=utf-8')])
 
 
 class SendAfterDisconnect(OSError):
@@ -139,7 +140,7 @@ class _Exchange:
                            'of the response')
 
     async def run(self, call):
-        """Await *call*; answer 500 if it fails or returns before the response starts.
+        """Supervise the app until its response completes.
 
         Returns the exception answered for.  One raised after the response
         started, or a return before it completed, propagates: the transport
@@ -152,9 +153,13 @@ class _Exchange:
         except Exception as exc:
             if self._gone:
                 return None
-            logger.error('Exception in ASGI application', exc_info=exc)
+            if isinstance(exc, _RequestBodyError):
+                status = exc.status
+            else:
+                status = HTTPStatus.INTERNAL_SERVER_ERROR
+                logger.error('Exception in ASGI application', exc_info=exc)
             if self._state == _START:
-                await self._internal_error()
+                await self._error_response(status)
                 return exc
             if self._state == _DONE:
                 return exc
@@ -168,15 +173,14 @@ class _Exchange:
             return None
         if self._state == _START:
             logger.error('ASGI application returned without starting a response')
-            await self._internal_error()
+            await self._error_response(HTTPStatus.INTERNAL_SERVER_ERROR)
             return None
         raise RuntimeError('ASGI application returned without completing the response')
 
-    async def _internal_error(self):
+    async def _error_response(self, status: HTTPStatus):
         self._state = _DONE
-        await self._send(Response(b'Internal Server Error',
-                                  status=HTTPStatus.INTERNAL_SERVER_ERROR,
-                                  content_type='text/plain; charset=utf-8').to_native())
+        await self._send(NativeResponse.complete(
+            int(status), _ERROR_HEADERS.copy(), status.phrase.encode('ascii')))
 
 
 class _WebSocketExchange:

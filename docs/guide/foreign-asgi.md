@@ -104,7 +104,9 @@ See [Listeners](listeners.md) for startup and cleanup ownership.
 
 ## HTTP errors and disconnects
 
-- An exception or return before `http.response.start` produces `500`.
+- Before `http.response.start`, an unhandled HTTP/1.1 body read error produces
+  `400` for invalid framing or `413` for a size violation. An application failure
+  or a return without a response produces `500`.
 - An exception or return before a started response completes ends the
   exchange; a replacement `500` is not sent. H1 ends the connection; H2 ends
   the affected stream.
