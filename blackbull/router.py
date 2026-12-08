@@ -338,6 +338,10 @@ class HTTPException(Exception):
         self.detail = detail
 
 
+class _RequestBodyError(HTTPException):
+    """The transport rejected the request body during a read."""
+
+
 class UnprocessableQuery(HTTPException):
     """RFC 10008 §2.2 — a well-formed QUERY whose contents cannot be processed.
 

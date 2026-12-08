@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 from abc import ABC, abstractmethod
 from collections import deque
+from http import HTTPStatus
 from time import monotonic as _monotonic
 from typing import Awaitable, Callable, NoReturn, Optional
 
@@ -73,16 +74,9 @@ _WS_CONTROL_OPS = (WSOpcode.CLOSE, WSOpcode.PING, WSOpcode.PONG)
 # Reader abstraction
 # ---------------------------------------------------------------------------
 
-def _bad_request(detail: str):
-    from http import HTTPStatus  # noqa: PLC0415
-    from ..router import HTTPException  # noqa: PLC0415
-    return HTTPException(HTTPStatus.BAD_REQUEST, detail)
-
-
-def _content_too_large(detail: str):
-    from http import HTTPStatus  # noqa: PLC0415
-    from ..router import HTTPException  # noqa: PLC0415
-    return HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, detail)
+def _body_error(status: HTTPStatus, detail: str):
+    from ..router import _RequestBodyError  # noqa: PLC0415
+    return _RequestBodyError(status, detail)
 
 
 # MAL-CHUNK-EXT-64K (CVE-2023-39326 class) — the bound on one chunk-size or
@@ -479,7 +473,7 @@ class HTTP1Recipient(BaseRecipient):
         keep it alive.
         """
         # Lazily, once per drain rather than per chunk: ``router`` cannot be
-        # imported at module scope here (see [`_bad_request`][]).
+        # imported at module scope here (see [`_body_error`][]).
         from ..router import HTTPException  # noqa: PLC0415
         drained = 0
         while not self._done:
@@ -517,11 +511,12 @@ class HTTP1Recipient(BaseRecipient):
             log_cap_hit('h1_chunk_line_length', requested=exc.length,
                         limit=_CHUNK_LINE_MAX, scope_path=self._req_path,
                         protocol='http1')
-            raise _bad_request('chunk framing line exceeds length limit') from None
+            raise _body_error(HTTPStatus.BAD_REQUEST,
+                              'chunk framing line exceeds length limit') from None
         except MessageError as exc:
             # The stream is desynced: the actor closes rather than keep-alive.
             self.framing_broken = True
-            raise _bad_request(str(exc)) from None
+            raise _body_error(HTTPStatus.BAD_REQUEST, str(exc)) from None
         if data is None:
             self._done = True
             return None
@@ -547,7 +542,7 @@ class HTTP1Recipient(BaseRecipient):
             log_cap_hit('max_body_size',
                         requested=self._body_seen, limit=self._max_body,
                         scope_path=self._req_path, protocol='http1')
-            raise _content_too_large(
+            raise _body_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 f'request body exceeds {self._max_body} bytes')
         if self._min_rate:
             floor = self._rate_floor
