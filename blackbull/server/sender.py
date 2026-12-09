@@ -179,6 +179,9 @@ class AbstractWriter(ABC):
     #: Set by the actor when a dict sent on this connection can only come
     #: from a native app's code (BBD010).
     warn_dicts = False
+    #: A write can wait with part of its bytes unsent, so a cancel there would
+    #: cut a frame; otherwise every write hands all its bytes over first.
+    waits_mid_write = False
 
     def peer_is_gone(self) -> bool:
         """True when the transport has already recorded the loss.

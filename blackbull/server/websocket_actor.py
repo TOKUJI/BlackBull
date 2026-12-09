@@ -153,19 +153,20 @@ class WebSocketActor(Actor):
                 if not sending:
                     task.cancel()
 
-            async def send_before_retirement(event, _status=None, _headers=None):
-                nonlocal sending
-                if retiring:
-                    raise asyncio.CancelledError
-                sending = True
-                try:
-                    await self._send(event, _status, _headers)
-                finally:
-                    sending = False
-                if retiring:
-                    raise asyncio.CancelledError
+            if self._writer.waits_mid_write:
+                async def send_before_retirement(event, _status=None, _headers=None):
+                    nonlocal sending
+                    if retiring:
+                        raise asyncio.CancelledError
+                    sending = True
+                    try:
+                        await self._send(event, _status, _headers)
+                    finally:
+                        sending = False
+                    if retiring:
+                        raise asyncio.CancelledError
 
-            app_send = send_before_retirement
+                app_send = send_before_retirement
             drain.register(retire)
         try:
             if drain is not None and drain.requested:

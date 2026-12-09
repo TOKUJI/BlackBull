@@ -168,6 +168,54 @@ async def test_a_websocket_is_told_the_server_is_going_away(client_type, h2_ws):
         assert message == {'type': 'websocket.disconnect', 'code': 1001}
 
 
+def _blocked_sender_app(payload: bytes, sending: asyncio.Event, sent: asyncio.Event) -> BlackBull:
+    app = BlackBull()
+
+    @app.route(path='/ws', scheme=Scheme.websocket)
+    async def ws(conn, receive, send):
+        await receive()
+        await send(NativeWSMessage.accept())
+        sending.set()
+        await send(NativeWSMessage.binary_message(payload))
+        sent.set()
+        await asyncio.Event().wait()
+
+    return app
+
+
+@pytest.mark.parametrize('h2', [False, True], ids=['h1', 'h2'])
+async def test_a_send_in_progress_finishes_before_going_away(h2, h2_ws):
+    """The peer is not reading, so the send waits for backpressure or flow-control
+    credit when the stop begins; the message still arrives whole, then 1001."""
+    payload = bytes(range(256)) * (262144 if not h2 else 1024)
+    sending, sent = asyncio.Event(), asyncio.Event()
+    async with served(_blocked_sender_app(payload, sending, sent), tls=h2) as server:
+        if h2:
+            async with WebSocketH2Client('127.0.0.1', server.server.port, ssl=h2_ws) as client:
+                ws = await asyncio.wait_for(client.connect('/ws'), 5)
+                await asyncio.wait_for(sending.wait(), 5)
+                await asyncio.sleep(0.2)
+                assert not sent.is_set()
+                stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+                await asyncio.sleep(0.2)
+                assert await ws.receive() == (WSOpcode.BINARY, payload)
+                assert await ws.receive() == (WSOpcode.CLOSE, struct.pack('>H', 1001))
+                await stop
+            return
+        wire = await server.wire()
+        await wire.send(WS_UPGRADE)
+        assert (await wire.response()).status == 101
+        await asyncio.wait_for(sending.wait(), 5)
+        await asyncio.sleep(0.2)
+        assert not sent.is_set()
+        stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+        await asyncio.sleep(0.2)
+        assert await wire.recv_exactly(10) == b'\x82\x7f' + len(payload).to_bytes(8, 'big')
+        assert await wire.recv_exactly(len(payload)) == payload
+        assert await wire.recv_exactly(4) == b'\x88\x02' + struct.pack('>H', 1001)
+        await stop
+
+
 @pytest.mark.parametrize('close', [
     NativeWSMessage.close(1000), {'type': 'websocket.close', 'code': 1000},
 ], ids=['native', 'dict'])
