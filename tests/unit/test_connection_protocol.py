@@ -434,7 +434,7 @@ class TestLingerClose:
         proto, transport = wired
         _deliver(proto, b'part of a body')
         await proto.reader.read()
-        proto.reader.body_unread = True
+        proto.reader.peer_sending = True
         proto.write(b'HTTP/1.1 413 Content Too Large\r\n\r\n')
         await proto.linger_close(timeout=0.05)
         assert transport.eofs == 1, 'closed under a peer still sending'

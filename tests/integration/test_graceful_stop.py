@@ -3,8 +3,8 @@
 HTTP/2 goes away in two steps (RFC 9113 §6.8): GOAWAY with 2^31-1 and a PING,
 then, once the PING is answered, GOAWAY with the last stream served; a later
 stream is refused, and the connection closes when what it admitted is done.
-A WebSocket is told the server is going away (1001); a connection that has not
-yet said which protocol it speaks closes at once.
+A WebSocket is told the server is going away (1001); a connection awaiting a
+request closes at once.
 """
 import asyncio
 import ssl
@@ -244,13 +244,24 @@ async def test_http1_finishes_current_response_during_stop(head_sent, request_he
     assert requests == ['/hold']
 
 
-async def test_a_connection_that_has_said_nothing_closes_at_once():
+@pytest.mark.parametrize('first', [b'', b'GET /fast HTTP/1.1\r\nHost: x\r\n\r\n'],
+                         ids=['said-nothing', 'between-requests'])
+async def test_a_connection_awaiting_a_request_closes_gracefully_at_once(first, monkeypatch):
+    monkeypatch.setenv('BB_HEADER_TIMEOUT', '60')
+    monkeypatch.setenv('BB_KEEP_ALIVE_TIMEOUT', '60')
+    reset_settings_cache()
     async with served(_app()) as server:
         wire = await server.wire()
-        await asyncio.sleep(0.1)
-        started = time.monotonic()
-        stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+        if first:
+            await wire.send(first)
+            assert (await wire.response()).body == b'fast'
+        else:
+            await asyncio.sleep(0.1)
+        stop = asyncio.create_task(server.server.stop(drain_timeout=30.0))
         async with asyncio.timeout(2):
             assert await wire.reader.read() == b''
-        await stop
-        assert time.monotonic() - started < 2
+            # A request that raced the close is read off, not answered with a reset.
+            for _ in range(2):
+                await wire.send(b'GET /fast HTTP/1.1\r\nHost: x\r\n\r\n')
+                await asyncio.sleep(0.05)
+            await stop

@@ -29,6 +29,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- `Server.stop` closes an HTTP/1.1 keep-alive connection between requests at
+  once instead of after up to `BB_KEEP_ALIVE_TIMEOUT`. Every close of a
+  connection awaiting a request lingers, so a request sent at that moment is
+  read off rather than answered with a reset (BLA-700).
 - Simplified handlers with typed query parameters read only the declared names
   from the query string instead of parsing all of it, and a digit-only `int`
   value is converted without decoding. The contract is unchanged: the last
