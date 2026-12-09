@@ -126,3 +126,32 @@ def test_the_httparena_runner_pulls_back_only_the_results(tmp_path):
 
     pulled = sorted(str(p.relative_to(run)) for p in run.rglob('*') if p.is_file())
     assert pulled == ['httparena-tree/results/baseline/512/blackbull.json']
+
+
+def _httparena(script: str, **env: str) -> subprocess.CompletedProcess[str]:
+    job = ROOT / 'bench/cloud/jobs/httparena.sh'
+    return subprocess.run(['bash', '-c', f'source {job} && {script}'], cwd=ROOT,
+                          env={**os.environ, 'PROFILES': 'baseline', **env},
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_the_httparena_job_stages_a_build_with_its_own_app(tmp_path):
+    """BB_APPS gives one build its own app.py; the others keep the tree's."""
+    app = tmp_path / 'old_app.py'
+    app.write_text('OLD = 1\n')
+    stubs = ('_ssh() { :; }; ssh() { cat > /dev/null; }; '
+             '_rsync() { echo "rsync $*"; }; HA_HOST=h; PYTHON_IMAGE=p; ')
+    staged = {}
+    for fw in ('blackbull-old', 'blackbull-new'):
+        done = _httparena(f'{stubs} _stage_blackbull {fw} 0 "" w.whl',
+                          BB_APPS=f'blackbull-old={app}')
+        assert done.returncode == 0, done.stderr
+        staged[fw] = done.stdout
+    assert f'rsync {app} h:HttpArena/frameworks/blackbull-old/app.py' in staged['blackbull-old']
+    assert 'old_app.py' not in staged['blackbull-new']
+
+
+def test_the_httparena_job_refuses_a_missing_app(tmp_path):
+    done = _httparena('job_preflight', BB_APPS=f'blackbull={tmp_path / "none.py"}')
+    assert done.returncode != 0
+    assert 'BB_APPS' in done.stderr
