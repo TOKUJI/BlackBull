@@ -1832,9 +1832,10 @@ class WebSocketSender(BaseSender):
         return encode_frame_header(len(raw), opcode, rsv1=rsv1), raw
 
     async def _send_close(self, code: int) -> None:
+        # Before the drain: a retirement may cancel it with the frame written.
+        self.close_sent = True
         await self._write(encode_frame(code.to_bytes(2, 'big'),
                                        opcode=WSOpcode.CLOSE))
-        self.close_sent = True
 
     async def __call__(self, body: _WSSenderEvent | NativeWSMessage,
                        _status: int | None = None,
