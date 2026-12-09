@@ -14,6 +14,7 @@
 #       and any other blackbull-NAME that BB_WHEELS gives a wheel.
 #   BB_WHEELS  space-separated NAME=WHEEL pairs, e.g. 'blackbull-v0810=dist/a.whl'
 #       Put variants side by side to measure them on one instance in one session.
+#   BB_APPS  space-separated NAME=APP_PY pairs: that build's app.py instead of the tree's
 #   INSTANCE_TYPE(=c7a.2xlarge)  BLACKBULL_VERSION(=pyproject's)  PYTHON_IMAGE(=python:3.13-slim)
 #   LOCAL_BB_WHEEL(=0)  1 = build and install a wheel of the working tree (BB_WHEEL_PATH: a built one)
 #   BB_UVLOOP(=0) BB_ACCESS_LOG(=0) BB_PHASE_TRACE
@@ -31,7 +32,7 @@ TOPO=single
 
 HTTPARENA_KNOBS=(PROFILES FRAMEWORKS INSTANCE_TYPE BLACKBULL_VERSION PYTHON_IMAGE LOCAL_BB_WHEEL
                  BB_UVLOOP BB_ACCESS_LOG BB_PHASE_TRACE SKIP_VALIDATE STAGE_PEERS WEB_WORKERS
-                 WEB_NOFILE WRK_CPUS WRK_NOFILE DATABASE_MAX_CONN BB_WHEELS)
+                 WEB_NOFILE WRK_CPUS WRK_NOFILE DATABASE_MAX_CONN BB_WHEELS BB_APPS)
 
 job_preflight() {
     [ -n "${PROFILES:-}" ] || { echo "httparena: set PROFILES (e.g. 'baseline json static')" >&2; return 1; }
@@ -48,8 +49,12 @@ job_preflight() {
     local fw
     for fw in $FRAMEWORKS; do
         case "$fw" in blackbull|blackbull-uvloop|blackbull-asgiscope|blackbull-base) continue ;; blackbull-*)
-            [ -f "$(_wheel_for "$fw")" ] || { echo "httparena: $fw needs a wheel in BB_WHEELS" >&2; return 1; } ;;
+            [ -f "$(_pair_for "${BB_WHEELS:-}" "$fw")" ] || { echo "httparena: $fw needs a wheel in BB_WHEELS" >&2; return 1; } ;;
         esac
+    done
+    local pair
+    for pair in ${BB_APPS:-}; do
+        [ -f "${pair#*=}" ] || { echo "httparena: BB_APPS gives ${pair%%=*} a missing ${pair#*=}" >&2; return 1; }
     done
     if [[ "$INSTANCE_TYPE" =~ [0-9]i ]]; then
         echo "WARNING: $INSTANCE_TYPE is Intel with SMT: the server and load-generator cpusets share physical cores." >&2
@@ -63,9 +68,9 @@ job_preflight() {
 }
 
 _ssh() { ssh -n "${SSH_OPTS[@]}" "$HA_HOST" "$@"; }
-_wheel_for() {  # the wheel BB_WHEELS gives framework $1
+_pair_for() {  # the value NAME=VALUE pairs $1 give framework $2
     local pair
-    for pair in ${BB_WHEELS:-}; do [ "${pair%%=*}" = "$1" ] && { echo "${pair#*=}"; return; }; done
+    for pair in $1; do [ "${pair%%=*}" = "$2" ] && { echo "${pair#*=}"; return; }; done
 }
 _rsync() { rsync -e "ssh ${SSH_OPTS[*]}" -az "$@"; }
 
@@ -116,6 +121,8 @@ _stage_blackbull() {
     echo ">>> staging $fw (BB_UVLOOP=$uvloop BB_FORCE_ASGI_SCOPE=${scope:-unset})"
     _ssh "mkdir -p $dir" || return 1
     _rsync --delete bench/httparena/{app.py,launcher.py,meta.json,db.py,grpc_bench.py,workers.py} "$HA_HOST:$dir/" || return 1
+    local app; app="$(_pair_for "${BB_APPS:-}" "$fw")"
+    if [ -n "$app" ]; then _rsync "$app" "$HA_HOST:$dir/app.py" || return 1; fi
     # Upstream's .dockerignore excludes local modules.
     _ssh "rm -f $dir/.dockerignore" || return 1
     if [ -n "$wheel" ]; then
@@ -202,7 +209,7 @@ job_setup() {
             blackbull-uvloop) _stage_blackbull blackbull-uvloop 1 "" ;;
             blackbull-asgiscope) _stage_blackbull blackbull-asgiscope "$BB_UVLOOP" 1 ;;
             blackbull-base) _stage_blackbull blackbull-base "$BB_UVLOOP" "" "$BASE_BB_WHEEL_PATH" ;;
-            blackbull-*) _stage_blackbull "$fw" "$BB_UVLOOP" "" "$(_wheel_for "$fw")" ;;
+            blackbull-*) _stage_blackbull "$fw" "$BB_UVLOOP" "" "$(_pair_for "${BB_WHEELS:-}" "$fw")" ;;
             sanic|aiohttp) [ "$STAGE_PEERS" = 1 ] && _stage_peer "$fw" ;;
             *) true ;;
         esac || return 1
