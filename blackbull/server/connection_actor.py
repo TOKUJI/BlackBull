@@ -1,5 +1,4 @@
 """Connection Actor — owns one transport and spawns its protocol actor."""
-import asyncio
 import time
 import logging
 from collections.abc import Awaitable, Callable
@@ -208,17 +207,16 @@ class ConnectionActor(Actor):
             # delimiters, no HTTP knowledge.  Each binding reads its own framing.
             alpn_binding = self._registry.by_alpn(self._alpn)
             try:
-                if alpn_binding is not None:
-                    # ALPN pre-commits the protocol; still wait for its declared
-                    # prefix length under the deadline so a silent peer is timed out.
-                    await self._guarded(
-                        dl, deadline, self._peek(alpn_binding.detect_prefix_len))
-                    binding = alpn_binding
-                else:
-                    binding = await self._guarded(
-                        dl, deadline,
-                        self._peek_and_select(self._registry.detection_order))
-            except (asyncio.TimeoutError, TimeoutError):
+                with dl.within(deadline or 0.0):
+                    if alpn_binding is not None:
+                        # ALPN pre-commits the protocol; still wait for its declared
+                        # prefix length so a silent peer is timed out.
+                        await self._peek(alpn_binding.detect_prefix_len)
+                        binding = alpn_binding
+                    else:
+                        binding = await self._peek_and_select(
+                            self._registry.detection_order)
+            except TimeoutError:
                 # Slowloris at detection: hand the "peer was too slow" decision to
                 # the binding that would have served it — ALPN's committed binding,
                 # else the cleartext catch-all (http1, which emits a 408).  The
@@ -247,13 +245,6 @@ class ConnectionActor(Actor):
         self._reader.peer_sending = True
         self._dl._task.cancel()
 
-    async def _guarded(self, dl: Guard, deadline: 'float | None', coro):
-        """Run *coro*, detection, under the connection deadline if one is configured."""
-        if deadline is not None:
-            with dl.within(deadline):
-                return await coro
-        return await coro
-
     def _fallback_binding(self) -> 'ProtocolBinding | None':
         """The cleartext catch-all (``http1``, registered last) — the binding a
         silent cleartext peer is treated as.  ``None`` if no cleartext bindings
@@ -272,8 +263,7 @@ class ConnectionActor(Actor):
         protocols close silently.
         """
         from .cap_log import log_cap_hit  # noqa: PLC0415
-        # The deadline only fires under ``_guarded``, which arms a timer solely
-        # when a deadline is configured — so it is non-None on this path.
+        # A window of 0 arms no timer, so the deadline is set on this path.
         assert deadline is not None
         proto = binding.name if binding is not None else 'unknown'
         logger.warning('slowloris: %s peer sent no discriminator within %.1fs',
