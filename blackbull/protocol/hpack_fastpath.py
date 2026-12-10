@@ -54,13 +54,6 @@ def encode_status(encoder, status: int, fields) -> bytes:
     return prefix + encoder.encode(fields)
 
 
-def status_prefix(status: str | bytes) -> bytes | None:
-    """Static-table encoding of a str or bytes ``:status`` value, or None."""
-    if status.__class__ is str:
-        status = status.encode('ascii', 'replace')
-    return _STATIC_INDEXED.get((b':status', status))
-
-
 def pseudo_fast_bytes(name, value) -> bytes | None:
     """Return static-table encoding for a str/bytes name/value pair, or None.
     """

@@ -571,17 +571,7 @@ class Headers(FrameBase):
     def save(self, *, max_frame_size: int | None = None):
         if self.encoder is None:
             raise no_hpack_context(self, 'encoder')
-        encoder = self.encoder
-        pseudo_items = self.pseudo_headers.items()
-        status = self.pseudo_headers.get(PseudoHeaders.STATUS)
-        if status is not None:
-            fields = chain(((k, v) for k, v in pseudo_items if k is not PseudoHeaders.STATUS),
-                           self.headers)
-            prefix = hpack_fastpath.status_prefix(status)
-            payload = (encoder.encode(chain(((b':status', status),), fields)) if prefix is None
-                       else hpack_fastpath.encode_with_prefix(encoder, prefix, fields))
-        else:
-            payload = encoder.encode(chain(pseudo_items, self.headers))
+        payload = self.encoder.encode(chain(self.pseudo_headers.items(), self.headers))
         self.length = len(payload)
 
         if max_frame_size is not None:
