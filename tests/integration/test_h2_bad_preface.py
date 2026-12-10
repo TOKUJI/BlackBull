@@ -37,6 +37,7 @@ async def test_invalid_preface_is_answered_without_error_log(caplog, tls):
 
 @pytest.mark.asyncio
 async def test_short_preface_ends_without_error_log(caplog, tls):
+    """Over h2c a partial preface is never handed to HTTP/2; only TLS reaches it."""
     caplog.set_level(logging.DEBUG, logger='blackbull')
     async with served(BlackBull(), tls=tls) as server:
         w = await server.wire(alpn=['h2'])
