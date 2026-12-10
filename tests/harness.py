@@ -111,6 +111,46 @@ class Wire:
             pass
 
 
+class LazyTLSWire:
+    """A TLS client that reads only what is asked for.
+
+    asyncio's TLS client consumes a close_notify as soon as it arrives and then
+    stops writing; this one can still send after the server's close_notify.
+    Each call runs in a thread so the server keeps running.
+    """
+
+    def __init__(self, tls: ssl.SSLSocket):
+        self._tls = tls
+
+    async def send(self, data: bytes) -> None:
+        await asyncio.to_thread(self._tls.sendall, data)
+
+    async def read_h2_frame(self) -> tuple[int, int, int, bytes]:
+        head = await asyncio.to_thread(self._recv_exactly, 9)
+        payload = await asyncio.to_thread(
+            self._recv_exactly, int.from_bytes(head[:3], 'big'))
+        return head[3], head[4], int.from_bytes(head[5:], 'big') & 0x7fffffff, payload
+
+    async def closed(self) -> bool:
+        """True once the server has closed, without data first."""
+        try:
+            return await asyncio.to_thread(self._tls.recv, 1) == b''
+        except OSError:
+            return True
+
+    def close(self) -> None:
+        self._tls.close()
+
+    def _recv_exactly(self, n: int) -> bytes:
+        buf = b''
+        while len(buf) < n:
+            chunk = self._tls.recv(n - len(buf))
+            if not chunk:
+                raise asyncio.IncompleteReadError(buf, n)
+            buf += chunk
+        return buf
+
+
 def _http_only(app):
     async def wrapped(conn, receive, send):
         if not (isinstance(conn, dict) and conn.get('type') == 'lifespan'):
@@ -125,6 +165,7 @@ class Served:
         self.server = server
         self.tls = tls
         self.wires: list[Wire] = []
+        self.lazy_wires: list[LazyTLSWire] = []
 
     async def wire(self, *, alpn: list[str] | None = None,
                    host: str = '127.0.0.1',
@@ -156,6 +197,23 @@ class Served:
         self.wires.append(w)
         return w
 
+    async def lazy_tls_wire(self, *, alpn: list[str]) -> LazyTLSWire:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        ctx.set_alpn_protocols(alpn)
+
+        def connect() -> ssl.SSLSocket:
+            raw = socket.create_connection(('127.0.0.1', self.server.port), timeout=TIMEOUT)
+            try:
+                return ctx.wrap_socket(raw)
+            except BaseException:
+                raw.close()
+                raise
+
+        w = LazyTLSWire(await asyncio.to_thread(connect))
+        self.lazy_wires.append(w)
+        return w
+
 
 @asynccontextmanager
 async def served(app, *, tls: bool = False, **server_kwargs):
@@ -180,6 +238,8 @@ async def served(app, *, tls: bool = False, **server_kwargs):
     finally:
         for w in s.wires:
             await w.aclose()
+        for lw in s.lazy_wires:
+            lw.close()
         await server.stop(drain_timeout=TIMEOUT)
         await running
 
