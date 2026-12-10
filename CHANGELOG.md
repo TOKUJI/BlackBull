@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.83.3] — 2026-12-10
+
 ### Changed
 
 - `Server.stop` closes an HTTP/1.1 keep-alive connection between requests at
@@ -44,12 +46,18 @@ metadata; reinstall an editable checkout after changing that version.
   refused with `REFUSED_STREAM`. A WebSocket is closed with 1001, and a
   connection that has sent nothing closes at once. Before, a stop sent no
   GOAWAY or close code and waited for each connection to end on its own, up
-  to the drain timeout. HTTP/1.1 is unchanged. A reload worker's HTTP/2 also
-  goes away in the two steps, so a stream the client opened before seeing the
-  first GOAWAY is served rather than refused (BLA-613).
+  to the drain timeout. A reload worker's HTTP/2 also goes away in the two
+  steps, so a stream the client opened before seeing the first GOAWAY is
+  served rather than refused (BLA-613). HTTP/1.1 finishes the current
+  response, with `Connection: close` if its headers are still pending, and
+  closes the connection; before, a keep-alive connection went on serving
+  requests (BLA-744).
 
 ### Fixed
 
+- A foreign ASGI app that leaves an HTTP/1.1 request body error unhandled
+  before `http.response.start` is answered 400 for invalid framing or 413 for
+  a size violation. Before, it was answered 500 (BLA-730).
 - HTTP/2, server and client: a frame other than CONTINUATION while a field
   block is open is a `PROTOCOL_ERROR` before the frame is decoded (RFC 9113
   §6.10). Before, an interposed HEADERS whose block could not be decoded was
