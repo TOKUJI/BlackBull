@@ -6369,7 +6369,10 @@ app.run<span class="o">(</span><span class="nv">port</span><span class="o">=</sp
 </code></pre></div>
 <p>Multi-worker uses <strong>pre-fork multiprocessing</strong> — each worker is
 a separate OS process, not a thread.  The master process binds
-the socket, forks workers, and then sleeps until SIGTERM/SIGINT.</p>
+the socket, forks workers, and then sleeps until SIGTERM/SIGINT.
+Reload uses the same master. A platform without <code>fork</code>, such as Windows,
+runs one worker without reload; asking for more workers or for reload
+there stops at startup with an error.</p>
 <p>The master owns the complete listener set and every <code>Process</code> object until a
 successful handoff or shutdown. Worker creation is sequentially committed: if
 worker N cannot start, workers 0 through N−1 are terminated and joined before
