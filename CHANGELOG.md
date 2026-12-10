@@ -29,6 +29,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- An HTTP/2 peer that sends an invalid connection preface is answered GOAWAY
+  `PROTOCOL_ERROR` with one WARNING line, and one that closes before the
+  preface is complete ends quietly. Before, both were logged at ERROR as a
+  failed connection with a traceback (BLA-755).
 - On a platform without `fork`, such as Windows, several workers or reload
   stop at startup with an error that names the limitation, before warm-up or
   binding. Before, startup failed with `cannot find context for 'fork'` after

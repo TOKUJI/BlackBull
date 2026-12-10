@@ -322,9 +322,10 @@ def _bad_preface_conn(exc: BaseException):
 
 
 @pytest.mark.asyncio
-async def test_bad_preface_is_refused_when_the_goaway_write_fails():
-    with pytest.raises(ValueError, match='Invalid HTTP/2 preface'):
-        await Http2Binding().serve(_bad_preface_conn(OSError('peer gone')))
+async def test_bad_preface_is_refused_when_the_goaway_write_fails(caplog):
+    await Http2Binding().serve(_bad_preface_conn(OSError('peer gone')))
+    assert [r.levelname for r in caplog.records
+            if 'invalid preface' in r.getMessage()] == ['WARNING']
 
 
 @pytest.mark.asyncio
