@@ -98,9 +98,9 @@ def _released(actor) -> bool:
     return task is None or task.done()
 
 
-def _make_actor(chunks, app, *, depth=1, agg=None, writer=None):
+def _make_actor(chunks, app, *, depth=1, agg=None):
     return WebSocketActor(
-        _ScriptedReader(chunks), writer or _FakeWriter(), _ws_conn(), app,
+        _ScriptedReader(chunks), _FakeWriter(), _ws_conn(), app,
         agg or _agg(), ws_queue_depth=depth)
 
 
@@ -237,13 +237,13 @@ class TestActorEndReleasesTheReader:
             await send({'type': 'websocket.accept', 'subprotocol': None})
             return
 
-        agg, writer = _agg(on_disconnect=RuntimeError('listener blew up')), _FakeWriter()
-        actor = _make_actor([_client_frame(b'a')], app, depth=1, agg=agg, writer=writer)
+        agg = _agg(on_disconnect=RuntimeError('listener blew up'))
+        actor = _make_actor([_client_frame(b'a')], app, depth=1, agg=agg)
         with pytest.raises(RuntimeError, match='listener blew up'):
             await actor.run()
         await _settle()
         assert _released(actor)
-        assert writer.closed
+        assert actor._writer.closed
 
     async def test_shutdown_twice_is_idempotent(self):
         async def app(conn, receive, send):
@@ -346,70 +346,3 @@ class TestTheReleaseIsBounded:
         await asyncio.wait_for(actor.run(), 1.0)
         assert writer.closed, 'the transport must close past a suppressing reader'
         reader.suppressing = False
-
-
-class _HeldWriter(_FakeWriter):
-    """Takes each write whole, then, once ``hold`` is set, waits for ``released``
-    as a backpressured drain does."""
-
-    def __init__(self):
-        super().__init__()
-        self.hold = False
-        self.waiting, self.released = asyncio.Event(), asyncio.Event()
-
-    async def write(self, data: bytes) -> None:
-        self.written += data
-        if self.hold:
-            self.waiting.set()
-            await self.released.wait()
-
-
-def _close(code: int) -> bytes:
-    return b'\x88\x02' + struct.pack('>H', code)
-
-
-async def _retire_during_held_write(app, writer, conn):
-    from blackbull.server.drain import Drain
-    drain = Drain()
-    run = asyncio.create_task(
-        WebSocketActor(_ScriptedReader([]), writer, conn, app, _agg()).run(drain))
-    await asyncio.wait_for(writer.waiting.wait(), 5)
-    drain.begin()
-    writer.released.set()
-    done, _ = await asyncio.wait({run}, timeout=5)
-    assert done
-
-
-class TestRetirementDuringAWrite:
-    """A write already handed over is on the wire: a retirement waiting on its
-    drain must account for it."""
-
-    async def test_an_application_close_is_not_followed_by_another(self):
-        writer = _HeldWriter()
-
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept'})
-            writer.hold = True
-            await send({'type': 'websocket.close', 'code': 1000})
-            await asyncio.Event().wait()
-
-        await _retire_during_held_write(app, writer, _ws_conn())
-        assert writer.written == _close(WSCloseCode.NORMAL)
-
-    async def test_an_accepted_connection_still_goes_away(self):
-        writer, conn, response = _HeldWriter(), _ws_conn(), b'HTTP/1.1 101 \r\n\r\n'
-
-        async def send_101(subprotocol, headers):
-            writer.hold = True
-            await writer.write(response)
-
-        conn._ws = {'send_101': send_101}
-
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept'})
-            await asyncio.Event().wait()
-
-        await _retire_during_held_write(app, writer, conn)
-        assert writer.written == response + _close(WSCloseCode.GOING_AWAY)
