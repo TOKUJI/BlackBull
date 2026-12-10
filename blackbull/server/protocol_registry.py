@@ -6,7 +6,9 @@ bindings out of the top-level public exports.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,9 +17,11 @@ from typing import Any
 from ..event_aggregator import EventAggregator
 from .deadline import Guard
 from .http1_actor import HTTP1Actor
-from .recipient import AbstractReader, _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE
+from .recipient import AbstractReader, IncompleteReadError, _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE
 from .sender import AbstractWriter
 from .drain import Drain
+
+logger = logging.getLogger(__name__)
 
 
 _HTTP2_PREFACE_FIRST_LINE = b'PRI * HTTP/2.0\r\n'
@@ -180,7 +184,10 @@ class Http2Binding(ProtocolBinding):
         # the peer arrived via ALPN ``h2`` or the cleartext preface.
         # ``readexactly`` (not ``read``) so a byte-by-byte peer still yields
         # the whole remainder.
-        preface = await conn.reader.readexactly(len(_HTTP2_PREFACE))
+        try:
+            preface = await conn.reader.readexactly(len(_HTTP2_PREFACE))
+        except (IncompleteReadError, asyncio.IncompleteReadError):
+            return  # the peer left before finishing the preface
         if preface != _HTTP2_PREFACE:
             # Best-effort GOAWAY(PROTOCOL_ERROR) before closing so a peer that
             # did implement HTTP/2 gets a clean diagnosis.  Frame it by hand —
@@ -191,7 +198,9 @@ class Http2Binding(ProtocolBinding):
                       + int(ErrorCodes.PROTOCOL_ERROR).to_bytes(4, 'big'))
             with contextlib.suppress(Exception):
                 await conn.writer.write(goaway)
-            raise ValueError(f'Invalid HTTP/2 preface: {preface!r}')
+            logger.warning('HTTP/2 connection error PROTOCOL_ERROR: invalid preface %r',
+                           preface)
+            return
         await self._run(conn)
 
     async def _run(self, conn: ConnectionView) -> None:

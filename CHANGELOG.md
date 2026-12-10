@@ -27,6 +27,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- An HTTP/2 peer that sends an invalid connection preface is answered GOAWAY
+  `PROTOCOL_ERROR` with one WARNING line, and one that closes before the
+  preface is complete ends quietly. Before, both were logged at ERROR as a
+  failed connection with a traceback (BLA-755).
+
 ## [0.83.3] — 2026-12-10
 
 ### Changed
