@@ -257,7 +257,7 @@ class SettingFrame(FrameBase):
         for identifier, parsed in self._iter_settings():
             attr = self._SETTING_ATTRS.get(identifier)
             if attr is None:
-                logger.error(f'unknown identifier: {identifier.to_bytes(2, "big")}, {parsed}')
+                logger.error('unknown identifier: %#06x, %s', identifier, parsed)
                 continue
             setattr(self, attr, parsed)
             if _DEBUG:
@@ -575,9 +575,11 @@ class Headers(FrameBase):
         pseudo_items = self.pseudo_headers.items()
         status = self.pseudo_headers.get(PseudoHeaders.STATUS)
         if status is not None:
-            pseudo_items = ((k, v) for k, v in pseudo_items if k is not PseudoHeaders.STATUS)
-            payload = hpack_fastpath.encode_status(
-                encoder, status, chain(pseudo_items, self.headers))
+            fields = chain(((k, v) for k, v in pseudo_items if k is not PseudoHeaders.STATUS),
+                           self.headers)
+            prefix = hpack_fastpath.status_prefix(status)
+            payload = (encoder.encode(chain(((b':status', status),), fields)) if prefix is None
+                       else hpack_fastpath.encode_with_prefix(encoder, prefix, fields))
         else:
             payload = encoder.encode(chain(pseudo_items, self.headers))
         self.length = len(payload)
@@ -607,8 +609,8 @@ class Headers(FrameBase):
 
     def __repr__(self):
         head = [super(Headers, self).__repr__()]
-        head += [f'{k}: {v}' for k, v in self.pseudo_headers.items()]
-        head += [f'{k}: {v}' for k, v in self.headers]
+        head += [f'{k}: {v!r}' for k, v in self.pseudo_headers.items()]
+        head += [f'{k!r}: {v!r}' for k, v in self.headers]
         return ', '.join(head)
 
 
@@ -797,12 +799,11 @@ class Data(FrameBase):
             # FrameFactory.load bounds data to length; preserve truncation for direct calls.
             self.payload = data if len(data) == length else data[:length]
         if _DEBUG:
-            logger.debug(self.payload)
+            logger.debug('Data payload: %r', self.payload)
 
     def save(self):
         self.length = len(self.payload)
         base = super().save()
-        logger.info('payload is {}'.format(self.payload))
         return base + self.payload
 
     def __repr__(self):
@@ -875,13 +876,13 @@ class Ping(FrameBase):
 
         self.payload = data
         if _DEBUG:
-            logger.debug('payload is {}'.format(self.payload))
+            logger.debug('payload is %r', self.payload)
 
     def save(self):
         base = super().save()
         res = base + self.payload
         if _DEBUG:
-            logger.debug('Ping is saving: {}'.format(res))
+            logger.debug('Ping is saving: %r', res)
         return res
 
 class Continuation(FrameBase):

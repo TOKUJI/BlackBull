@@ -136,7 +136,7 @@ def adopt_inherited_sockets() -> list[socket.socket] | None:
                 raise RuntimeError(
                     f'Failed to prepare inherited fd {fd}: {exc}'
                 ) from exc
-            logger.info('Adopted inherited listening socket fd=%d %s', fd, address)
+            logger.info('Adopted inherited listening socket fd=%d %r', fd, address)
         return sockets
     except BaseException:
         close_sockets(sockets)
@@ -292,7 +292,7 @@ def adopt_listening_fd(fd: int) -> socket.socket:
         sock = socket.socket(fileno=fd)
     except OSError as exc:
         raise RuntimeError(f'Could not adopt fd {fd}: {exc}') from exc
-    logger.info('Adopted listening fd %d %s (family=%s)',
+    logger.info('Adopted listening fd %d %r (family=%s)',
                 fd, sock.getsockname(), sock.family.name)
     return sock
 

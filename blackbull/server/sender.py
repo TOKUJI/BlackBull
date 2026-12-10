@@ -148,7 +148,7 @@ def build_response_headers(encoder, stream_id: int, status,
     headers = _h2_fields(headers)
     fields = headers if headers.date else (*headers, (b'date', _http_date()))
 
-    payload = hpack_fastpath.encode_status(encoder, str(status), fields)
+    payload = hpack_fastpath.encode_status(encoder, status, fields)
 
     flags = HeaderFrameFlags.END_HEADERS.value
     if end_stream:

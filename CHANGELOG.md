@@ -29,6 +29,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- `import blackbull` and serving HTTP/1.1 and HTTP/2 work under
+  `python -bb`. Before, the import raised `BytesWarning`, and an unknown
+  HTTP/2 SETTINGS identifier ended the connection. The third-party `hpack`
+  DEBUG log still formats bytes with `%s` (BLA-746).
 - An HTTP/2 peer that sends an invalid connection preface is answered GOAWAY
   `PROTOCOL_ERROR` with one WARNING line, and one that closes before the
   preface is complete ends quietly. Before, both were logged at ERROR as a

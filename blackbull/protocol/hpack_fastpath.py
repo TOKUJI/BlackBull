@@ -29,10 +29,11 @@ _STATIC_INDEXED: dict[tuple[bytes, bytes], bytes] = {
     (b'accept-encoding', b'gzip, deflate'): bytes((0x80 | 16,)),
 }
 
+#: Keyed by the numeric code: an ASCII str and its bytes hash alike, so mixed
+#: str and bytes keys compare bytes with str, an error under ``python -bb``.
 _STATUS_INDEXED = {
-    status: wire
+    int(value): wire
     for (name, value), wire in _STATIC_INDEXED.items() if name == b':status'
-    for status in (value, value.decode('ascii'))
 }
 
 
@@ -44,13 +45,20 @@ def _coerce_bytes(v) -> bytes:
     return bytes(v)
 
 
-def encode_status(encoder, status, fields) -> bytes:
+def encode_status(encoder, status: int, fields) -> bytes:
     prefix = _STATUS_INDEXED.get(status)
     if prefix is None:
-        return encoder.encode(chain(((b':status', status),), fields))
+        return encoder.encode(chain(((b':status', str(status)),), fields))
     if encoder.header_table.resized:
         return encode_with_prefix(encoder, prefix, fields)
     return prefix + encoder.encode(fields)
+
+
+def status_prefix(status: str | bytes) -> bytes | None:
+    """Static-table encoding of a str or bytes ``:status`` value, or None."""
+    if status.__class__ is str:
+        status = status.encode('ascii', 'replace')
+    return _STATIC_INDEXED.get((b':status', status))
 
 
 def pseudo_fast_bytes(name, value) -> bytes | None:
