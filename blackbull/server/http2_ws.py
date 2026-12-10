@@ -93,6 +93,9 @@ class HTTP2WSWriter(AbstractWriter):
     orderly HTTP/2 stream termination (RFC 8441 §5).
     """
 
+    #: A write waits for flow-control credit between DATA frames.
+    waits_mid_write = True
+
     def __init__(self, stream_sender) -> None:
         self._sender = stream_sender
         self._ended: bool = False

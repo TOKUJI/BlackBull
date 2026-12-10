@@ -153,19 +153,20 @@ class WebSocketActor(Actor):
                 if not sending:
                     task.cancel()
 
-            async def send_before_retirement(event, _status=None, _headers=None):
-                nonlocal sending
-                if retiring:
-                    raise asyncio.CancelledError
-                sending = True
-                try:
-                    await self._send(event, _status, _headers)
-                finally:
-                    sending = False
-                if retiring:
-                    raise asyncio.CancelledError
+            if self._writer.waits_mid_write:
+                async def send_before_retirement(event, _status=None, _headers=None):
+                    nonlocal sending
+                    if retiring:
+                        raise asyncio.CancelledError
+                    sending = True
+                    try:
+                        await self._send(event, _status, _headers)
+                    finally:
+                        sending = False
+                    if retiring:
+                        raise asyncio.CancelledError
 
-            app_send = send_before_retirement
+                app_send = send_before_retirement
             drain.register(retire)
         try:
             if drain is not None and drain.requested:
@@ -262,10 +263,11 @@ class WebSocketActor(Actor):
             app_headers = _app_accept_headers(extra)
             ws_bag = self._conn._ws or {}
             send_101 = ws_bag.pop('send_101', None)
+            # Before the drain: a retirement may cancel it with the response written.
+            self._accepted = True
             if send_101:
                 offered = offered or self._listed_offer()
                 await send_101(offered, app_headers)
-            self._accepted = True
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the
                 # accept-time id; mint one only for direct test drives.
