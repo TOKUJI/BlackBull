@@ -1157,6 +1157,14 @@ def serve(app, *,
         )
         return
 
+    import multiprocessing  # noqa: PLC0415
+    if 'fork' not in multiprocessing.get_all_start_methods():
+        import sys  # noqa: PLC0415
+        raise RuntimeError(
+            f'Several workers and reload start workers with fork, which '
+            f'{sys.platform} does not have; run with workers=1 and without '
+            f'reload (got workers={workers}, reload={reload}).')
+
     from .server import ASGIServer  # noqa: PLC0415
     from .server.multiworker import MultiWorkerServer  # noqa: PLC0415
 
