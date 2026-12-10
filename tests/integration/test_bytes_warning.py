@@ -3,6 +3,7 @@
 ``-bb`` turns every bytes/str comparison into an error, including ones made
 inside dict lookups, so it is checked for the whole package in a child process.
 """
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -13,9 +14,9 @@ _SCRIPT = textwrap.dedent('''
     import asyncio
     from http import HTTPMethod
 
-    from blackbull import BlackBull, Listener, Response, Tcp
+    from blackbull import BlackBull, Response
     from blackbull.client import HTTP1Client, HTTP2Client
-    from blackbull.server import Server
+    from tests.harness import read_h2_frame, served
 
     app = BlackBull()
 
@@ -28,38 +29,31 @@ _SCRIPT = textwrap.dedent('''
         return Response(b'tea', status=418)
 
     async def main():
-        server = Server(app, listeners=[Listener(Tcp(0, '127.0.0.1'))])
-        server.open_socket()
-        running = asyncio.create_task(server.run())
-        try:
+        async with served(app) as server:
             for client in (HTTP1Client, HTTP2Client):
-                async with client('127.0.0.1', server.port) as c:
+                async with client('127.0.0.1', server.server.port) as c:
                     for path in ('/ok', '/teapot'):
                         res = await c.request(HTTPMethod.GET, path)
                         print(client.__name__, path, res.status, res.body.decode())
             # RFC 9113 6.5.2: an unknown SETTINGS identifier is ignored.
-            reader, writer = await asyncio.open_connection('127.0.0.1', server.port)
-            writer.write(b'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'
-                         b'\\x00\\x00\\x06\\x04\\x00\\x00\\x00\\x00\\x00\\x00\\xff\\x00\\x00\\x00\\x01'
-                         b'\\x00\\x00\\x08\\x06\\x00\\x00\\x00\\x00\\x00' + b'12345678')
-            while True:
-                head = await reader.readexactly(9)
-                payload = await reader.readexactly(int.from_bytes(head[:3], 'big'))
-                if head[3] == 6:
-                    print('PING ACK', head[4] == 1 and payload == b'12345678')
-                    break
-            writer.close()
-        finally:
-            await server.stop(drain_timeout=5)
-            await running
+            wire = await server.wire()
+            await wire.send(b'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'
+                            b'\\x00\\x00\\x06\\x04\\x00\\x00\\x00\\x00\\x00\\x00\\xff\\x00\\x00\\x00\\x01'
+                            b'\\x00\\x00\\x08\\x06\\x00\\x00\\x00\\x00\\x00' + b'12345678')
+            while (frame := await read_h2_frame(wire.reader))[0] != 6:
+                pass
+            print('PING ACK', frame[1] == 1 and frame[3] == b'12345678')
 
     asyncio.run(main())
 ''')
 
 
+_ROOT = pathlib.Path(__file__).parents[2]  # so the script imports tests.harness
+
+
 @pytest.mark.integration
 def test_serves_http1_and_http2_under_bb():
-    proc = subprocess.run([sys.executable, '-bb', '-c', _SCRIPT],
+    proc = subprocess.run([sys.executable, '-bb', '-c', _SCRIPT], cwd=_ROOT,
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert 'BytesWarning' not in proc.stderr
