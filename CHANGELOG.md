@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- Over TLS, frames a peer sends after the HTTP/2 GOAWAY that ends its
+  connection no longer log the connection as failed with an `SSLError`
+  traceback; the connection ends quietly (BLA-748).
+
 ## [0.83.3] — 2026-12-10
 
 ### Changed
