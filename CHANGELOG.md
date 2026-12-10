@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.83.3] — 2026-12-10
+
 ### Changed
 
 - `Server.stop` closes an HTTP/1.1 keep-alive connection between requests at
