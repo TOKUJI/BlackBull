@@ -29,6 +29,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- On a platform without `fork`, such as Windows, several workers or reload
+  stop at startup with an error that names the limitation, before warm-up or
+  binding. Before, startup failed with `cannot find context for 'fork'` after
+  binding (BLA-691).
 - Over TLS, frames a peer sends after the HTTP/2 GOAWAY that ends its
   connection no longer log the connection as failed with an `SSLError`
   traceback; the connection ends quietly (BLA-748).
