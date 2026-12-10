@@ -651,6 +651,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
         except (IncompleteReadError, asyncio.IncompleteReadError):
             return b''
         except OSError:
+            if getattr(self._writer, 'closed_by_server', False) is True:
+                # This server closed first (over TLS, close_notify): whatever
+                # the peer sent after it is not a fault, so end as at EOF.
+                return b''
             # A lost transport (reset, timeout, TLS failure) reaches the reader
             # as the error it died with, not EOF: record it before the TaskGroup
             # cancels the streams.

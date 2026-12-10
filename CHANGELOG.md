@@ -33,6 +33,9 @@ metadata; reinstall an editable checkout after changing that version.
   `PROTOCOL_ERROR` with one WARNING line, and one that closes before the
   preface is complete ends quietly. Before, both were logged at ERROR as a
   failed connection with a traceback (BLA-755).
+- Over TLS, frames a peer sends after the HTTP/2 GOAWAY that ends its
+  connection no longer log the connection as failed with an `SSLError`
+  traceback; the connection ends quietly (BLA-748).
 
 ## [0.83.3] — 2026-12-10
 
