@@ -27,6 +27,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- On a platform without `fork`, such as Windows, several workers or reload
+  stop at startup with an error that names the limitation, before warm-up or
+  binding. Before, startup failed with `cannot find context for 'fork'` after
+  binding (BLA-691).
+
 ## [0.83.3] — 2026-12-10
 
 ### Changed

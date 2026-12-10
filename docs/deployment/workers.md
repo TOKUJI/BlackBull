@@ -50,6 +50,9 @@ app.run(port=8000, workers=8)
 Multi-worker uses **pre-fork multiprocessing** — each worker is
 a separate OS process, not a thread.  The master process binds
 the socket, forks workers, and then sleeps until SIGTERM/SIGINT.
+Reload uses the same master. A platform without `fork`, such as Windows,
+runs one worker without reload; asking for more workers or for reload
+there stops at startup with an error.
 
 The master owns the complete listener set and every `Process` object until a
 successful handoff or shutdown. Worker creation is sequentially committed: if
