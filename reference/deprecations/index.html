@@ -6031,24 +6031,6 @@ pytest<span class="w"> </span>-W<span class="w"> </span>error::blackbull.BlackBu
 <td>BLA-583</td>
 </tr>
 <tr>
-<td>BBD006</td>
-<td>scenario JSON in the v1 format</td>
-<td>the current format: to_json(from_json(text))</td>
-<td>v0.82.0</td>
-<td>no earlier than v0.84.0 and 2026-11-28</td>
-<td>yes</td>
-<td>BLA-584</td>
-</tr>
-<tr>
-<td>BBD007</td>
-<td>the encode_* helpers of scenario_h1_server and scenario_h2_client</td>
-<td>each step's wire()</td>
-<td>v0.82.0</td>
-<td>no earlier than v0.84.0 and 2026-11-28</td>
-<td>yes</td>
-<td>BLA-584</td>
-</tr>
-<tr>
 <td>BBD008</td>
 <td>the BLACKBULL_* environment variables</td>
 <td>the same names with the BB_ prefix</td>
@@ -6119,6 +6101,15 @@ pytest<span class="w"> </span>-W<span class="w"> </span>error::blackbull.BlackBu
 <td>no earlier than 2027-12-01</td>
 <td>yes</td>
 <td>BLA-588</td>
+</tr>
+<tr>
+<td>BBD016</td>
+<td>StepOp, StepOpH1Server, StepOpH2 and StepOpH2Client, the step tags of the v1 scenario JSON</td>
+<td>the step classes, which name each step in the JSON</td>
+<td>v0.84.0</td>
+<td>no earlier than 2027-12-12</td>
+<td>yes</td>
+<td>BLA-584</td>
 </tr>
 </tbody>
 </table>

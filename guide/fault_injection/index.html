@@ -6842,10 +6842,8 @@ by its class, with bytes as hex.  Inside a <code>match</code>, bytes are written
 </code></pre></div>
 <p>Use <code>Scenario.to_json</code> / <code>from_json</code> on the HTTP/1.1 client side and the
 <code>scenario_*_to_json</code> / <code>scenario_*_from_json</code> pairs for the other three.
-Files in the earlier per-vocabulary format (no <code>format</code> key) still read,
-with a deprecation warning until their removal
-(<a href="../../reference/deprecations/">BBD006</a>); rewrite one with
-<code>to_json(from_json(text))</code>.</p>
+A file in the earlier per-vocabulary format (no <code>format</code> key) is refused;
+convert it with BlackBull 0.83 and <code>to_json(from_json(text))</code>.</p>
 <h2 id="running-scenarios-from-the-command-line">Running scenarios from the command line<a class="headerlink" href="#running-scenarios-from-the-command-line" title="Permanent link">&para;</a></h2>
 <p><code>blackbull-client</code> runs a saved client scenario without writing Python.
 <code>--protocol</code> says which vocabulary the file is (<code>h1</code> for <code>Scenario</code>, <code>h2</code>
