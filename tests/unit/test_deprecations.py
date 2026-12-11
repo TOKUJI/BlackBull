@@ -12,14 +12,20 @@ import pytest
 
 import blackbull
 import blackbull.client
+import blackbull.fault_injection
 import blackbull.middleware
 from blackbull import BlackBullDeprecationWarning
 from blackbull.deprecations import DEPRECATIONS, table
+from blackbull.fault_injection import (
+    scenario_h1,
+    scenario_h1_server,
+    scenario_h2,
+    scenario_h2_client,
+)
 from blackbull.middleware import CORS
 from blackbull.middleware.static import StaticFiles
 from blackbull.native import DictReceive
 from blackbull.response import wrap_native_send
-from blackbull.fault_injection import scenario_h1, scenario_h1_server
 
 ROOT = pathlib.Path(blackbull.__file__).parent
 PAGE = ROOT.parent / 'docs' / 'reference' / 'deprecations.md'
@@ -88,20 +94,19 @@ TRIGGERS = {
     'BBD002': (lambda: blackbull.middleware.compress, True),
     'BBD004': (lambda: blackbull.Request, True),
     'BBD005': (lambda: blackbull.client.SendBytes, True),
-    # beartype may wrap from_json, which moves a fixed stacklevel off the caller.
-    'BBD006': (lambda: scenario_h1.Scenario.from_json('{"op": "ABORT"}'), False),
-    'BBD007': (lambda: scenario_h1_server.encode_chunk, True),
     # Driven by asyncio.run, so the awaiting frame is the event loop's.
     'BBD010': (lambda: asyncio.run(wrap_native_send(_discard)(
         {'type': 'http.response.start', 'status': 200})), False),
     'BBD011': (lambda: asyncio.run(DictReceive(_request)()), False),
     'BBD012': (lambda: blackbull.as_middleware(_scope_declared), True),
-    # As BBD006: beartype wraps the annotated WebSocketResponse.
+    # beartype wraps the annotated WebSocketResponse, which moves a fixed
+    # stacklevel off the caller.
     'BBD013': (lambda: blackbull.WebSocketResponse('x'), False),
     'BBD014': (lambda: asyncio.run(StaticFiles(directory='.')({'type': 'http'}, _request,
                                                                _discard)), False),
     'BBD015': (lambda: asyncio.run(CORS()({'type': 'http'}, _request, _discard,
                                           _downstream)), False),
+    'BBD016': (lambda: blackbull.fault_injection.StepOp, True),
 }
 
 
@@ -122,3 +127,32 @@ def test_a_warning_names_its_entry_the_replacement_and_the_removal(key):
     assert f'({key})' in message and entry.removal in message
     if at_caller:
         assert warning.filename == __file__
+
+
+@pytest.mark.parametrize('module, name', [
+    (blackbull.fault_injection, 'StepOp'), (blackbull.fault_injection, 'StepOpH1Server'),
+    (blackbull.fault_injection, 'StepOpH2'), (blackbull.fault_injection, 'StepOpH2Client'),
+    (scenario_h1, 'StepOp'), (scenario_h1_server, 'StepOpH1Server'),
+    (scenario_h2, 'StepOpH2'), (scenario_h2_client, 'StepOpH2Client')])
+def test_every_step_op_enum_warns_and_still_works(module, name):
+    with pytest.warns(BlackBullDeprecationWarning, match=rf'{name}.*BBD016') as caught:
+        enum = getattr(module, name)
+    assert caught[0].filename == __file__
+    assert enum.__name__ == name and list(enum)
+
+
+def _import_step_op():
+    from blackbull.fault_injection import StepOp
+
+
+def _import_send_bytes():
+    from blackbull.fault_injection import SendBytes
+
+
+@pytest.mark.parametrize('do_import', [_import_step_op, _import_send_bytes])
+def test_a_from_import_of_a_deprecated_name_warns_once_at_the_caller(do_import):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        do_import()
+    found = [w for w in caught if issubclass(w.category, BlackBullDeprecationWarning)]
+    assert [w.filename for w in found] == [__file__]

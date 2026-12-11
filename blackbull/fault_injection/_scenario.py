@@ -8,7 +8,6 @@ docs/about/architecture.md) and how a driver reads and writes its transport.
 from __future__ import annotations
 
 import asyncio
-import base64
 import functools
 import json
 import logging
@@ -125,8 +124,8 @@ def to_json(scenario) -> str:
 def from_json(cls, src: str):
     """Parse what [`to_json`][] wrote into a *cls* scenario.
 
-    The v1 format each vocabulary wrote before this one still reads, with a
-    ``DeprecationWarning``.
+    The v1 format, a file without a ``format`` on its ``HEADER`` line, is
+    refused.
     """
     head, records = {}, []
     for line in src.splitlines():
@@ -139,10 +138,10 @@ def from_json(cls, src: str):
     head.pop('op', None)
     version = head.pop('format', 1)
     if version == 1:
-        _warn_deprecated('BBD006', f'{cls.__name__} JSON in the v1 format',
-                        stacklevel=3)
-        records = [_from_v1(r, *cls._v1) for r in records]
-    elif version != FORMAT:
+        raise ValueError(
+            f'{cls.__name__} JSON in the v1 format is no longer read; convert it '
+            f'with BlackBull 0.83: to_json(from_json(text))')
+    if version != FORMAT:
         raise ValueError(f'scenario format {version} is not one this version reads')
     kinds = _kinds(cls)
     steps = []
@@ -274,37 +273,13 @@ def _decoder(hint):
     return lambda value: None if value is None else decode(value)
 
 
-# Unannotated: see tests/unit/test_deprecated_send_bytes_spellings.py::test_the_warning_is_attributed_to_the_callers_line.
-def _deprecated_encoder(module, name):
-    """The ``encode_*`` helpers each step's ``wire()`` replaced."""
-    _warn_deprecated('BBD007', f'{module}.{name}', stacklevel=3)
-    return _wire
+#: The deprecated (BBD016) v1 step-tag enums, by name.
+_STEP_OPS: dict[str, type] = {}
 
 
-def _wire(step) -> bytes:
-    return step.wire()
-
-
-def _from_v1(record: dict, base64_payloads: bool, ops: dict) -> dict:
-    """Rewrite one v1 step record as the current format."""
-    record = dict(record)
-    op = record.pop('op', None)
-    if op not in ops:
-        raise ValueError(f'unknown step op: {op!r}')
-
-    def hexed(text):
-        return base64.b64decode(text).hex() if base64_payloads else text
-
-    if isinstance(record.get('data'), str):
-        record['data'] = hexed(record['data'])
-    if isinstance(record.get('frame_type'), int):
-        record['frame_type'] = bytes([record['frame_type']]).hex()
-    if 'frame' in record:
-        record['frame'] = frame = dict(record['frame'])
-        for key in ('payload', 'append_data', 'data'):
-            if key in frame:
-                frame[key] = hexed(frame[key])
-    return {'op': ops[op], **record}
+def _deprecated_step_op(name):
+    _warn_deprecated('BBD016', name, stacklevel=None)
+    return _STEP_OPS[name]
 
 
 _WRITE, _END = 'write', 'end'

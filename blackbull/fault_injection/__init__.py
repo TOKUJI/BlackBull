@@ -6,6 +6,7 @@ without allow_remote=True; see docs/guide/fault_injection.md.
 """
 from __future__ import annotations
 
+from . import _scenario
 from .oracle_h1 import (
     ACCEPTED_CATEGORIES,
     PER_REQUEST_TIMEOUT_S,
@@ -30,7 +31,6 @@ from .scenario_h1 import (
     SendRawBytes as H1CSendRawBytes,
     Sleep,
     Step,
-    StepOp,
 )
 from ._tls import make_self_signed_h2_context
 from .h1_server import (
@@ -55,7 +55,6 @@ from .scenario_h1_server import (
     ScenarioH1ServerResult,
     SendRawBytes as H1SSendRawBytes,
     Sleep as H1SSleep,
-    StepOpH1Server,
     WaitForRequest,
     scenario_from_json as scenario_h1_server_from_json,
     scenario_to_json as scenario_h1_server_to_json,
@@ -76,7 +75,6 @@ from .scenario_h2_client import (
     SendFrame as H2CSendFrame,
     SendPreface as H2CSendPreface,
     Sleep as H2CSleep,
-    StepOpH2Client,
     scenario_from_json as scenario_h2_client_from_json,
     scenario_to_json as scenario_h2_client_to_json,
 )
@@ -96,7 +94,6 @@ from .scenario_h2 import (
     SendFrame,
     SendRawBytes,
     Sleep as H2Sleep,
-    StepOpH2,
     WaitForClientFrame,
     frame_matches,
     scenario_from_json as scenario_h2_from_json,
@@ -172,8 +169,6 @@ __all__ = [
     "ReadResponse",
     "Scenario",
     "ScenarioH1Server",
-    "StepOpH1Server",
-    "StepOpH2Client",
     "ScenarioH1ServerResult",
     "ScenarioH2",
     "ScenarioH2Client",
@@ -185,8 +180,6 @@ __all__ = [
     "SideOutcome",
     "Sleep",
     "Step",
-    "StepOp",
-    "StepOpH2",
     "WaitForClientFrame",
     "WaitForRequest",
     "categorize",
@@ -220,4 +213,6 @@ def __getattr__(name):
         replacement, step = _DEPRECATED_SPELLINGS[name]
         _warn_deprecated('BBD005', f'{__name__}.{name}', replacement)
         return step
+    if name in _scenario._STEP_OPS:
+        return _scenario._deprecated_step_op(name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

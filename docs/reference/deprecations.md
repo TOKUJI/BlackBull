@@ -34,8 +34,6 @@ pytest -W error::blackbull.BlackBullDeprecationWarning
 | BBD002 | the pre-built blackbull.middleware.compress instance | an explicit Compression() | v0.28.0 | no earlier than 2027-05-20 | yes | BLA-581 |
 | BBD004 | blackbull.Request | blackbull.Connection, which has the same members | v0.60.0 | no earlier than 2027-08-01 | yes | BLA-582 |
 | BBD005 | SendBytes and H2CSendBytes | SendRawBytes (H1CSendRawBytes and H2CSendRawBytes in blackbull.fault_injection) | v0.78.0 | no earlier than 2027-08-19 | yes | BLA-583 |
-| BBD006 | scenario JSON in the v1 format | the current format: to_json(from_json(text)) | v0.82.0 | no earlier than v0.84.0 and 2026-11-28 | yes | BLA-584 |
-| BBD007 | the encode_* helpers of scenario_h1_server and scenario_h2_client | each step's wire() | v0.82.0 | no earlier than v0.84.0 and 2026-11-28 | yes | BLA-584 |
 | BBD008 | the BLACKBULL_* environment variables | the same names with the BB_ prefix | v0.82.0 | no earlier than October 2027 | no | BLA-559 |
 | BBD009 | Python 3.11 support | Python 3.12 or later | v0.82.0 | in the first release from October 2027 | no | BLA-586 |
 | BBD010 | sending ASGI event dicts from handlers and middleware | Response or NativeResponse for HTTP; the WebSocket object or NativeWSMessage for WebSocket | v0.83.0 | no earlier than 2027-12-01 | yes | BLA-672 |
@@ -44,6 +42,7 @@ pytest -W error::blackbull.BlackBullDeprecationWarning
 | BBD013 | WebSocketResponse | ws.send_text(), ws.send_bytes() or ws.send_json() | v0.83.0 | no earlier than 2027-12-01 | yes | BLA-672 |
 | BBD014 | StaticFiles called as a standalone ASGI app | app.static() on a BlackBull app | v0.83.0 | no earlier than 2027-12-01 | yes | BLA-588 |
 | BBD015 | calling CORS, Compression, TrustedProxy or StaticFiles with a scope dict | register them with app.use() or app.static() on a BlackBull app | v0.83.0 | no earlier than 2027-12-01 | yes | BLA-588 |
+| BBD016 | StepOp, StepOpH1Server, StepOpH2 and StepOpH2Client, the step tags of the v1 scenario JSON | the step classes, which name each step in the JSON | v0.84.0 | no earlier than 2027-12-12 | yes | BLA-584 |
 
 The table is generated from `blackbull/deprecations.py`; a test fails when
 the two differ.

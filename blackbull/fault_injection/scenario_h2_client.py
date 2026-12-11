@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
-from typing import ClassVar
 
 from blackbull.protocol.frame_types import FrameTypes
 
@@ -20,7 +19,7 @@ CLIENT_PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
 
 
 class StepOpH2Client(str, enum.Enum):
-    """The v1 JSON tags, still read until v1 reading is removed."""
+    """The step tags of the v1 scenario JSON, which is no longer read."""
     PREFACE = 'PREFACE'
     SEND_FRAME = 'SEND_FRAME'
     SEND = 'SEND'
@@ -30,6 +29,10 @@ class StepOpH2Client(str, enum.Enum):
     HALF_CLOSE = 'HALF_CLOSE'
     WAIT_FOR_SERVER_FRAME = 'WAIT_FOR_SERVER_FRAME'
     EXPECT_SERVER_FRAME = 'EXPECT_SERVER_FRAME'
+
+
+_scenario._STEP_OPS['StepOpH2Client'] = StepOpH2Client
+del StepOpH2Client
 
 
 @dataclass(frozen=True)
@@ -140,14 +143,6 @@ class ScenarioH2Client:
     steps: tuple[Step, ...] = ()
     name: str = ''
 
-    _v1: ClassVar = (False, {
-        StepOpH2Client.PREFACE: 'SendPreface',
-        StepOpH2Client.SEND_FRAME: 'SendFrame', StepOpH2Client.SEND: 'SendRawBytes',
-        StepOpH2Client.SLEEP: 'Sleep', StepOpH2Client.READ: 'ReadResponse',
-        StepOpH2Client.ABORT: 'Abort', StepOpH2Client.HALF_CLOSE: 'HalfClose',
-        StepOpH2Client.WAIT_FOR_SERVER_FRAME: 'WaitForServerFrame',
-        StepOpH2Client.EXPECT_SERVER_FRAME: 'ExpectServerFrame'})
-
 
 @dataclass
 class ScenarioH2ClientResult:
@@ -214,6 +209,6 @@ def __getattr__(name):
         _warn_deprecated('BBD005', f'{__name__}.SendBytes',
                         'SendRawBytes, the name the other three scenario vocabularies use')
         return SendRawBytes
-    if name in ('encode_frame', 'encode_headers'):
-        return _scenario._deprecated_encoder(__name__, name)
+    if name == 'StepOpH2Client':
+        return _scenario._deprecated_step_op(name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

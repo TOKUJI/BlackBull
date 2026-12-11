@@ -156,7 +156,7 @@ def test_an_unknown_format_version_is_refused():
 
 
 # ---------------------------------------------------------------------------
-# The v1 format still reads, with a warning, until it is removed
+# The v1 format is refused, saying how to convert it
 # ---------------------------------------------------------------------------
 
 #: What each vocabulary wrote before the formats were unified, verbatim.
@@ -200,72 +200,26 @@ V1 = {
 {"op": "ABORT"}''',
 }
 
-#: The v1 scenarios, as they were built: v1 could not carry the typed
-#: HTTP/1.1 server steps nor SendHeaders, and its body match was a str.
-V1_SCENARIOS = {
-    'h1c': h1c.Scenario(name='h1c', steps=(
-        h1c.SendRawBytes(b'GET / HTTP/1.1\r\n\r\n', byte_interval=0.05),
-        h1c.Sleep(0.25), h1c.ReadResponse(timeout=2.0), h1c.HalfClose(),
-        h1c.WaitForResponse(match={'status': 200, 'header': ('x', 'y')},
-                            timeout=1.5),
-        h1c.ExpectResponse(match={'body_contains': 'ok'}, timeout=1.0),
-        h1c.Abort())),
-    'h1s': h1s.ScenarioH1Server(name='h1s', steps=(
-        h1s.WaitForRequest(match={'method': 'POST', 'header': ('expect', None)},
-                           timeout=2.0),
-        h1s.ExpectRequest(match={'target': '/'}, timeout=1.0),
-        h1s.SendRawBytes(b'HTTP/1.1 200 OK\r\n', byte_interval=0.2),
-        h1s.Sleep(0.5), h1s.HalfClose(), h1s.CloseGracefully(), h1s.Abort())),
-    'h2s': h2s.ScenarioH2(
-        name='h2s', send_preface=False, initial_settings=((4, 0), (5, 16383)),
-        steps=(
-            h2s.SendFrame(_PING), h2s.SendFrame(_GOAWAY, declared_length=99),
-            h2s.SendRawBytes(b'\x00\x01', byte_interval=0.1),
-            h2s.WaitForClientFrame(match={'type': 'HEADERS', 'stream_id': 1,
-                                          'flags_set': ['END_STREAM']},
-                                   timeout=3.0),
-            h2s.ExpectClientFrame(match={'type': 'SETTINGS'}, timeout=1.0),
-            h2s.Sleep(0.5), h2s.HalfClose(),
-            h2s.CloseGracefully(error_code=1, last_stream_id=3), h2s.Abort())),
-    'h2c': h2c.ScenarioH2Client(name='h2c', steps=(
-        h2c.SendPreface(),
-        h2c.SendFrame(FrameTypes.SETTINGS, flags=1, stream_id=0,
-                      data=b'\x00' * 6, declared_length=7),
-        h2c.SendFrame(0xfa),
-        h2c.SendRawBytes(b'\xff', byte_interval=0.05), h2c.Sleep(0.25),
-        h2c.ReadResponse(timeout=2.0), h2c.HalfClose(),
-        h2c.WaitForServerFrame(match={'type': 'GOAWAY', 'error_code': 6},
-                               timeout=5.0),
-        h2c.ExpectServerFrame(match={'type': 'SETTINGS'}, timeout=1.0),
-        h2c.Abort())),
-}
-
 
 @pytest.mark.parametrize('cell', sorted(V1))
-def test_a_v1_file_still_reads_and_says_how_to_rewrite_it(cell):
-    to_json, from_json, _ = EVERY_STEP[cell]
-    with pytest.warns(DeprecationWarning, match='to_json'):
-        scenario = from_json(V1[cell])
-    assert to_json(scenario) == to_json(V1_SCENARIOS[cell])
+def test_a_v1_file_is_refused_and_says_how_to_convert_it(cell, recwarn):
+    _, from_json, _ = EVERY_STEP[cell]
+    with pytest.raises(ValueError, match=r'v1 format.*0\.83.*to_json\(from_json\(text\)\)'):
+        from_json(V1[cell])
+    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]
 
 
-def test_a_v1_file_without_a_header_line_or_with_blank_lines_still_reads():
-    with pytest.warns(DeprecationWarning):
-        scenario = h1c.Scenario.from_json('\n{"op": "ABORT"}\n\n')
-    assert scenario == h1c.Scenario(steps=(h1c.Abort(),))
+def test_a_file_without_a_header_line_is_the_v1_format():
+    with pytest.raises(ValueError, match='v1 format'):
+        h1c.Scenario.from_json('\n{"op": "ABORT"}\n\n')
 
 
-def test_a_v1_file_reads_as_its_own_writer_could_have_written_it():
-    """Whole-number floats, a null match, a HEADER line anywhere."""
-    with pytest.warns(DeprecationWarning):
-        scenario = h1c.Scenario.from_json(
-            '{"op": "SLEEP", "duration": 1}\n'
-            '{"op": "WAIT_FOR_RESPONSE", "timeout": 2, "match": null}\n'
-            '{"op": "HEADER", "name": "late"}')
-    assert scenario.name == 'late'
-    assert scenario.steps == (h1c.Sleep(1.0), h1c.WaitForResponse(timeout=2.0))
-    assert isinstance(scenario.steps[0].duration, float)
-    assert isinstance(scenario.steps[1].timeout, float)
+@pytest.mark.parametrize('module, name', [
+    (h1s, 'encode_status_line'), (h1s, 'encode_header'), (h1s, 'encode_chunk'),
+    (h1s, 'encode_chunked_terminator'), (h2c, 'encode_frame'), (h2c, 'encode_headers')])
+def test_the_encode_helpers_are_gone(module, name):
+    with pytest.raises(AttributeError):
+        getattr(module, name)
 
 
 def test_the_saved_scenarios_are_in_the_current_format(recwarn):
@@ -640,21 +594,6 @@ async def test_a_graceful_close_after_the_client_reset_still_ends_the_scenario()
         result = srv.last_result
     assert result.terminated is True
     assert result.steps_completed[-1] == 'CloseGracefully'
-
-
-@pytest.mark.parametrize('module, name, step', [
-    (h1s, 'encode_status_line', h1s.SendStatusLine(code=200)),
-    (h1s, 'encode_header', h1s.SendHeader('x-a', 'b')),
-    (h1s, 'encode_chunk', h1s.SendChunk(b'abc')),
-    (h1s, 'encode_chunked_terminator', h1s.EndChunkedBody()),
-    (h2c, 'encode_frame', h2c.SendFrame(FrameTypes.PING, data=b'\x00' * 8)),
-    (h2c, 'encode_headers', h2c.SendHeaders(raw_block=b'\x82')),
-])
-def test_the_encode_helpers_are_deprecated_spellings_of_wire(module, name, step):
-    with pytest.warns(DeprecationWarning, match=r'wire\(\)') as caught:
-        encode = getattr(module, name)
-    assert caught[0].filename == __file__
-    assert encode(step) == step.wire()
 
 
 def _smuggle(scenario, step):
