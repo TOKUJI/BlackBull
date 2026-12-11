@@ -20,7 +20,7 @@ Frame = Any
 
 
 class StepOpH2(str, enum.Enum):
-    """The v1 JSON tags, still read until v1 reading is removed."""
+    """The step tags of the v1 scenario JSON, which is no longer read."""
     SEND_FRAME = 'SEND_FRAME'
     SEND_RAW = 'SEND_RAW'
     WAIT = 'WAIT'
@@ -29,6 +29,10 @@ class StepOpH2(str, enum.Enum):
     ABORT = 'ABORT'
     GOAWAY_CLOSE = 'GOAWAY_CLOSE'
     HALF_CLOSE = 'HALF_CLOSE'
+
+
+_scenario._STEP_OPS['StepOpH2'] = StepOpH2
+del StepOpH2
 
 
 def frame_bytes(length: int, type_byte: bytes, flags: int, stream_id: int,
@@ -119,12 +123,6 @@ class ScenarioH2:
     send_preface: bool = True
     initial_settings: tuple[tuple[int, int], ...] = ()
     name: str = ''
-
-    _v1: ClassVar = (True, {
-        StepOpH2.SEND_FRAME: 'SendFrame', StepOpH2.SEND_RAW: 'SendRawBytes',
-        StepOpH2.WAIT: 'WaitForClientFrame', StepOpH2.EXPECT: 'ExpectClientFrame',
-        StepOpH2.SLEEP: 'Sleep', StepOpH2.ABORT: 'Abort',
-        StepOpH2.GOAWAY_CLOSE: 'CloseGracefully', StepOpH2.HALF_CLOSE: 'HalfClose'})
 
 
 @dataclass
@@ -558,7 +556,6 @@ __all__ = [
     'SendFrame',
     'SendRawBytes',
     'Sleep',
-    'StepOpH2',
     'WaitForClientFrame',
     'frame_matches',
     'frame_bytes',
@@ -566,3 +563,9 @@ __all__ = [
     'scenario_to_json',
     'serialize_frame',
 ]
+
+
+def __getattr__(name):
+    if name == 'StepOpH2':
+        return _scenario._deprecated_step_op(name)
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

@@ -13,7 +13,7 @@ from ._scenario import Abort, HalfClose, SendRawBytes, Sleep
 
 
 class StepOpH1Server(str, enum.Enum):
-    """The v1 JSON tags, still read until v1 reading is removed."""
+    """The step tags of the v1 scenario JSON, which is no longer read."""
     WAIT_FOR_REQUEST = 'WAIT_FOR_REQUEST'
     EXPECT_REQUEST = 'EXPECT_REQUEST'
     SEND_RAW = 'SEND_RAW'
@@ -26,6 +26,10 @@ class StepOpH1Server(str, enum.Enum):
     ABORT = 'ABORT'
     CLOSE_GRACEFULLY = 'CLOSE_GRACEFULLY'
     HALF_CLOSE = 'HALF_CLOSE'
+
+
+_scenario._STEP_OPS['StepOpH1Server'] = StepOpH1Server
+del StepOpH1Server
 
 
 class WaitForRequest(_scenario._WaitFor):
@@ -144,14 +148,6 @@ class ScenarioH1Server:
     steps: tuple[Step, ...] = ()
     name: str = ''
 
-    _v1: ClassVar = (False, {
-        StepOpH1Server.WAIT_FOR_REQUEST: 'WaitForRequest',
-        StepOpH1Server.EXPECT_REQUEST: 'ExpectRequest',
-        StepOpH1Server.SEND_RAW: 'SendRawBytes', StepOpH1Server.SLEEP: 'Sleep',
-        StepOpH1Server.ABORT: 'Abort',
-        StepOpH1Server.CLOSE_GRACEFULLY: 'CloseGracefully',
-        StepOpH1Server.HALF_CLOSE: 'HalfClose'})
-
 
 # ---------------------------------------------------------------------------
 # The match grammar
@@ -262,7 +258,6 @@ def scenario_from_json(src: str) -> ScenarioH1Server:
 
 
 def __getattr__(name):
-    if name in ('encode_status_line', 'encode_header', 'encode_chunk',
-                'encode_chunked_terminator'):
-        return _scenario._deprecated_encoder(__name__, name)
+    if name == 'StepOpH1Server':
+        return _scenario._deprecated_step_op(name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

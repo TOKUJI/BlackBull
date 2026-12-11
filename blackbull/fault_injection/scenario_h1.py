@@ -5,14 +5,14 @@ inputs: malformed input must still map to a scenario rather than crash parsing.
 """
 import enum
 from dataclasses import dataclass, field
-from typing import ClassVar, Union
+from typing import Union
 
 from . import _scenario
 from ._scenario import Abort, HalfClose, ReadResponse, SendRawBytes, Sleep
 
 
 class StepOp(str, enum.Enum):
-    """The v1 JSON tags, still read until v1 reading is removed."""
+    """The step tags of the v1 scenario JSON, which is no longer read."""
     SEND = 'SEND'
     SLEEP = 'SLEEP'
     READ = 'READ'
@@ -20,6 +20,10 @@ class StepOp(str, enum.Enum):
     HALF_CLOSE = 'HALF_CLOSE'
     WAIT_FOR_RESPONSE = 'WAIT_FOR_RESPONSE'
     EXPECT_RESPONSE = 'EXPECT_RESPONSE'
+
+
+_scenario._STEP_OPS['StepOp'] = StepOp
+del StepOp
 
 
 class WaitForResponse(_scenario._WaitFor):
@@ -62,13 +66,6 @@ class Scenario:
         """
         return cls(steps=(SendRawBytes(data=raw_request),
                           ReadResponse(timeout=response_timeout)))
-
-    _v1: ClassVar = (True, {
-        StepOp.SEND: 'SendRawBytes', StepOp.SLEEP: 'Sleep',
-        StepOp.READ: 'ReadResponse', StepOp.ABORT: 'Abort',
-        StepOp.HALF_CLOSE: 'HalfClose',
-        StepOp.WAIT_FOR_RESPONSE: 'WaitForResponse',
-        StepOp.EXPECT_RESPONSE: 'ExpectResponse'})
 
     def to_json(self) -> str:
         """Serialise to JSON Lines (see ``docs/guide/fault_injection.md``)."""
@@ -263,7 +260,6 @@ __all__ = [
     'ScenarioResult',
     'Sleep',
     'Step',
-    'StepOp',
 ]
 
 # ``SendRawBytes`` is the canonical spelling in all four scenario
@@ -278,4 +274,6 @@ def __getattr__(name):
         _warn_deprecated('BBD005', f'{__name__}.SendBytes',
                         'SendRawBytes, the name the other three scenario vocabularies use')
         return SendRawBytes
+    if name == 'StepOp':
+        return _scenario._deprecated_step_op(name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

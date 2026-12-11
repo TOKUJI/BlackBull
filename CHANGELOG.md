@@ -27,6 +27,20 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Removed
+
+- Scenario JSON in the v1 format (no `format` key on the `HEADER` line) is
+  refused with an error that says how to convert it; convert with BlackBull
+  0.83 and `to_json(from_json(text))` (BBD006). The `encode_*` helpers of
+  `scenario_h1_server` and `scenario_h2_client` are removed; use each step's
+  `wire()` (BBD007) (BLA-584).
+
+### Deprecated
+
+- `StepOp`, `StepOpH1Server`, `StepOpH2` and `StepOpH2Client`, which named the
+  v1 JSON step tags, warn on access and are removed no earlier than
+  2027-12-12 (BBD016, BLA-584).
+
 ## [0.83.4] — 2026-12-11
 
 ### Fixed

@@ -46,13 +46,6 @@ DEPRECATIONS: dict[str, Deprecation] = {
         'SendRawBytes (H1CSendRawBytes and H2CSendRawBytes in '
         'blackbull.fault_injection)', 'v0.78.0', 'no earlier than 2027-08-19',
         'BLA-583'),
-    'BBD006': Deprecation(
-        'scenario JSON in the v1 format', 'the current format: to_json(from_json(text))',
-        'v0.82.0', 'no earlier than v0.84.0 and 2026-11-28', 'BLA-584'),
-    'BBD007': Deprecation(
-        'the encode_* helpers of scenario_h1_server and scenario_h2_client',
-        "each step's wire()", 'v0.82.0', 'no earlier than v0.84.0 and 2026-11-28',
-        'BLA-584'),
     'BBD008': Deprecation(
         'the BLACKBULL_* environment variables', 'the same names with the BB_ prefix',
         'v0.82.0', 'no earlier than October 2027', 'BLA-559', warns=False),
@@ -82,6 +75,10 @@ DEPRECATIONS: dict[str, Deprecation] = {
         'calling CORS, Compression, TrustedProxy or StaticFiles with a scope dict',
         'register them with app.use() or app.static() on a BlackBull app',
         'v0.83.0', 'no earlier than 2027-12-01', 'BLA-588'),
+    'BBD016': Deprecation(
+        'StepOp, StepOpH1Server, StepOpH2 and StepOpH2Client, the step tags of '
+        'the v1 scenario JSON', 'the step classes, which name each step in the JSON',
+        'v0.84.0', 'no earlier than 2027-12-12', 'BLA-584'),
 }
 
 
