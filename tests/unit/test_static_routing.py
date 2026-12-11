@@ -130,6 +130,24 @@ class TestProductionGate:
             r = client.get('/assets/hello.txt')
         assert r.status_code == expected
 
+    def test_only_the_opted_in_mount_serves_in_production(self, site, monkeypatch):
+        monkeypatch.setenv('BLACKBULL_ENV', 'production')
+        app = BlackBull()
+        app.static('/open', str(site), production=True)
+        app.static('/closed', str(site))
+
+        @app.route(path='/boom')
+        async def boom():
+            raise RuntimeError('secret detail')
+
+        with TestClient(app, raise_app_exceptions=False) as client:
+            opened = client.get('/open/hello.txt')
+            closed = client.get('/closed/hello.txt')
+            error = client.get('/boom')
+        assert opened.content == b'Hello, static world!'
+        assert closed.status_code == 404
+        assert error.status_code == 500 and b'secret detail' not in error.content
+
 
 class TestExplicitRoutesWin:
     """Registering a path twice replaces the first entry silently, so

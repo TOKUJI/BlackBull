@@ -146,7 +146,7 @@ class Settings:
     _section = 'Runtime and processes'
     env: Environment = setting(
         'BLACKBULL_ENV', Environment.PRODUCTION, parse=_environment, section=_section,
-        doc='`production` | `development` | `test`; an unrecognised value is `production`, with a warning.  Set `development` for local development.  In `production`, `StaticFiles` declines to serve files (production should sit behind nginx/Caddy for static assets), and the default error handler returns a terse response without exception details; in `development` it shows them to a loopback peer without `Forwarded`/`X-Forwarded-For` only.')
+        doc='`production` | `development` | `test`; an unrecognised value is `production`, with a warning.  Set `development` for local development.  In `production`, `StaticFiles` serves no files unless its mount passes `production=True`, and the default error handler returns a terse response without exception details; in `development` it shows them to a loopback peer without `Forwarded`/`X-Forwarded-For` only.')
     workers: int = setting(
         'BB_WORKERS', 1, parse=_workers, config=('server', 'workers'), section=_section,
         doc='Pre-fork worker count.  `0` resolves to `os.cpu_count()`.  On Linux each worker gets its own listening socket by default (`BB_SOCKET_REUSEPORT`); a port-bound non-ASGI protocol keeps one listener.  See [Workers](../deployment/workers.md).')

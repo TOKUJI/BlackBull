@@ -81,7 +81,7 @@ behaviour:
 
 | Value | Effect |
 |---|---|
-| `production` (default) | Always return 404 — static files are never served |
+| `production` (default) | Return 404 unless the mount passes `production=True` |
 | `development` | Serve files normally |
 | `test` | Serve files normally |
 
@@ -92,10 +92,13 @@ BLACKBULL_ENV=development python app.py  # static files served
 
 `blackbull serve` runs as `development` unless `BLACKBULL_ENV` is set.
 
-The production-mode passthrough exists because production
-deployments typically front BlackBull with nginx or a CDN that
-serves static assets directly, and you don't want the framework
-double-serving the same files.
+A deployment with no proxy or CDN in front serves a mount in
+production by opting that mount in; error detail and everything else
+`BLACKBULL_ENV` controls stay at their production settings:
+
+```python
+app.static('/assets', 'static', production=True)
+```
 
 ## How it serves files
 

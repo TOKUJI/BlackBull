@@ -898,18 +898,20 @@ class BlackBull(EventHooks):
 
     def static(self, url_prefix: str, root_dir: str | Path, *,
                cache: bool = False, index: str | None = None,
-               conditional: bool = True) -> None:
+               conditional: bool = True, production: bool = False) -> None:
         """Mount static GET/HEAD routes under url_prefix.
 
         cache=True retains file bodies in memory. index names a directory index;
         None disables it. conditional=False disables ETag/Last-Modified and 304
-        responses. See docs/guide/static-files.md for cache and traversal limits.
+        responses. production=True serves under BLACKBULL_ENV=production too. See
+        docs/guide/static-files.md for cache and traversal limits.
         """
         from blackbull.middleware.static import StaticFiles
         root = Path(root_dir).resolve()
         self._static_roots.append((url_prefix, root))
         mw = StaticFiles(url_prefix=url_prefix, root_dir=root, cache=cache,
-                         index=index, conditional=conditional)
+                         index=index, conditional=conditional,
+                         production=production)
         prefix = url_prefix.rstrip('/')
         methods = [HTTPMethod.GET, HTTPMethod.HEAD]
         chain = [mw, self._static_miss()]

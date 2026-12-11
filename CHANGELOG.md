@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Added
+
+- `app.static(..., production=True)` and `StaticFiles(..., production=True)`
+  serve a mount under `BLACKBULL_ENV=production` without changing anything else
+  that setting controls; other mounts still serve nothing there (BLA-750).
+
 ### Removed
 
 - Scenario JSON in the v1 format (no `format` key on the `HEADER` line) is

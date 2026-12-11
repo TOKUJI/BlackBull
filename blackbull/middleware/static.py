@@ -132,9 +132,7 @@ class StaticFiles:
     Only ``GET`` and ``HEAD`` are served.  A resolved path outside the root is
     a 400, checked after symlinks are followed, so a link pointing out of the
     tree does not escape it.  Under ``BLACKBULL_ENV=production`` nothing is
-    served at all — a production deployment is expected to have a proxy or CDN
-    in front, and two things serving the same files is the problem being
-    avoided.
+    served unless ``production=True``.
 
     What a hit produces depends on the request and on what is on disk.  ETag
     and Last-Modified are emitted unless ``conditional`` is off, and a matching
@@ -171,12 +169,13 @@ class StaticFiles:
     def __init__(self, directory: str | None = None, *,
                  url_prefix: str = '', root_dir: str | Path | None = None,
                  cache: bool = False, index: str | None = None,
-                 conditional: bool = True):
+                 conditional: bool = True, production: bool = False):
         """Serve directory or root_dir; at least one must be supplied.
 
         index=None disables directory indexes. cache=True holds small bodies in a
         bounded per-worker cache; its validation TTL can delay on-disk edits.
-        conditional=False disables validators and 304 responses. See
+        conditional=False disables validators and 304 responses. production=True
+        serves under BLACKBULL_ENV=production as well. See
         docs/guide/static-files.md for cache, traversal and production-mode limits.
         """
         resolved = directory or root_dir
@@ -189,7 +188,7 @@ class StaticFiles:
         self._root_sep: str = self._root_str + os.sep
         self._url_prefix = url_prefix.rstrip('/')
         # None until the first request resolves it; see `__call__`.
-        self._enabled: bool | None = None
+        self._enabled: bool | None = True if production else None
         self._cache_enabled: bool = cache
         self._index: str | None = index
         self._conditional: bool = conditional
