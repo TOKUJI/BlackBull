@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.83.4] — 2026-12-11
+
 ### Fixed
 
 - h2spec passes every case over TLS again, idle or loaded. An HTTP/2
