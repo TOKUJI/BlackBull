@@ -125,6 +125,15 @@ earlier one.  A stateful protocol with **no** port of its own cannot be given
 an owner and is refused before the workers fork.  See
 [Workers](docs/deployment/workers.md) for the mechanics.
 
+### Several workers and reload need `fork`
+
+Multi-worker serving and reload both fork from one master process.  On a
+platform without `fork`, such as Windows, BlackBull runs one worker without
+reload; asking for more than one worker (including `workers=0` on a
+multi-core machine) or for reload stops at startup with an error.
+Run several processes behind a load balancer instead, or deploy on Linux or
+macOS.  See [Workers](docs/deployment/workers.md#pre-fork-multi-worker).
+
 ### mTLS does not expose the client certificate
 
 `configure_mtls()` rejects a client without a certificate from the trusted
