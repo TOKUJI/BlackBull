@@ -15,7 +15,7 @@ from inspect import iscoroutinefunction
 from copy import copy
 from typing import Literal
 
-from .env import read_setting
+from .env import is_set, read_setting
 
 
 def log(fn):
@@ -373,6 +373,29 @@ def setup_async_logging(
     )
     _listener.start()
     _log_queue = log_queue
+
+
+def configure_access_log(enabled: bool) -> None:
+    """Apply ``BB_ACCESS_LOG`` when serving starts.
+
+    ``0`` silences ``blackbull.access``.  An explicit ``1`` makes its records
+    visible: INFO when its level is unset, and a stderr handler when nothing up
+    the logger chain writes them.  Unset leaves logging as configured.
+    """
+    access = logging.getLogger('blackbull.access')
+    if not enabled:
+        access.setLevel(logging.WARNING)
+        return
+    if not is_set('access_log'):
+        return
+    if access.level == logging.NOTSET:
+        access.setLevel(logging.INFO)
+    logger: logging.Logger | None = access
+    while logger is not None:
+        if any(not isinstance(h, logging.NullHandler) for h in logger.handlers):
+            return
+        logger = logger.parent if logger.propagate else None
+    access.addHandler(logging.StreamHandler(sys.stderr))
 
 
 def teardown_async_logging() -> None:

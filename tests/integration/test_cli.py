@@ -454,6 +454,22 @@ def test_a_clean_shutdown_hook_still_exits_zero(tmp_path: Path, sig: int, child_
         f'a clean shutdown exited {done.returncode}\n{done.stderr[-2000:]}')
 
 
+@pytest.mark.parametrize('extra', [
+    pytest.param({}, id='async-logging'),
+    pytest.param({'BB_ASYNC_LOGGING': '0'}, id='sync-logging'),
+    pytest.param({'BB_WORKERS': '2'}, id='workers'),
+])
+@pytest.mark.timeout(60)
+def test_an_explicit_access_log_prints_without_logging_setup(tmp_path: Path, child_env,
+                                                             extra):
+    port = free_port()
+    proc = _spawn_server(tmp_path, 'return', port, child_env,
+                         {'BB_ACCESS_LOG': '1', **extra})
+    proc.send_signal(signal.SIGTERM)
+    done = _reap(proc)
+    assert '"GET /ready HTTP/1.1" 200' in done.stderr, done.stderr[-2000:]
+
+
 @pytest.mark.timeout(60)
 def test_sigterm_lets_a_request_in_flight_finish(tmp_path: Path, child_env):
     port = free_port()

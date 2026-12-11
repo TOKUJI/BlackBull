@@ -1245,8 +1245,8 @@ def _serve_single_worker(
     stream_queue_depth,
     ws_queue_depth,
 ) -> None:
-    import logging as _logging  # noqa: PLC0415
-    from .logger import setup_async_logging, teardown_async_logging  # noqa: PLC0415
+    from .logger import (configure_access_log, setup_async_logging,  # noqa: PLC0415
+                         teardown_async_logging)
     from .env import apply_event_loop_policy  # noqa: PLC0415
     from .server import ASGIServer  # noqa: PLC0415
 
@@ -1259,8 +1259,7 @@ def _serve_single_worker(
             batch_timeout_ms=cfg.log_batch_timeout_ms,
             log_file=cfg.log_file,
         )
-    if not cfg.access_log:
-        _logging.getLogger('blackbull.access').setLevel(_logging.WARNING)
+    configure_access_log(cfg.access_log)
     try:
         asyncio.run(
             _run_single(

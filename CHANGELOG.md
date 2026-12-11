@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Added
+
+- An explicit `BB_ACCESS_LOG=1` prints access records to stderr when serving
+  with no logging configured for `blackbull.access`; an unset value still
+  prints nothing (BLA-751).
+
 ### Removed
 
 - Scenario JSON in the v1 format (no `format` key on the `HEADER` line) is

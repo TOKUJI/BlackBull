@@ -59,7 +59,8 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
     from ..env import apply_event_loop_policy, get_settings as _get_settings  # noqa: PLC0415
-    from ..logger import setup_async_logging, teardown_async_logging  # noqa: PLC0415
+    from ..logger import (configure_access_log, setup_async_logging,  # noqa: PLC0415
+                          teardown_async_logging)
     from .server import (ASGIServer,  # noqa: PLC0415 — deferred to avoid import cycles
                          _SigtermCapture)
 
@@ -73,8 +74,7 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
             batch_timeout_ms=cfg.log_batch_timeout_ms,
             log_file=cfg.log_file,
         )
-    if not cfg.access_log:
-        logging.getLogger('blackbull.access').setLevel(logging.WARNING)
+    configure_access_log(cfg.access_log)
 
     # Pin this worker's event loop to one core so its hot state (header line
     # table, HPACK tables) stays cache-resident.  Deliberately after the
