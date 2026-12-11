@@ -129,6 +129,29 @@ async def test_retained_message_expiry(advance_message_clock):
     assert [p.topic for p in second.publishes()] == ['next']
 
 
+async def test_an_exact_subscription_looks_its_retained_message_up(
+        monkeypatch, advance_message_clock):
+    broker = BrokerActor()
+    pub = RecordingConn()
+    await _attach(broker, pub, client_id='pub')
+    for packet_id, topic in enumerate(('a', 'b', 'c'), start=1):
+        await _publish(broker, pub, retain=True, topic=topic,
+                       payload=topic.encode(), packet_id=packet_id)
+    await _publish(broker, pub, retain=True, topic='gone', packet_id=9,
+                   properties={'message_expiry_interval': 1})
+    advance_message_clock(2)
+
+    def no_scan(topic, topic_filter):
+        raise AssertionError(f'{topic_filter!r} scanned the retained store')
+
+    monkeypatch.setattr('blackbull.mqtt.broker.topic_matches_filter', no_scan)
+    for topic, expected in (('b', [b'b']), ('missing', []), ('gone', [])):
+        sub = RecordingConn()
+        await _attach(broker, sub, client_id=f'sub-{topic}')
+        await _subscribe(broker, sub, topic=topic)
+        assert [p.payload for p in sub.publishes()] == expected, topic
+
+
 @pytest.mark.parametrize(('property_name', 'reason'), [
     ('subscription_identifier', ReasonCode.PROTOCOL_ERROR),
     ('topic_alias', ReasonCode.TOPIC_ALIAS_INVALID),
