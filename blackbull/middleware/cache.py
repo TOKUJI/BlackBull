@@ -137,8 +137,8 @@ class Cache:
             return
 
         cc = conn.headers.get_combined(b'cache-control')
-        pragma = conn.headers.get_combined(b'pragma')
-        if _must_not_store(cc):
+        directives = None if cc is None else _parse_directives(cc)
+        if cc is not None and _must_not_store(directives):
             await call_next(conn, receive, send)
             return
 
@@ -155,7 +155,9 @@ class Cache:
 
         # --- cache hit? ---
         if (entry is not None and not entry.expired()
-                and _may_reuse(entry, cc, pragma)):
+                and _may_reuse(entry, directives,
+                               None if cc is not None
+                               else conn.headers.get_combined(b'pragma'))):
             self._store.move_to_end(base_key)
             variants.entries.move_to_end(variant_key)
             age = max(0, int(entry.age()))
@@ -347,13 +349,13 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
             default_port if port is None else port)
 
 
-def _must_not_store(cc: bytes | None) -> bool:
-    """RFC 9111 §5.2.1.5 — a request ``no-store``, or a field we cannot read.
+def _must_not_store(directives: list[tuple[bytes, bytes | None]] | None) -> bool:
+    """RFC 9111 §5.2.1.5 — a request ``no-store``, or a field we cannot read (``None``).
 
     A field nobody can read might be stating one, and a wrong reading cannot
     undo the response it stored.
     """
-    return cc is not None and (not _readable(cc) or b'no-store' in _names(cc))
+    return directives is None or _has(directives, b'no-store')
 
 
 def _is_field_content(octet: int) -> bool:
@@ -430,10 +432,9 @@ def _parse_directives(value: bytes) -> list[tuple[bytes, bytes | None]] | None:
         pos += 1
 
 
-def _names(value: bytes) -> list[bytes]:
-    """The directive names of one field, or none if it is unreadable."""
-    pairs = _parse_directives(value)
-    return [name for name, _ in pairs] if pairs else []
+def _has(directives: Iterable[tuple[bytes, bytes | None]], name: bytes) -> bool:
+    """Whether *name* is among *directives*, whatever its value."""
+    return any(key == name for key, _ in directives)
 
 
 def _readable(value: bytes) -> bool:
@@ -453,16 +454,16 @@ def _directives(fields: Iterable[tuple[bytes, bytes]]
             yield from _parse_directives(value) or ()
 
 
-def _smallest(fields: Iterable[tuple[bytes, bytes]],
+def _smallest(directives: Iterable[tuple[bytes, bytes | None]],
               name: bytes) -> int | None:
-    """The smallest value these fields state for *name*, or ``None``.
+    """The smallest value *directives* state for *name*, or ``None``.
 
     Repeated directives resolve to the most restrictive reading (RFC 9111
     §4.2.1 allows the first occurrence or a stale one); a value that is not a
     number leaves it unstated.
     """
     values = []
-    for key, raw in _directives(fields):
+    for key, raw in directives:
         if key != name or raw is None:
             continue
         sign, digits = ((raw[:1], raw[1:]) if raw[:1] in (b'-', b'+')
@@ -526,8 +527,8 @@ def _expires_in(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
 
 def _stated_max_age(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
     """``s-maxage`` (which overrides ``max-age``, §5.2.2.10) or ``None``."""
-    stated = _smallest(fields, b's-maxage')
-    return stated if stated is not None else _smallest(fields, b'max-age')
+    stated = _smallest(_directives(fields), b's-maxage')
+    return stated if stated is not None else _smallest(_directives(fields), b'max-age')
 
 
 def _stated_freshness(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
@@ -536,24 +537,26 @@ def _stated_freshness(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
     return stated if stated is not None else _expires_in(fields)
 
 
-def _may_reuse(entry: _StoredResponse, cc: bytes | None,
+def _may_reuse(entry: _StoredResponse,
+               directives: list[tuple[bytes, bytes | None]] | None,
                pragma: bytes | None) -> bool:
     """Check request validation requirements (RFC 9111 §5.2.1, §5.4).
 
-    no-cache forbids reuse; max-age refuses older entries (age zero may satisfy
-    max-age=0). Honor Pragma only without Cache-Control; unreadable fields require
-    validation. min-fresh, max-stale and only-if-cached are unsupported.
+    *directives* are the request's readable Cache-Control, ``None`` without
+    one; *pragma* counts only then. no-cache forbids reuse; max-age refuses
+    older entries (age zero may satisfy max-age=0); an unreadable Pragma
+    requires validation. min-fresh, max-stale and only-if-cached are unsupported.
     """
-    if cc is not None and not _readable(cc):
-        return False
-    if cc is None and pragma is not None and (
-            not _readable(pragma) or b'no-cache' in _names(pragma)):
-        return False
+    if directives is None:
+        if pragma is None:
+            return True
+        pairs = _parse_directives(pragma)
+        return pairs is not None and not _has(pairs, b'no-cache')
     # The name alone: ``no-cache="field"`` still asks for validation, and this
     # cache does not validate per field (§5.2.2.4).
-    if cc is not None and b'no-cache' in _names(cc):
+    if _has(directives, b'no-cache'):
         return False
-    limit = _smallest([(b'cache-control', cc)], b'max-age') if cc else None
+    limit = _smallest(directives, b'max-age')
     return limit is None or entry.age() <= limit
 
 

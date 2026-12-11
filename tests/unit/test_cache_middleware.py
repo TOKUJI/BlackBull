@@ -22,7 +22,6 @@ from blackbull.middleware.cache import (
     _Capture,
     _directives,
     _must_not_store,
-    _names,
     _parse_directives,
     _readable,
     _response_etag,
@@ -35,6 +34,9 @@ from blackbull.middleware.cache import (
 # ---------------------------------------------------------------------------
 # Test helpers
 # ---------------------------------------------------------------------------
+
+def _names_of(value: bytes) -> list[bytes]:
+    return [name for name, _ in _parse_directives(value)]
 
 def _scope(method: str = 'GET', path: str = '/', query: bytes = b'',
            headers: list[tuple[bytes, bytes]] | None = None):
@@ -523,6 +525,20 @@ class TestStatedFreshnessSources:
 class TestRequestDirectives:
     """The request's own Cache-Control binds what a hit may reuse."""
 
+    @pytest.mark.parametrize('req_headers,parses', [
+        pytest.param([(b'cache-control', b'max-age=60')], 1, id='header-once'),
+        pytest.param([], 0, id='no-header'),
+    ])
+    async def test_a_hit_reads_the_request_field_once(self, req_headers, parses):
+        mw = Cache()
+        cn, counter = _make_handler()
+        await _run(mw, _scope(), cn)
+        with patch('blackbull.middleware.cache._parse_directives',
+                   wraps=_parse_directives) as spy:
+            await _run(mw, _scope(headers=req_headers), cn)
+        assert counter['n'] == 1
+        assert spy.call_count == parses
+
     async def test_request_no_cache_is_not_answered_304_by_the_cache(self):
         """A conditional request with ``no-cache`` is the origin's to answer:
         the stored copy must not be turned into a 304 behind its back."""
@@ -869,18 +885,17 @@ class TestCapture:
 
 class TestHeaderHelpers:
     def test_request_no_store_detection(self):
-        assert _must_not_store(b'no-store')
-        assert _must_not_store(b'no-cache, no-store')
-        assert not _must_not_store(b'no-cache')
-        assert not _must_not_store(None)
+        assert _must_not_store(_parse_directives(b'no-store'))
+        assert _must_not_store(_parse_directives(b'no-cache, no-store'))
+        assert not _must_not_store(_parse_directives(b'no-cache'))
 
     def test_an_unreadable_request_field_forbids_storing(self):
         """It could be stating a ``no-store`` this cache failed to read."""
-        assert _must_not_store(b'"no-store"')
-        assert _must_not_store(b'no-store"')
+        assert _must_not_store(_parse_directives(b'"no-store"'))
+        assert _must_not_store(_parse_directives(b'no-store"'))
 
     def test_directive_names_are_read_in_order(self):
-        names = _names(b'public, max-age=300, must-revalidate')
+        names = _names_of(b'public, max-age=300, must-revalidate')
         assert names == [b'public', b'max-age', b'must-revalidate']
 
     @pytest.mark.parametrize('headers,expected', [
@@ -914,12 +929,12 @@ class TestHeaderHelpers:
     def test_directive_names_are_case_insensitive(self):
         """RFC 9111 §5.2 compares them that way, so ``Max-Age=0`` is a stated
         zero and not an unstated default."""
-        assert _names(b'No-Store, Max-Age=0') == [b'no-store', b'max-age']
+        assert _names_of(b'No-Store, Max-Age=0') == [b'no-store', b'max-age']
         assert _stated_max_age([(b'cache-control', b'Max-Age=60')]) == 60
 
     def test_whitespace_between_directives_is_allowed(self):
-        assert _names(b' public ,\tmax-age=300 ') == [b'public', b'max-age']
-        assert _names(b'no-cache,') == [b'no-cache']
+        assert _names_of(b' public ,\tmax-age=300 ') == [b'public', b'max-age']
+        assert _names_of(b'no-cache,') == [b'no-cache']
 
     @pytest.mark.parametrize('value', [
         b'max-age="0',              # unterminated quoted-string
@@ -936,9 +951,7 @@ class TestHeaderHelpers:
     def test_a_field_that_breaks_the_grammar_is_unreadable(self, value):
         assert _parse_directives(value) is None
         assert not _readable(value)
-        assert _names(value) == []
         assert list(_directives([(b'cache-control', value)])) == []
-        assert _smallest([(b'cache-control', value)], b'max-age') is None
 
     def test_a_malformed_cache_control_falls_back_to_expires(self):
         """Precedence: a ``max-age`` that states no number is unstated, so
@@ -948,14 +961,13 @@ class TestHeaderHelpers:
             (b'expires', b'Fri, 31 Dec 9999 23:59:59 GMT')]) is not None
 
     def test_request_no_store_matches_by_name(self):
-        assert _must_not_store(b'no-store="a,b"')
-        assert not _must_not_store(b'x="a,no-store,b"')
+        assert _must_not_store(_parse_directives(b'no-store="a,b"'))
+        assert not _must_not_store(_parse_directives(b'x="a,no-store,b"'))
 
     def test_directives_do_not_split_inside_a_quoted_value(self):
-        assert _names(b'x="a,max-age=0", max-age=60') == [b'x', b'max-age']
-        assert _smallest(
-            [(b'cache-control', b'x="a,max-age=31536000,b"')],
-            b'max-age') is None
+        assert _names_of(b'x="a,max-age=0", max-age=60') == [b'x', b'max-age']
+        assert _smallest(_parse_directives(b'x="a,max-age=31536000,b"'),
+                         b'max-age') is None
 
     def test_read_etag(self):
         assert _response_etag([(b'etag', b'"abc"')]) == b'"abc"'
