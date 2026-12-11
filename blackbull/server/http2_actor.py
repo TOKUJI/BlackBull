@@ -39,7 +39,7 @@ from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
-                        _HTTP2_STREAM_QUEUE_DEPTH)
+                        _HTTP2_STREAM_QUEUE_DEPTH, drain_body)
 from .http2_connection import CONTINUATION_OCTET, SKIP, HTTP2Connection
 from .sender import AbstractWriter, FlowControlStalled, SenderFactory
 from ..native import warns_app_dicts
@@ -188,9 +188,7 @@ class StreamActor(Actor):
             ).run()
             # The server never half-closes its side, so OPEN is "still sending".
             if self._stream.state is _OPEN and self._send.answered:
-                stream, actor = self._stream, self._http2_actor
-                if actor.root_stream.children.get(stream.stream_id) is stream:
-                    await actor._end_request(stream.stream_id)
+                await self._http2_actor._settle_request(self._stream, self._receive)
         except FlowControlStalled:
             # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
             # server fault, ended the stream (BB_WRITE_TIMEOUT, env-vars.md).
@@ -717,6 +715,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
             await self.send_frame(self.factory.window_update(0, conn_increment))
 
         self._recipients.clear()
+        if self._reader is not None:
+            # Frames may be in flight whenever this side ends the connection
+            # (RFC 9113 §6.8), so its close lingers rather than resets them.
+            self._reader.peer_sending = True
 
         self._last_frame_at = asyncio.get_running_loop().time()
         self._probe_sent_at = None
@@ -1117,6 +1119,15 @@ class HTTP2Actor(Actor, HTTP2Connection):
             self._retire_stream(stream_id, via_rst=False)
         else:
             await self._end_request(stream_id)
+
+    async def _settle_request(self, stream: 'Stream', recipient) -> None:
+        """§8.1: read the rest of a request answered before it ended, as
+        HTTP/1.1 does, so every frame of it is judged (§8.1.1); past that
+        bound, end it."""
+        if (not await drain_body(recipient, get_settings().keep_alive_timeout)
+                and stream.state is _OPEN
+                and self.root_stream.children.get(stream.stream_id) is stream):
+            await self._end_request(stream.stream_id)
 
     async def _end_request(self, stream_id: int) -> None:
         """§8.1: after a complete response, stop the peer sending its request.

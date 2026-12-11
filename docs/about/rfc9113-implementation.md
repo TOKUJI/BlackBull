@@ -133,7 +133,10 @@ its stream depend on itself (RFC 7540 §5.3.1), is a connection error with the
 same code.
 
 A server whose handler has answered a request the peer is still sending
-ends it with RST_STREAM `NO_ERROR` (§8.1), outside the emitted-reset budget.
+reads the rest of it as HTTP/1.1 does, up to 256 KiB within
+`BB_KEEP_ALIVE_TIMEOUT`, so every frame of the request is still judged
+(§8.1.1); past that bound it ends the request with RST_STREAM `NO_ERROR`
+(§8.1), outside the emitted-reset budget.
 A frame on a stream this endpoint reset is ignored (§5.1): DATA still
 returns its connection credit and a field block is still decoded. More DATA
 than the larger of 65,535 and the stream window this endpoint advertises is a

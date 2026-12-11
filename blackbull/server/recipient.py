@@ -50,6 +50,31 @@ CONNECTION_MUST_CLOSE = 2
 #: (net/http's ``maxPostHandlerReadBytes``); also bounded by keep_alive_timeout.
 _MAX_KEEPALIVE_DRAIN = 256 * 1024
 
+
+async def drain_body(recipient: 'HTTP1Recipient | HTTP2Recipient', limit: float) -> bool:
+    """Read and discard the body a handler left unread: at most
+    ``_MAX_KEEPALIVE_DRAIN`` bytes within *limit* seconds (0: unbounded).
+
+    True once the body ended or the peer left; False past either bound or a
+    body limit.
+    """
+    # Lazily: ``router`` cannot be imported at module scope (see _body_error).
+    from ..router import HTTPException  # noqa: PLC0415
+    drained = 0
+    try:
+        async with asyncio.timeout(limit or None):
+            while (chunk := await recipient.next_chunk()) is not None:
+                drained += len(chunk)
+                if drained > _MAX_KEEPALIVE_DRAIN:
+                    return False
+    except ClientDisconnected:
+        return True
+    except (TimeoutError, HTTPException):
+        # A body limit is not raised here: no request is left to answer.
+        return False
+    return True
+
+
 # Frame-COUNT total for a consume-credited stream queue, whose byte total is the
 # advertised inbound window.  A conformant peer may legally burst that window as
 # 1-byte frames, so the count sits far above it; what it refuses is the
@@ -464,39 +489,6 @@ class HTTP1Recipient(BaseRecipient):
         if not self._done and (self._chunked or bool(self._content_length)):
             return CONNECTION_NEEDS_DRAIN
         return CONNECTION_REUSABLE
-
-    async def drain(self, max_bytes: int) -> bool:
-        """Discard any unread request body so the next pipelined request parses
-        cleanly.  Returns True if fully drained (or the peer disconnected),
-        False if the unread body exceeded *max_bytes* or stalled past
-        body_timeout — the caller should then close the connection rather than
-        keep it alive.
-        """
-        # Lazily, once per drain rather than per chunk: ``router`` cannot be
-        # imported at module scope here (see [`_body_error`][]).
-        from ..router import HTTPException  # noqa: PLC0415
-        drained = 0
-        while not self._done:
-            try:
-                chunk = await self.next_chunk()
-            except ClientDisconnected:
-                # EOF leaves nothing to desync; a body_timeout leaves the rest
-                # of the body still to come, so the caller must close.
-                return not self._body_refused
-            except HTTPException:
-                # A body limit tripped while draining: reachable only for an
-                # *undeclared* over-cap body the handler never read.  Report
-                # "could not drain" — the caller closes, which is what a refused
-                # body asks for — rather than let a 413 with no request left to
-                # answer reach the connection's generic error handler.
-                self._body_refused = True
-                return False
-            if chunk is None:
-                break
-            drained += len(chunk)
-            if drained > max_bytes:
-                return False
-        return True
 
     async def _next_chunked(self) -> bytes | None:
         decoder = self._decoder

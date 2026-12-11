@@ -20,7 +20,7 @@ import pytest
 from blackbull.connection import Connection
 from blackbull.headers import Headers
 from blackbull.router import HTTPException
-from blackbull.server.recipient import HTTP1Recipient
+from blackbull.server.recipient import HTTP1Recipient, drain_body
 from blackbull.protocol.http1 import request_framing
 
 from tests.harness import fed
@@ -131,7 +131,7 @@ class TestARefusedBodyEndsTheConnection:
         # yet and the recipient still believes a drain is worth attempting.
         assert r.needs_drain() is True
 
-        assert await r.drain(max_bytes=1024 * 1024) is False
+        assert await drain_body(r, 0.0) is False
         assert r.must_close is True
 
     async def test_a_served_request_does_not_close_the_connection(self):

@@ -29,6 +29,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- h2spec passes every case over TLS again, idle or loaded. An HTTP/2
+  request answered before it ended was reset at once, so its later frames
+  went unjudged and a malformed one could pass (since 0.83.2). It is now
+  read like an HTTP/1.1 body: up to 256 KiB within `BB_KEEP_ALIVE_TIMEOUT`,
+  then `RST_STREAM(NO_ERROR)`. An HTTP/2 connection the server ends no
+  longer resets frames the peer still had in flight (BLA-747, BLA-756).
 - `import blackbull` and serving HTTP/1.1 and HTTP/2 work under
   `python -bb`. Before, the import raised `BytesWarning`, and an unknown
   HTTP/2 SETTINGS identifier ended the connection. The third-party `hpack`

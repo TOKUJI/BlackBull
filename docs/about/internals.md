@@ -152,9 +152,10 @@ within byte and time bounds. Keep both: one bounds work, the other prevents
 a refused peer from retaining the connection. Delivery stays best-effort
 when the peer does not read. A response sent before its request body ended
 is followed by reading up to 256 KiB of that body within
-`BB_KEEP_ALIVE_TIMEOUT`, which keeps the connection. A body that read cannot
+`BB_KEEP_ALIVE_TIMEOUT`, which keeps the connection (on HTTP/2, the stream). A body that read cannot
 settle makes the response say `Connection: close`; the request still arriving
-then makes the close linger even when nothing is buffered.
+then makes the close linger even when nothing is buffered. An HTTP/2
+connection this side ends always lingers: frames may be in flight.
 
 ### Accept admission
 

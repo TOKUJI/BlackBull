@@ -33,7 +33,7 @@ from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
 from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
                         AbstractReader, HTTP1Recipient, IncompleteReadError,
-                        RecipientFactory, _MAX_KEEPALIVE_DRAIN, _WS_READ_INLINE)
+                        RecipientFactory, _WS_READ_INLINE, drain_body)
 from .sender import AbstractWriter, SenderFactory
 from ..native import NativeSend, ReceiveChannel, warns_app_dicts
 from .access_log import (AccessLogRecord as _AccessLogRecord,
@@ -160,15 +160,6 @@ class RequestActor(Actor):
 # ---------------------------------------------------------------------------
 # HTTP1Actor — keep-alive connection loop
 # ---------------------------------------------------------------------------
-
-async def _drain(inner_receive: HTTP1Recipient, limit: float) -> bool:
-    """Read the rest of an unread body, within *limit* seconds (0: unbounded)."""
-    try:
-        async with asyncio.timeout(limit or None):
-            return await inner_receive.drain(_MAX_KEEPALIVE_DRAIN)
-    except TimeoutError:
-        return False
-
 
 class HTTP1Actor(Actor):
     """Drives the HTTP/1.1 keep-alive loop for one connection.
@@ -436,7 +427,8 @@ class HTTP1Actor(Actor):
                         break
                     if (verdict is CONNECTION_NEEDS_DRAIN
                             and ((drain is not None and drain.requested)
-                                 or not await _drain(inner_receive, cfg.keep_alive_timeout))):
+                                 or not await drain_body(inner_receive, cfg.keep_alive_timeout)
+                                 or inner_receive.must_close)):
                         break
                     if send.close_announced:
                         self._persistent = False
