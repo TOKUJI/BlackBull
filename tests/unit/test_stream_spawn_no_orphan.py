@@ -9,12 +9,16 @@ from __future__ import annotations
 import asyncio
 import gc
 import warnings
+from types import SimpleNamespace
 
 import pytest
 
-from blackbull.server.http2_actor import _run_when_stream_cap_admits
+from blackbull.server.http2_actor import _run_stream_handler
 
 pytestmark = pytest.mark.asyncio
+
+#: A stream whose request had ended, so nothing is settled after the handler.
+_ENDED = SimpleNamespace(_stream=SimpleNamespace(state=None))
 
 
 class _OrphanWatch:
@@ -48,7 +52,7 @@ async def test_tasks_cancelled_while_queued_strand_nothing():
     sem = asyncio.Semaphore(1)
     with _OrphanWatch() as watch:
         async with sem:                       # every task below must queue
-            tasks = [asyncio.create_task(_run_when_stream_cap_admits(handler, sem))
+            tasks = [asyncio.create_task(_run_stream_handler(handler, sem, _ENDED))
                      for _ in range(20)]
             await asyncio.sleep(0.05)
             for task in tasks:
@@ -72,7 +76,7 @@ async def test_the_semaphore_still_admits_and_runs():
 
     sem = asyncio.Semaphore(2)
     with _OrphanWatch() as watch:
-        await asyncio.gather(*(_run_when_stream_cap_admits(handler, sem) for _ in range(6)))
+        await asyncio.gather(*(_run_stream_handler(handler, sem, _ENDED) for _ in range(6)))
 
     assert ran == ['ran'] * 6
     assert not watch.found, watch.found
@@ -92,7 +96,7 @@ async def test_a_factory_is_what_the_guard_takes():
 
     sem = asyncio.Semaphore(1)
     async with sem:
-        task = asyncio.create_task(_run_when_stream_cap_admits(factory, sem))
+        task = asyncio.create_task(_run_stream_handler(factory, sem, _ENDED))
         await asyncio.sleep(0.05)
         assert calls == [], 'the factory must not run before the semaphore admits'
         task.cancel()

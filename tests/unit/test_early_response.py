@@ -294,6 +294,20 @@ async def test_h2_the_request_timeout_does_not_cut_the_drain_short(monkeypatch):
         assert _rsts(frames, 1) == [NO_ERROR]
 
 
+async def test_h2_a_drain_does_not_hold_the_handler_cap(monkeypatch):
+    """``BB_H2_ACTIVE_STREAMS`` bounds running handlers; a drain is not one."""
+    _settings(monkeypatch, BB_H2_ACTIVE_STREAMS='1', BB_H2_ACTIVE_STREAMS_1W='1',
+              BB_KEEP_ALIVE_TIMEOUT='2')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)                 # answered, then drained, never ended
+        await h2.until(DATA, 1)
+        started = time.monotonic()
+        await h2.request(3, end_stream=True)
+        await h2.until(HEADERS, 3)
+        assert time.monotonic() - started < 1.0
+
+
 async def test_h2_an_answered_request_is_read_to_its_end_without_a_reset():
     """Its body is credited as it is read, so a peer held by flow control
     finishes the request and reads the response (RFC 9113 §8.1)."""

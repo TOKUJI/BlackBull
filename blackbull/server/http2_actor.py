@@ -137,15 +137,24 @@ def _schedule_loop_task(coro) -> asyncio.Task | None:
         return None
 
 
-async def _run_when_stream_cap_admits(start_stream, cap):
-    """Run *start_stream()* once *cap* admits it.
+async def _run_stream_handler(start_stream, cap, actor) -> None:
+    """Run *start_stream()* once the handler *cap* admits it, then settle the
+    request outside the cap: the drain after an early response is not handler
+    work.
 
     A factory rather than a coroutine: a task cancelled while still waiting
     never reaches the body, and a coroutine built before that is destroyed
-    un-awaited.
+    un-awaited.  *start_stream* returns False when it did not finish.
     """
-    async with cap:
-        await start_stream()
+    if cap is None:
+        handled = await start_stream()
+    else:
+        async with cap:
+            handled = await start_stream()
+    stream = actor._stream
+    # The server never half-closes its side, so OPEN is "still sending".
+    if handled is not False and stream.state is _OPEN and actor._send.answered:
+        await actor._http2_actor._settle_request(stream, actor._receive)
 
 
 _OPEN = StreamState.OPEN
@@ -156,10 +165,6 @@ class StreamActor(Actor):
 
     Isolate unhandled failure with RST_STREAM; do not share per-stream state.
     """
-
-    #: ``run`` settles a request answered before it ended; a caller that
-    #: bounds the handler alone clears it and calls ``settle`` itself.
-    _settles = True
 
     def __init__(
         self,
@@ -190,9 +195,6 @@ class StreamActor(Actor):
                 self._conn, self._receive, self._send,
                 self._app, self._aggregator,
             ).run()
-            # The server never half-closes its side, so OPEN is "still sending".
-            if self._stream.state is _OPEN and self._send.answered and self._settles:
-                await self._http2_actor._settle_request(self._stream, self._receive)
         except FlowControlStalled:
             # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
             # server fault, ended the stream (BB_WRITE_TIMEOUT, env-vars.md).
@@ -209,10 +211,6 @@ class StreamActor(Actor):
         finally:
             # ``None`` on the baseline hot path; ``_close_record`` tolerates it.
             _close_record(self._log_record)
-
-    async def settle(self) -> None:
-        if self._stream.state is _OPEN and self._send.answered:
-            await self._http2_actor._settle_request(self._stream, self._receive)
 
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError
@@ -913,9 +911,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
         )
 
         timeout = self._request_timeout
+        cap = self._stream_semaphore
         if timeout > 0:
             _sp = conn.path
-            actor._settles = False      # the timeout bounds the handler only
 
             async def _timed(sid=stream_id, t=timeout, sp=_sp):
                 try:
@@ -927,18 +925,12 @@ class HTTP2Actor(Actor, HTTP2Connection):
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
                     await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
-                    return
-                await actor.settle()
-            make_final = _timed
+                    return False
+            handle = _timed
         else:
-            make_final = actor.run
+            handle = actor.run
 
-        if self._stream_semaphore is not None:
-            task = _schedule_group_task(
-                tg,
-                _run_when_stream_cap_admits(make_final, self._stream_semaphore))
-        else:
-            task = _schedule_group_task(tg, make_final())
+        task = _schedule_group_task(tg, _run_stream_handler(handle, cap, actor))
         if task is None:
             # HEADERS arrived in the turn the connection went away; no peer
             # left to RST_STREAM.
