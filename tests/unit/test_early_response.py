@@ -283,6 +283,17 @@ async def test_h2_an_unbounded_keep_alive_ends_an_answered_request_at_once(monke
         assert _rsts(frames, 1) == [NO_ERROR]
 
 
+async def test_h2_the_request_timeout_does_not_cut_the_drain_short(monkeypatch):
+    """``BB_REQUEST_TIMEOUT`` bounds the handler, which has answered; the
+    drain after it has its own bound and ends with no error."""
+    _settings(monkeypatch, BB_REQUEST_TIMEOUT='0.05', BB_KEEP_ALIVE_TIMEOUT='0.3')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        frames = await h2.until(RST_STREAM, 1)
+        assert _rsts(frames, 1) == [NO_ERROR]
+
+
 async def test_h2_an_answered_request_is_read_to_its_end_without_a_reset():
     """Its body is credited as it is read, so a peer held by flow control
     finishes the request and reads the response (RFC 9113 §8.1)."""

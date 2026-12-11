@@ -157,6 +157,10 @@ class StreamActor(Actor):
     Isolate unhandled failure with RST_STREAM; do not share per-stream state.
     """
 
+    #: ``run`` settles a request answered before it ended; a caller that
+    #: bounds the handler alone clears it and calls ``settle`` itself.
+    _settles = True
+
     def __init__(
         self,
         stream: Stream,
@@ -187,7 +191,7 @@ class StreamActor(Actor):
                 self._app, self._aggregator,
             ).run()
             # The server never half-closes its side, so OPEN is "still sending".
-            if self._stream.state is _OPEN and self._send.answered:
+            if self._stream.state is _OPEN and self._send.answered and self._settles:
                 await self._http2_actor._settle_request(self._stream, self._receive)
         except FlowControlStalled:
             # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
@@ -205,6 +209,10 @@ class StreamActor(Actor):
         finally:
             # ``None`` on the baseline hot path; ``_close_record`` tolerates it.
             _close_record(self._log_record)
+
+    async def settle(self) -> None:
+        if self._stream.state is _OPEN and self._send.answered:
+            await self._http2_actor._settle_request(self._stream, self._receive)
 
     async def _handle(self, msg: Message) -> None:
         raise NotImplementedError
@@ -893,26 +901,25 @@ class HTTP2Actor(Actor, HTTP2Connection):
         stream_id = stream.stream_id
 
         # StreamActor failure resets with INTERNAL_ERROR instead of leaving a silent stream.
-        def _start_stream():
-            return StreamActor(
-                stream=stream,
-                conn=conn,
-                receive=recipient,
-                send=send,
-                app=self.app,
-                aggregator=self._aggregator,
-                http2_actor=self,
-                log_record=log_record,
-            ).run()
+        actor = StreamActor(
+            stream=stream,
+            conn=conn,
+            receive=recipient,
+            send=send,
+            app=self.app,
+            aggregator=self._aggregator,
+            http2_actor=self,
+            log_record=log_record,
+        )
 
         timeout = self._request_timeout
         if timeout > 0:
             _sp = conn.path
+            actor._settles = False      # the timeout bounds the handler only
 
-            async def _timed(make=_start_stream, sid=stream_id, t=timeout,
-                             sp=_sp):
+            async def _timed(sid=stream_id, t=timeout, sp=_sp):
                 try:
-                    await asyncio.wait_for(make(), timeout=t)
+                    await asyncio.wait_for(actor.run(), timeout=t)
                 except asyncio.TimeoutError:
                     logger.warning(
                         'Stream %d timed out after %.1fs — RST_STREAM CANCEL', sid, t)
@@ -920,9 +927,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
                     await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
+                    return
+                await actor.settle()
             make_final = _timed
         else:
-            make_final = _start_stream
+            make_final = actor.run
 
         if self._stream_semaphore is not None:
             task = _schedule_group_task(
