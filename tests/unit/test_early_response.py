@@ -272,6 +272,17 @@ async def test_h2_an_answered_request_the_peer_stops_sending_ends_with_no_error(
         assert _rsts(frames, 1) == [NO_ERROR]
 
 
+async def test_h2_an_unbounded_keep_alive_ends_an_answered_request_at_once(monkeypatch):
+    """``BB_KEEP_ALIVE_TIMEOUT=0`` leaves the drain no deadline, and HTTP/2 has
+    no body-read timeout, so the request is not read on."""
+    _settings(monkeypatch, BB_KEEP_ALIVE_TIMEOUT='0')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        frames = await asyncio.wait_for(h2.until(RST_STREAM, 1), 2)
+        assert _rsts(frames, 1) == [NO_ERROR]
+
+
 async def test_h2_an_answered_request_is_read_to_its_end_without_a_reset():
     """Its body is credited as it is read, so a peer held by flow control
     finishes the request and reads the response (RFC 9113 §8.1)."""

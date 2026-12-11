@@ -1123,8 +1123,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
     async def _settle_request(self, stream: 'Stream', recipient) -> None:
         """§8.1: read the rest of a request answered before it ended, as
         HTTP/1.1 does, so every frame of it is judged (§8.1.1); past that
-        bound, end it."""
-        if (not await drain_body(recipient, get_settings().keep_alive_timeout)
+        bound, end it.  HTTP/2 has no body-read timeout, so a drain with no
+        deadline (``keep_alive_timeout`` 0) is not started."""
+        limit = get_settings().keep_alive_timeout
+        if ((not limit or not await drain_body(recipient, limit))
                 and stream.state is _OPEN
                 and self.root_stream.children.get(stream.stream_id) is stream):
             await self._end_request(stream.stream_id)
