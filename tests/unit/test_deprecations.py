@@ -12,16 +12,20 @@ import pytest
 
 import blackbull
 import blackbull.client
+import blackbull.fault_injection
 import blackbull.middleware
 from blackbull import BlackBullDeprecationWarning
 from blackbull.deprecations import DEPRECATIONS, table
+from blackbull.fault_injection import (
+    scenario_h1,
+    scenario_h1_server,
+    scenario_h2,
+    scenario_h2_client,
+)
 from blackbull.middleware import CORS
 from blackbull.middleware.static import StaticFiles
 from blackbull.native import DictReceive
 from blackbull.response import wrap_native_send
-import blackbull.fault_injection
-from blackbull.fault_injection import (scenario_h1, scenario_h1_server, scenario_h2,
-                                       scenario_h2_client)
 
 ROOT = pathlib.Path(blackbull.__file__).parent
 PAGE = ROOT.parent / 'docs' / 'reference' / 'deprecations.md'
@@ -135,3 +139,20 @@ def test_every_step_op_enum_warns_and_still_works(module, name):
         enum = getattr(module, name)
     assert caught[0].filename == __file__
     assert enum.__name__ == name and list(enum)
+
+
+def _import_step_op():
+    from blackbull.fault_injection import StepOp
+
+
+def _import_send_bytes():
+    from blackbull.fault_injection import SendBytes
+
+
+@pytest.mark.parametrize('do_import', [_import_step_op, _import_send_bytes])
+def test_a_from_import_of_a_deprecated_name_warns_once_at_the_caller(do_import):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        do_import()
+    found = [w for w in caught if issubclass(w.category, BlackBullDeprecationWarning)]
+    assert [w.filename for w in found] == [__file__]

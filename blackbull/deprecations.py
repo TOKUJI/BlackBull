@@ -5,6 +5,7 @@ and this registry equal.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import warnings
@@ -13,6 +14,7 @@ from typing import NamedTuple
 #: Frames to look past for ``stacklevel=None``: BlackBull's own (unresolved, as
 #: co_filename is), and beartype's.
 _INTERNAL = (os.path.dirname(__file__) + os.sep, '<@beartype')
+_FROMLIST_PROBE = importlib._bootstrap._handle_fromlist.__code__
 
 
 class BlackBullDeprecationWarning(DeprecationWarning):
@@ -95,6 +97,12 @@ def _warn_deprecated(key, what=None, instead=None, stacklevel=2):
         stacklevel, frame = 1, sys._getframe(1)
         while frame is not None and frame.f_code.co_filename.startswith(_INTERNAL):
             stacklevel, frame = stacklevel + 1, frame.f_back
+    else:
+        frame = sys._getframe(stacklevel)
+    if frame is not None and frame.f_code is _FROMLIST_PROBE:
+        # ``from package import name`` probes with hasattr before the import
+        # itself fetches the name, which warns at the caller.
+        return
     entry = DEPRECATIONS[key]
     warnings.warn(
         f'{what or entry.subject} is deprecated; use {instead or entry.replacement}. '
