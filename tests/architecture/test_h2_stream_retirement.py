@@ -140,6 +140,9 @@ class _Recipient:
     def put_DATAFrame(self, frame) -> ErrorCodes | None:
         return None
 
+    async def __call__(self) -> dict:    # the receive channel a stream is given
+        return {'type': 'http.disconnect'}
+
     def take_uncredited(self) -> int:
         self.credit_takes += 1
         credit, self.credit = self.credit, 0

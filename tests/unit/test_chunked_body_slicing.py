@@ -17,7 +17,7 @@ from blackbull.connection import Connection
 from blackbull.headers import Headers
 from blackbull.router import HTTPException
 from blackbull.server.connection_protocol import BufferReader
-from blackbull.server.recipient import HTTP1Recipient
+from blackbull.server.recipient import HTTP1Recipient, drain_body
 from blackbull.protocol.http1 import request_framing
 
 from tests.harness import fed
@@ -135,17 +135,17 @@ async def test_framing_continues_after_a_sliced_chunk():
 
 @pytest.mark.asyncio
 async def test_drain_enforces_its_cap_within_one_oversized_chunk(reads):
-    """``drain`` bounds what an ignored body may buffer.
+    """``drain_body`` bounds what an ignored body may buffer.
 
-    Its ``max_bytes`` is checked per chunk returned, so a single chunk larger
-    than the cap used to be buffered whole before the cap was consulted —
-    the cap bounded the report, not the allocation.
+    Its cap is checked per chunk returned, so a single chunk larger than the
+    cap used to be buffered whole before the cap was consulted — the cap
+    bounded the report, not the allocation.
     """
-    payload = b'z' * (SLICE * 4)
+    payload = b'z' * (SLICE * 80)          # past the drain's 256 KiB cap
     src = fed(f'{len(payload):x}\r\n'.encode() + payload + b'\r\n0\r\n\r\n').reader
     r = _recipient(src)
 
-    assert await r.drain(max_bytes=SLICE) is False, (
+    assert await drain_body(r, 0.0) is False, (
         'a body over the cap must report False so the actor closes'
     )
     assert max(reads) <= SLICE

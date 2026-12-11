@@ -5,9 +5,9 @@ size limit).  On HTTP/1.1 it reads the rest after the response, up to a bound,
 so the connection survives and the upload is never reset under the response;
 a response whose body that read cannot settle says ``Connection: close``, so
 the client never sends its next request into a closing connection.  On HTTP/2
-it ends the request with RST_STREAM(NO_ERROR) once the
-handler has finished (RFC 9113 §8.1), and ignores what the peer had in flight,
-up to the window it held.
+it reads the rest of the request as HTTP/1.1 does, judging every frame, and
+ends it with RST_STREAM(NO_ERROR) only past that bound (RFC 9113 §8.1); it
+ignores what the peer had in flight after the reset, up to the window it held.
 """
 import asyncio
 import time
@@ -21,9 +21,10 @@ from tests.harness import peer, read_h2_frame, served
 
 pytestmark = pytest.mark.asyncio
 
-DATA, HEADERS, PRIORITY, RST_STREAM, SETTINGS, PING, GOAWAY = 0, 1, 2, 3, 4, 6, 7
+DATA, HEADERS, PRIORITY, RST_STREAM, SETTINGS, PING, GOAWAY, WINDOW_UPDATE = (
+    0, 1, 2, 3, 4, 6, 7, 8)
 END_STREAM, END_HEADERS, ACK = 0x1, 0x4, 0x1
-NO_ERROR, FLOW_CONTROL_ERROR, STREAM_CLOSED = 0, 3, 5
+NO_ERROR, PROTOCOL_ERROR, FLOW_CONTROL_ERROR, STREAM_CLOSED = 0, 1, 3, 5
 _PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
 _KIB = 1024
 
@@ -252,7 +253,14 @@ async def _h2(s) -> _H2:
     return h2
 
 
-async def test_h2_a_complete_response_ends_an_unfinished_request_with_no_error():
+@pytest.fixture(autouse=True)
+def _h2_drain_bound(request, monkeypatch):
+    """HTTP/2 tests that wait for the drain to give up bound it tightly."""
+    if request.node.name.startswith('test_h2_'):
+        _settings(monkeypatch, BB_KEEP_ALIVE_TIMEOUT='0.2')
+
+
+async def test_h2_an_answered_request_the_peer_stops_sending_ends_with_no_error():
     async with served(_early) as s:
         h2 = await _h2(s)
         await h2.request(1)
@@ -264,6 +272,79 @@ async def test_h2_a_complete_response_ends_an_unfinished_request_with_no_error()
         assert _rsts(frames, 1) == [NO_ERROR]
 
 
+async def test_h2_an_unbounded_keep_alive_ends_an_answered_request_at_once(monkeypatch):
+    """``BB_KEEP_ALIVE_TIMEOUT=0`` leaves the drain no deadline, and HTTP/2 has
+    no body-read timeout, so the request is not read on."""
+    _settings(monkeypatch, BB_KEEP_ALIVE_TIMEOUT='0')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        frames = await asyncio.wait_for(h2.until(RST_STREAM, 1), 2)
+        assert _rsts(frames, 1) == [NO_ERROR]
+
+
+async def test_h2_the_request_timeout_does_not_cut_the_drain_short(monkeypatch):
+    """``BB_REQUEST_TIMEOUT`` bounds the handler, which has answered; the
+    drain after it has its own bound and ends with no error."""
+    _settings(monkeypatch, BB_REQUEST_TIMEOUT='0.05', BB_KEEP_ALIVE_TIMEOUT='0.3')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        frames = await h2.until(RST_STREAM, 1)
+        assert _rsts(frames, 1) == [NO_ERROR]
+
+
+async def test_h2_a_drain_does_not_hold_the_handler_cap(monkeypatch):
+    """``BB_H2_ACTIVE_STREAMS`` bounds running handlers; a drain is not one."""
+    _settings(monkeypatch, BB_H2_ACTIVE_STREAMS='1', BB_H2_ACTIVE_STREAMS_1W='1',
+              BB_KEEP_ALIVE_TIMEOUT='2')
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)                 # answered, then drained, never ended
+        await h2.until(DATA, 1)
+        started = time.monotonic()
+        await h2.request(3, end_stream=True)
+        await h2.until(HEADERS, 3)
+        assert time.monotonic() - started < 1.0
+
+
+async def test_h2_an_answered_request_is_read_to_its_end_without_a_reset():
+    """Its body is credited as it is read, so a peer held by flow control
+    finishes the request and reads the response (RFC 9113 §8.1)."""
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        for _ in range(3):                  # 3 x 48 KiB, past the 64 KiB window
+            await h2.data(1, 16 * _KIB, frames=3)
+            await h2.until(WINDOW_UPDATE, 1)
+        await h2.data(1, 0, end_stream=True)
+        await h2.wire.send(_frame(PING, 0, 0, b'p' * 8))
+        frames = await h2.until(PING)
+        assert _rsts(frames, 1) == []
+        assert [f for f in frames if f[0] == GOAWAY] == []
+
+
+async def test_h2_an_answered_body_past_the_drain_bound_is_reset_with_no_error():
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        await h2.request(1)
+        sent = 0
+        while True:
+            await h2.data(1, 16 * _KIB, frames=3)
+            sent += 48 * _KIB
+            credit = 0
+            while credit < 48 * _KIB:       # wait for the round to be credited
+                frame = await read_h2_frame(h2.wire.reader)
+                if frame[2] == 1 and frame[0] == WINDOW_UPDATE:
+                    credit += int.from_bytes(frame[3], 'big')
+                elif frame[2] == 1 and frame[0] == RST_STREAM:
+                    break
+            if frame[0] == RST_STREAM or sent > 512 * _KIB:
+                break
+        assert frame[0] == RST_STREAM and int.from_bytes(frame[3], 'big') == NO_ERROR
+        assert sent > 256 * _KIB
+
+
 async def test_h2_a_finished_request_is_not_reset():
     async with served(_early) as s:
         h2 = await _h2(s)
@@ -271,6 +352,60 @@ async def test_h2_a_finished_request_is_not_reset():
         await h2.request(3)
         frames = await h2.until(RST_STREAM, 3)
         assert _rsts(frames, 1) == []
+
+
+_TRAILERS = {
+    # The trailing field section, its flags, and the stream's expected reset.
+    'pseudo-header': ([(b':path', b'/x')], END_STREAM, [PROTOCOL_ERROR]),
+    'no-end-stream': ([(b'x-t', b'1')], 0, [PROTOCOL_ERROR]),
+    'well-formed': ([(b'x-t', b'1')], END_STREAM, []),
+}
+
+
+@pytest.mark.parametrize('after_response', [False, True])
+@pytest.mark.parametrize('case', list(_TRAILERS))
+async def test_h2_trailers_of_an_answered_request_are_judged(case, after_response,
+                                                             monkeypatch):
+    """RFC 9113 §8.1.1: a request answered before it ended is still judged
+    whole, whether its last frames were read before or after the answer."""
+    _settings(monkeypatch, BB_FRAME_YIELD_EVERY='1')    # the handler runs first
+    fields, flags, expected = _TRAILERS[case]
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        head = h2.encoder.encode([(b':method', b'POST'), (b':path', b'/'),
+                                  (b':scheme', b'http'), (b':authority', b'x')])
+        trailers = _frame(HEADERS, END_HEADERS | flags, 1, h2.encoder.encode(fields))
+        burst = _frame(HEADERS, END_HEADERS, 1, head) + _frame(DATA, 0, 1, b'x' * 10)
+        frames = []
+        if after_response:
+            await h2.wire.send(burst)
+            frames += await h2.until(DATA, 1)       # the response's END_STREAM
+            burst = b''
+        await h2.wire.send(burst + trailers + _frame(PING, 0, 0, b'p' * 8))
+        frames += await h2.until(PING)
+        if not expected:
+            await h2.wire.send(_frame(PING, 0, 0, b'q' * 8))
+            frames += await h2.until(PING)
+        assert _rsts(frames, 1) == expected
+        assert [f for f in frames if f[0] == GOAWAY] == []
+
+
+@pytest.mark.parametrize('end', ['fin', 'goaway'])
+async def test_h2_a_connection_ending_behind_an_answered_request_closes(end, monkeypatch):
+    """The frame loop may stop without waiting for more input; the request it
+    left unfinished must not hold the connection open."""
+    _settings(monkeypatch, BB_FRAME_YIELD_EVERY='1')    # the handler runs first
+    async with served(_early) as s:
+        h2 = await _h2(s)
+        head = h2.encoder.encode([(b':method', b'POST'), (b':path', b'/'),
+                                  (b':scheme', b'http'), (b':authority', b'x')])
+        burst = _frame(HEADERS, END_HEADERS, 1, head) + _frame(DATA, 0, 1, b'x' * 10)
+        if end == 'goaway':
+            burst += _frame(GOAWAY, 0, 0, bytes(8))
+        await h2.wire.send(burst)
+        if end == 'fin':
+            h2.wire.half_close()
+        await h2.wire.recv_all()        # times out while the connection is held
 
 
 async def test_h2_data_in_flight_after_the_reset_is_ignored():

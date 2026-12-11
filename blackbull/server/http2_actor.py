@@ -39,7 +39,7 @@ from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
-                        _HTTP2_STREAM_QUEUE_DEPTH)
+                        _HTTP2_STREAM_QUEUE_DEPTH, drain_body)
 from .http2_connection import CONTINUATION_OCTET, SKIP, HTTP2Connection
 from .sender import AbstractWriter, FlowControlStalled, SenderFactory
 from ..native import warns_app_dicts
@@ -137,15 +137,24 @@ def _schedule_loop_task(coro) -> asyncio.Task | None:
         return None
 
 
-async def _run_when_stream_cap_admits(start_stream, cap):
-    """Run *start_stream()* once *cap* admits it.
+async def _run_stream_handler(start_stream, cap, actor) -> None:
+    """Run *start_stream()* once the handler *cap* admits it, then settle the
+    request outside the cap: the drain after an early response is not handler
+    work.
 
     A factory rather than a coroutine: a task cancelled while still waiting
     never reaches the body, and a coroutine built before that is destroyed
-    un-awaited.
+    un-awaited.  *start_stream* returns False when it did not finish.
     """
-    async with cap:
-        await start_stream()
+    if cap is None:
+        handled = await start_stream()
+    else:
+        async with cap:
+            handled = await start_stream()
+    stream = actor._stream
+    # The server never half-closes its side, so OPEN is "still sending".
+    if handled is not False and stream.state is _OPEN and actor._send.answered:
+        await actor._http2_actor._settle_request(stream, actor._receive)
 
 
 _OPEN = StreamState.OPEN
@@ -186,11 +195,6 @@ class StreamActor(Actor):
                 self._conn, self._receive, self._send,
                 self._app, self._aggregator,
             ).run()
-            # The server never half-closes its side, so OPEN is "still sending".
-            if self._stream.state is _OPEN and self._send.answered:
-                stream, actor = self._stream, self._http2_actor
-                if actor.root_stream.children.get(stream.stream_id) is stream:
-                    await actor._end_request(stream.stream_id)
         except FlowControlStalled:
             # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
             # server fault, ended the stream (BB_WRITE_TIMEOUT, env-vars.md).
@@ -717,6 +721,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
             await self.send_frame(self.factory.window_update(0, conn_increment))
 
         self._recipients.clear()
+        if self._reader is not None:
+            # Frames may be in flight whenever this side ends the connection
+            # (RFC 9113 §6.8), so its close lingers rather than resets them.
+            self._reader.peer_sending = True
 
         self._last_frame_at = asyncio.get_running_loop().time()
         self._probe_sent_at = None
@@ -891,26 +899,25 @@ class HTTP2Actor(Actor, HTTP2Connection):
         stream_id = stream.stream_id
 
         # StreamActor failure resets with INTERNAL_ERROR instead of leaving a silent stream.
-        def _start_stream():
-            return StreamActor(
-                stream=stream,
-                conn=conn,
-                receive=recipient,
-                send=send,
-                app=self.app,
-                aggregator=self._aggregator,
-                http2_actor=self,
-                log_record=log_record,
-            ).run()
+        actor = StreamActor(
+            stream=stream,
+            conn=conn,
+            receive=recipient,
+            send=send,
+            app=self.app,
+            aggregator=self._aggregator,
+            http2_actor=self,
+            log_record=log_record,
+        )
 
         timeout = self._request_timeout
+        cap = self._stream_semaphore
         if timeout > 0:
             _sp = conn.path
 
-            async def _timed(make=_start_stream, sid=stream_id, t=timeout,
-                             sp=_sp):
+            async def _timed(sid=stream_id, t=timeout, sp=_sp):
                 try:
-                    await asyncio.wait_for(make(), timeout=t)
+                    await asyncio.wait_for(actor.run(), timeout=t)
                 except asyncio.TimeoutError:
                     logger.warning(
                         'Stream %d timed out after %.1fs — RST_STREAM CANCEL', sid, t)
@@ -918,16 +925,13 @@ class HTTP2Actor(Actor, HTTP2Connection):
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
                     await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
-            make_final = _timed
+                    return False
+                return True
+            handle = _timed
         else:
-            make_final = _start_stream
+            handle = actor.run
 
-        if self._stream_semaphore is not None:
-            task = _schedule_group_task(
-                tg,
-                _run_when_stream_cap_admits(make_final, self._stream_semaphore))
-        else:
-            task = _schedule_group_task(tg, make_final())
+        task = _schedule_group_task(tg, _run_stream_handler(handle, cap, actor))
         if task is None:
             # HEADERS arrived in the turn the connection went away; no peer
             # left to RST_STREAM.
@@ -1117,6 +1121,17 @@ class HTTP2Actor(Actor, HTTP2Connection):
             self._retire_stream(stream_id, via_rst=False)
         else:
             await self._end_request(stream_id)
+
+    async def _settle_request(self, stream: 'Stream', recipient) -> None:
+        """§8.1: read the rest of a request answered before it ended, as
+        HTTP/1.1 does, so every frame of it is judged (§8.1.1); past that
+        bound, end it.  HTTP/2 has no body-read timeout, so a drain with no
+        deadline (``keep_alive_timeout`` 0) is not started."""
+        limit = get_settings().keep_alive_timeout
+        if ((not limit or not await drain_body(recipient, limit))
+                and stream.state is _OPEN
+                and self.root_stream.children.get(stream.stream_id) is stream):
+            await self._end_request(stream.stream_id)
 
     async def _end_request(self, stream_id: int) -> None:
         """§8.1: after a complete response, stop the peer sending its request.

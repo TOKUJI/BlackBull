@@ -72,6 +72,12 @@ class Wire:
         """Everything until the server closes."""
         return await asyncio.wait_for(self.reader.read(), TIMEOUT)
 
+    def was_reset(self) -> bool:
+        """True if the server reset the connection, even after its FIN was
+        read: the reader stops reading at EOF, so a later reset raises nothing."""
+        sock = self.writer.get_extra_info('socket')
+        return sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0
+
     async def closed(self) -> bool:
         """True once the server has closed (EOF or reset), without data first."""
         try:
