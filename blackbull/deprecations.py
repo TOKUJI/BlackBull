@@ -14,7 +14,9 @@ from typing import NamedTuple
 #: Frames to look past for ``stacklevel=None``: BlackBull's own (unresolved, as
 #: co_filename is), and beartype's.
 _INTERNAL = (os.path.dirname(__file__) + os.sep, '<@beartype')
-_FROMLIST_PROBE = importlib._bootstrap._handle_fromlist.__code__
+#: importlib's hasattr probe for ``from package import name``; private, so optional.
+_FROMLIST_PROBE = getattr(getattr(importlib._bootstrap, '_handle_fromlist', None),
+                          '__code__', None)
 
 
 class BlackBullDeprecationWarning(DeprecationWarning):
@@ -98,7 +100,10 @@ def _warn_deprecated(key, what=None, instead=None, stacklevel=2):
         while frame is not None and frame.f_code.co_filename.startswith(_INTERNAL):
             stacklevel, frame = stacklevel + 1, frame.f_back
     else:
-        frame = sys._getframe(stacklevel)
+        try:
+            frame = sys._getframe(stacklevel)
+        except ValueError:      # deeper than the stack, which warn() tolerates
+            frame = None
     if frame is not None and frame.f_code is _FROMLIST_PROBE:
         # ``from package import name`` probes with hasattr before the import
         # itself fetches the name, which warns at the caller.
