@@ -926,6 +926,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                                 scope_path=sp, protocol='http2')
                     await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
                     return False
+                return True
             handle = _timed
         else:
             handle = actor.run

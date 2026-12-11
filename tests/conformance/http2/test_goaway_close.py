@@ -1,7 +1,6 @@
 """RFC 9113 §6.8: frames may still be in flight when the server ends a
 connection, so its close must not reset them, whichever side sent GOAWAY."""
 import asyncio
-import socket
 
 import pytest
 
@@ -28,20 +27,16 @@ _ENDINGS = {
 
 @pytest.mark.parametrize('ending', list(_ENDINGS))
 async def test_a_frame_in_flight_when_the_connection_ends_is_not_reset(ending):
-    loop = asyncio.get_running_loop()
     async with served(BlackBull()) as s:
-        sock = socket.create_connection(('127.0.0.1', s.server.port))
-        sock.setblocking(False)
-        received = b''
-        try:
-            await loop.sock_sendall(sock, _PREFACE + _frame(SETTINGS))
-            await asyncio.sleep(0.02)
-            await loop.sock_sendall(sock, _ENDINGS[ending])
-            await loop.sock_sendall(sock, _frame(PING, payload=b'p' * 8))
-            while chunk := await asyncio.wait_for(loop.sock_recv(sock, 65536), 5):
-                received += chunk                # ConnectionResetError on a reset
-        finally:
-            sock.close()
+        wire = await s.wire()
+        await wire.send(_PREFACE + _frame(SETTINGS))
+        await asyncio.sleep(0.02)
+        await wire.send(_ENDINGS[ending])
+        await asyncio.sleep(0.01)               # so the PING lands after the close
+        await wire.send(_frame(PING, payload=b'p' * 8))
+        received = await wire.recv_all()
+        await asyncio.sleep(0.05)               # for a reset behind the FIN
+        assert not wire.was_reset()
     kinds, at = [], 0
     while at < len(received):
         kinds.append(received[at + 3])
