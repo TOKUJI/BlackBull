@@ -6432,9 +6432,10 @@ within byte and time bounds. Keep both: one bounds work, the other prevents
 a refused peer from retaining the connection. Delivery stays best-effort
 when the peer does not read. A response sent before its request body ended
 is followed by reading up to 256 KiB of that body within
-<code>BB_KEEP_ALIVE_TIMEOUT</code>, which keeps the connection. A body that read cannot
+<code>BB_KEEP_ALIVE_TIMEOUT</code>, which keeps the connection (on HTTP/2, the stream). A body that read cannot
 settle makes the response say <code>Connection: close</code>; the request still arriving
-then makes the close linger even when nothing is buffered.</p>
+then makes the close linger even when nothing is buffered. An HTTP/2
+connection this side ends always lingers: frames may be in flight.</p>
 <h3 id="accept-admission">Accept admission<a class="headerlink" href="#accept-admission" title="Permanent link">&para;</a></h3>
 <p>New TCP listeners carry <code>IPPROTO_TCP</code> so asyncio enables <code>TCP_NODELAY</code>
 on accepted connections, as uvloop does.</p>

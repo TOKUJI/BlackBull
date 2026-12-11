@@ -6435,7 +6435,7 @@ first-hit-then-summary rate-limit model.</p>
 <tr>
 <td><code>BB_KEEP_ALIVE_TIMEOUT</code></td>
 <td><code>5.0</code></td>
-<td>Seconds an idle HTTP/1.1 keep-alive connection is held open after a complete response, and at most spent reading up to 256 KiB of request body a handler left unread; past either bound the connection closes.  A response written with more of the body than that, or an unfinished chunked body, still unread says <code>Connection: close</code>.  Lower for high-fan-in deployments; higher for chatty clients on slow links.</td>
+<td>Seconds an idle HTTP/1.1 keep-alive connection is held open after a complete response, and at most spent reading up to 256 KiB of request body a handler left unread; past either bound the connection closes, or on HTTP/2 the request ends with <code>RST_STREAM(NO_ERROR)</code> (at once when <code>0</code>).  A response written with more of the body than that, or an unfinished chunked body, still unread says <code>Connection: close</code>.  Lower for high-fan-in deployments; higher for chatty clients on slow links.</td>
 </tr>
 <tr>
 <td><code>BB_TCP_USER_TIMEOUT_MS</code></td>

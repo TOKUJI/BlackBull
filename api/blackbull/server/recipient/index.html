@@ -5089,17 +5089,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.HTTP1Recipient.drain" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        drain
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.HTTP1Recipient.drain_settles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5388,6 +5377,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.drain_body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drain_body
+      
+    </span>
+  </a>
   
 </li>
         
@@ -6633,17 +6633,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.HTTP1Recipient.drain" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        drain
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.HTTP1Recipient.drain_settles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6932,6 +6921,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.drain_body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drain_body
+      
+    </span>
+  </a>
   
 </li>
         
@@ -7520,32 +7520,6 @@ request at a time — <strong>not</strong> for HTTP/2, whose streams are concurr
 <p>The split is the whole contract: any per-request field left out of this
 method would leak from request N into request N+1, so new state belongs
 here, not in <code>__init__</code>.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.recipient.HTTP1Recipient.drain" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">drain</span><span class="p">(</span><span class="n">max_bytes</span><span class="p">)</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-async"><code>async</code></small>
-  </span>
-
-<a href="#blackbull.server.recipient.HTTP1Recipient.drain" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Discard any unread request body so the next pipelined request parses
-cleanly.  Returns True if fully drained (or the peer disconnected),
-False if the unread body exceeded <em>max_bytes</em> or stalled past
-body_timeout — the caller should then close the connection rather than
-keep it alive.</p>
 
 
     </div>
@@ -8265,6 +8239,31 @@ which would drop the backpressure bound.</p>
 
 </div>
 
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.server.recipient.drain_body" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">drain_body</span><span class="p">(</span><span class="n">recipient</span><span class="p">,</span> <span class="n">limit</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.server.recipient.drain_body" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Read and discard the body a handler left unread: at most
+<code>_MAX_KEEPALIVE_DRAIN</code> bytes within <em>limit</em> seconds (0: unbounded).</p>
+<p>True once the body ended or the peer left; False past either bound or a
+body limit.</p>
+
+
+    </div>
+
+</div>
 
 
 
