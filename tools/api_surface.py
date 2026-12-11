@@ -38,6 +38,26 @@ _PR_APPROVALS = {
         'Parameter was removed':
         '0.83.0 (BLA-684): serve_grpc reads the Content-Type itself instead of being handed it',
     },
+    700: {
+        'blackbull.client.Scenario: blackbull.fault_injection.scenario_h1.Scenario.__init__(_v1): Parameter was removed':
+        '0.84.0 (BLA-584): _v1 was a private ClassVar for v1 JSON, never an __init__ argument',
+        'blackbull.fault_injection.Scenario: blackbull.fault_injection.scenario_h1.Scenario.__init__(_v1): Parameter was removed':
+        '0.84.0 (BLA-584): _v1 was a private ClassVar for v1 JSON, never an __init__ argument',
+        'blackbull.fault_injection.ScenarioH1Server: blackbull.fault_injection.scenario_h1_server.ScenarioH1Server.__init__(_v1): Parameter was removed':
+        '0.84.0 (BLA-584): _v1 was a private ClassVar for v1 JSON, never an __init__ argument',
+        'blackbull.fault_injection.ScenarioH2: blackbull.fault_injection.scenario_h2.ScenarioH2.__init__(_v1): Parameter was removed':
+        '0.84.0 (BLA-584): _v1 was a private ClassVar for v1 JSON, never an __init__ argument',
+        'blackbull.fault_injection.ScenarioH2Client: blackbull.fault_injection.scenario_h2_client.ScenarioH2Client.__init__(_v1): Parameter was removed':
+        '0.84.0 (BLA-584): _v1 was a private ClassVar for v1 JSON, never an __init__ argument',
+        'blackbull.fault_injection.StepOpH1Server: Public object was removed':
+        '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
+        'blackbull.fault_injection.StepOpH2Client: Public object was removed':
+        '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
+        'blackbull.fault_injection.StepOp: Public object was removed':
+        '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
+        'blackbull.fault_injection.StepOpH2: Public object was removed':
+        '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
+    },
 }
 
 
