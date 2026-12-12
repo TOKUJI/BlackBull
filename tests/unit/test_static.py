@@ -777,6 +777,27 @@ class TestStaticFilesMalformedRange:
 class TestStaticFilesConditional:
     FILE = b'Hello, static world!'
 
+    @pytest.mark.parametrize('cache', [False, True], ids=['no-cache', 'cache'])
+    @pytest.mark.parametrize('headers,status', [
+        pytest.param('etag', 304, id='304'),
+        pytest.param({'Range': 'bytes=100-'}, 416, id='416'),
+    ])
+    async def test_a_bodiless_answer_reads_no_file(self, static_dir, cache, headers, status):
+        import builtins
+        from unittest.mock import patch
+
+        from blackbull.middleware.static import StaticFiles
+        if headers == 'etag':
+            start, _ = await _collect(StaticFiles(directory=str(static_dir)),
+                                      _scope(path='/hello.txt'))
+            headers = {'If-None-Match': _headers_of(start)[b'etag'].decode()}
+        app = StaticFiles(directory=str(static_dir), cache=cache)
+        with patch('blackbull.middleware.static.open', create=True,
+                   wraps=builtins.open) as spy:
+            start, body = await _collect(app, _scope(path='/hello.txt', headers=headers))
+        assert (start['status'], body) == (status, b'')
+        assert spy.call_count == 0
+
     async def test_emits_etag_and_last_modified(self, static_dir):
         from blackbull.middleware.static import StaticFiles
         app = StaticFiles(directory=str(static_dir))
