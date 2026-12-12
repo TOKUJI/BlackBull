@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import time
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import NamedTuple
@@ -36,6 +36,9 @@ _DEFAULT_CACHEABLE_METHODS = frozenset({'GET', 'HEAD'})
 #: overflow an entry's expiry (RFC 9111 §4.2.1).  Clamping shortens, never
 #: widens.
 _MAX_DELTA_SECONDS = 365 * 24 * 60 * 60
+
+#: Response directives that forbid storing it (RFC 9111 §5.2.2).
+_UNSTORABLE = frozenset((b'no-store', b'private', b'no-cache'))
 
 #: Cap on the variants one base key holds, so a peer varying an ``Accept-*``
 #: header cannot grow one bucket without bound.
@@ -137,8 +140,8 @@ class Cache:
             return
 
         cc = conn.headers.get_combined(b'cache-control')
-        pragma = conn.headers.get_combined(b'pragma')
-        if _must_not_store(cc):
+        directives = None if cc is None else _parse_directives(cc)
+        if cc is not None and _must_not_store(directives):
             await call_next(conn, receive, send)
             return
 
@@ -155,7 +158,9 @@ class Cache:
 
         # --- cache hit? ---
         if (entry is not None and not entry.expired()
-                and _may_reuse(entry, cc, pragma)):
+                and _may_reuse(entry, directives,
+                               None if cc is not None
+                               else conn.headers.get_combined(b'pragma'))):
             self._store.move_to_end(base_key)
             variants.entries.move_to_end(variant_key)
             age = max(0, int(entry.age()))
@@ -172,23 +177,21 @@ class Cache:
         await capture.release()         # a handler that never sent a body
 
     def _storable(self, status: int | None,
-                  headers: list[tuple[bytes, bytes]]) -> bool:
-        """RFC 9111 §3 / §5.2.2 — whether this response may be stored."""
-        if status not in self._cacheable_statuses:
-            return False
-        if {name for name, _ in _directives(headers)} & {
-                b'no-store', b'private', b'no-cache'}:
-            return False
-        # A field nobody can read could be stating one of those.
-        return all(_readable(value) for name, value in headers
-                   if name == b'cache-control')
+                  directives: list[tuple[bytes, bytes | None]] | None) -> bool:
+        """RFC 9111 §3 / §5.2.2 — whether this response may be stored.
+
+        An unreadable field (``None``) could be stating a directive that forbids it.
+        """
+        return (status in self._cacheable_statuses and directives is not None
+                and not any(name in _UNSTORABLE for name, _ in directives))
 
     def _remember(self, base_key: tuple, req_headers: Headers,
                   vary_fields: tuple[bytes, ...], status: int,
-                  headers: list[tuple[bytes, bytes]], body: bytes,
+                  headers: list[tuple[bytes, bytes]],
+                  directives: list[tuple[bytes, bytes | None]], body: bytes,
                   etag: bytes) -> None:
         """Store one response, evicting whatever makes room for it."""
-        stated = _stated_freshness(headers)
+        stated = _stated_freshness(headers, directives)
         # Only a response that states no usable lifetime takes the default.
         ttl = self._max_age if stated is None else stated
         now = time.monotonic() - _incoming_age(headers)
@@ -232,7 +235,7 @@ class _Capture:
     alone.
     """
     __slots__ = ('_cache', '_conn', '_send', '_base_key', '_held',
-                 '_status', '_headers', '_vary_fields', '_released')
+                 '_status', '_headers', '_directives', '_vary_fields', '_released')
 
     def __init__(self, cache: 'Cache', conn: Connection, send,
                  base_key: tuple):
@@ -243,6 +246,7 @@ class _Capture:
         self._held: list[NativeResponse] = []
         self._status: int | None = None
         self._headers: list[tuple[bytes, bytes]] = []
+        self._directives: list[tuple[bytes, bytes | None]] | None = None
         self._vary_fields: tuple[bytes, ...] | None = ()
         self._released = False
 
@@ -276,10 +280,11 @@ class _Capture:
             self._status = event.status
             self._headers = event._header.copy()
             self._vary_fields = _vary_fields(self._headers)
+            self._directives = _response_directives(self._headers)
             # ``Vary: *`` and an unstorable status or directive are settled by
             # the header alone: stop holding the body as well.
             if (self._vary_fields is None
-                    or not self._cache._storable(self._status, self._headers)):
+                    or not self._cache._storable(self._status, self._directives)):
                 await self._forward(event)
                 return
         if event._body is None:
@@ -303,7 +308,7 @@ class _Capture:
         if etag is not None:
             self._cache._remember(self._base_key, self._conn.headers,
                                   self._vary_fields, self._status,
-                                  self._headers, body, etag)
+                                  self._headers, self._directives, body, etag)
         await self.release()
 
 
@@ -347,13 +352,13 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
             default_port if port is None else port)
 
 
-def _must_not_store(cc: bytes | None) -> bool:
-    """RFC 9111 §5.2.1.5 — a request ``no-store``, or a field we cannot read.
+def _must_not_store(directives: list[tuple[bytes, bytes | None]] | None) -> bool:
+    """RFC 9111 §5.2.1.5 — a request ``no-store``, or a field we cannot read (``None``).
 
     A field nobody can read might be stating one, and a wrong reading cannot
     undo the response it stored.
     """
-    return cc is not None and (not _readable(cc) or b'no-store' in _names(cc))
+    return directives is None or _has(directives, b'no-store')
 
 
 def _is_field_content(octet: int) -> bool:
@@ -430,39 +435,35 @@ def _parse_directives(value: bytes) -> list[tuple[bytes, bytes | None]] | None:
         pos += 1
 
 
-def _names(value: bytes) -> list[bytes]:
-    """The directive names of one field, or none if it is unreadable."""
-    pairs = _parse_directives(value)
-    return [name for name, _ in pairs] if pairs else []
+def _has(directives: Iterable[tuple[bytes, bytes | None]], name: bytes) -> bool:
+    """Whether *name* is among *directives*, whatever its value."""
+    return any(key == name for key, _ in directives)
 
 
-def _readable(value: bytes) -> bool:
-    """Whether one field parses as directives."""
-    return _parse_directives(value) is not None
-
-
-def _directives(fields: Iterable[tuple[bytes, bytes]]
-                ) -> Iterator[tuple[bytes, bytes | None]]:
-    """The directives of every ``Cache-Control`` field, in order.
-
-    A field that cannot be read contributes nothing, so a caller that must not
-    act on a partly-read field checks [`_readable`][] itself.
-    """
+def _response_directives(fields: Iterable[tuple[bytes, bytes]]
+                         ) -> list[tuple[bytes, bytes | None]] | None:
+    """The directives of every ``Cache-Control`` field, in order, or ``None``
+    when any of them is unreadable."""
+    directives: list[tuple[bytes, bytes | None]] = []
     for name, value in fields:
         if name == b'cache-control':
-            yield from _parse_directives(value) or ()
+            pairs = _parse_directives(value)
+            if pairs is None:
+                return None
+            directives += pairs
+    return directives
 
 
-def _smallest(fields: Iterable[tuple[bytes, bytes]],
+def _smallest(directives: Iterable[tuple[bytes, bytes | None]],
               name: bytes) -> int | None:
-    """The smallest value these fields state for *name*, or ``None``.
+    """The smallest value *directives* state for *name*, or ``None``.
 
     Repeated directives resolve to the most restrictive reading (RFC 9111
     §4.2.1 allows the first occurrence or a stale one); a value that is not a
     number leaves it unstated.
     """
     values = []
-    for key, raw in _directives(fields):
+    for key, raw in directives:
         if key != name or raw is None:
             continue
         sign, digits = ((raw[:1], raw[1:]) if raw[:1] in (b'-', b'+')
@@ -524,36 +525,39 @@ def _expires_in(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
     return max(0, min(int(min(expires) - base), _MAX_DELTA_SECONDS))
 
 
-def _stated_max_age(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
-    """``s-maxage`` (which overrides ``max-age``, §5.2.2.10) or ``None``."""
-    stated = _smallest(fields, b's-maxage')
-    return stated if stated is not None else _smallest(fields, b'max-age')
+def _stated_freshness(fields: Iterable[tuple[bytes, bytes]],
+                      directives: list[tuple[bytes, bytes | None]]) -> int | None:
+    """The response's own lifetime, or ``None`` when it states none.
+
+    ``s-maxage`` overrides ``max-age`` (§5.2.2.10), and either overrides ``Expires``.
+    """
+    for name in (b's-maxage', b'max-age'):
+        stated = _smallest(directives, name)
+        if stated is not None:
+            return stated
+    return _expires_in(fields)
 
 
-def _stated_freshness(fields: Iterable[tuple[bytes, bytes]]) -> int | None:
-    """The response's own lifetime, or ``None`` when it states none."""
-    stated = _stated_max_age(fields)
-    return stated if stated is not None else _expires_in(fields)
-
-
-def _may_reuse(entry: _StoredResponse, cc: bytes | None,
+def _may_reuse(entry: _StoredResponse,
+               directives: list[tuple[bytes, bytes | None]] | None,
                pragma: bytes | None) -> bool:
     """Check request validation requirements (RFC 9111 §5.2.1, §5.4).
 
-    no-cache forbids reuse; max-age refuses older entries (age zero may satisfy
-    max-age=0). Honor Pragma only without Cache-Control; unreadable fields require
-    validation. min-fresh, max-stale and only-if-cached are unsupported.
+    *directives* are the request's readable Cache-Control, ``None`` without
+    one; *pragma* counts only then. no-cache forbids reuse; max-age refuses
+    older entries (age zero may satisfy max-age=0); an unreadable Pragma
+    requires validation. min-fresh, max-stale and only-if-cached are unsupported.
     """
-    if cc is not None and not _readable(cc):
-        return False
-    if cc is None and pragma is not None and (
-            not _readable(pragma) or b'no-cache' in _names(pragma)):
-        return False
+    if directives is None:
+        if pragma is None:
+            return True
+        pairs = _parse_directives(pragma)
+        return pairs is not None and not _has(pairs, b'no-cache')
     # The name alone: ``no-cache="field"`` still asks for validation, and this
     # cache does not validate per field (§5.2.2.4).
-    if cc is not None and b'no-cache' in _names(cc):
+    if _has(directives, b'no-cache'):
         return False
-    limit = _smallest([(b'cache-control', cc)], b'max-age') if cc else None
+    limit = _smallest(directives, b'max-age')
     return limit is None or entry.age() <= limit
 
 

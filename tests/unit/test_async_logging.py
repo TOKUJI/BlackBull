@@ -8,8 +8,9 @@ import time
 import pytest
 
 from blackbull.logger import (BatchWriteHandler, JsonFormatter,
-                              _build_sink_handlers, enqueue_access_log,
-                              setup_async_logging, teardown_async_logging)
+                              _build_sink_handlers, configure_access_log,
+                              enqueue_access_log, setup_async_logging,
+                              teardown_async_logging)
 
 
 @pytest.fixture(autouse=True)
@@ -534,3 +535,49 @@ def test_json_formatter_covers_real_access_record_extra():
     obj = json.loads(JsonFormatter().format(log_record))
     for key in rec.as_extra():
         assert key in obj, f'{key} from as_extra() missing in JSON output'
+
+
+@pytest.fixture
+def access_logger():
+    access = logging.getLogger('blackbull.access')
+    level, handlers = access.level, list(access.handlers)
+    access.setLevel(logging.NOTSET)
+    access.handlers[:] = []
+    yield access
+    access.setLevel(level)
+    access.handlers[:] = handlers
+
+
+@pytest.mark.parametrize('env', [
+    pytest.param(None, id='unset-stays-silent'),
+    pytest.param('0', id='off'),
+])
+def test_access_log_without_an_explicit_on_adds_no_handler(monkeypatch, access_logger,
+                                                         env):
+    if env is None:
+        monkeypatch.delenv('BB_ACCESS_LOG', raising=False)
+    else:
+        monkeypatch.setenv('BB_ACCESS_LOG', env)
+    configure_access_log(env is None)
+    assert access_logger.level == (logging.NOTSET if env is None else logging.WARNING)
+    assert access_logger.handlers == []
+
+
+def test_an_explicit_access_log_keeps_the_users_handler_and_level(monkeypatch,
+                                                                access_logger):
+    monkeypatch.setenv('BB_ACCESS_LOG', '1')
+    mine = _CapturingHandler()
+    access_logger.addHandler(mine)
+    access_logger.setLevel(logging.ERROR)
+    configure_access_log(True)
+    configure_access_log(True)
+    assert access_logger.handlers == [mine]
+    assert access_logger.level == logging.ERROR
+
+
+def test_an_explicit_access_log_uses_the_async_sink(monkeypatch, access_logger):
+    monkeypatch.setenv('BB_ACCESS_LOG', '1')
+    setup_async_logging(handlers=[logging.NullHandler()])
+    configure_access_log(True)
+    assert access_logger.handlers == []
+    assert access_logger.isEnabledFor(logging.INFO)

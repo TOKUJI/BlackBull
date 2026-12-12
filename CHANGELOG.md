@@ -32,6 +32,9 @@ metadata; reinstall an editable checkout after changing that version.
 - `app.static(..., production=True)` and `StaticFiles(..., production=True)`
   serve a mount under `BLACKBULL_ENV=production` without changing anything else
   that setting controls; other mounts still serve nothing there (BLA-750).
+- An explicit `BB_ACCESS_LOG=1` prints access records to stderr when serving
+  with no logging configured for `blackbull.access`; an unset value still
+  prints nothing (BLA-751).
 
 ### Changed
 

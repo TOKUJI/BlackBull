@@ -15,7 +15,7 @@ from inspect import iscoroutinefunction
 from copy import copy
 from typing import Literal
 
-from .env import read_setting
+from .env import Settings, is_set, read_setting
 
 
 def log(fn):
@@ -373,6 +373,42 @@ def setup_async_logging(
     )
     _listener.start()
     _log_queue = log_queue
+
+
+def setup_serving_logging(cfg: Settings) -> None:
+    """Set up a serving process's logging from *cfg*, before its loop starts."""
+    if cfg.async_logging:
+        setup_async_logging(
+            log_format=cfg.log_format,
+            syslog_addr=cfg.log_syslog_addr,
+            batch_size=cfg.log_batch_size,
+            batch_timeout_ms=cfg.log_batch_timeout_ms,
+            log_file=cfg.log_file,
+        )
+    configure_access_log(cfg.access_log)
+
+
+def configure_access_log(enabled: bool) -> None:
+    """Apply ``BB_ACCESS_LOG`` when serving starts.
+
+    ``0`` silences ``blackbull.access``.  An explicit ``1`` makes its records
+    visible: INFO when its level is unset, and a stderr handler when nothing up
+    the logger chain writes them.  Unset leaves logging as configured.
+    """
+    access = logging.getLogger('blackbull.access')
+    if not enabled:
+        access.setLevel(logging.WARNING)
+        return
+    if not is_set('access_log'):
+        return
+    if access.level == logging.NOTSET:
+        access.setLevel(logging.INFO)
+    logger: logging.Logger | None = access
+    while logger is not None:
+        if any(not isinstance(h, logging.NullHandler) for h in logger.handlers):
+            return
+        logger = logger.parent if logger.propagate else None
+    access.addHandler(logging.StreamHandler(sys.stderr))
 
 
 def teardown_async_logging() -> None:
