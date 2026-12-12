@@ -20,14 +20,12 @@ from blackbull.protocol.field_grammar import if_none_match_hit
 from blackbull.middleware.cache import (
     Cache,
     _Capture,
-    _directives,
     _must_not_store,
     _parse_directives,
-    _readable,
+    _response_directives,
     _response_etag,
     _smallest,
     _stated_freshness,
-    _stated_max_age,
 )
 
 
@@ -37,6 +35,11 @@ from blackbull.middleware.cache import (
 
 def _names_of(value: bytes) -> list[bytes]:
     return [name for name, _ in _parse_directives(value)]
+
+
+def _stated_max_age(headers: list[tuple[bytes, bytes]]) -> int | None:
+    """The lifetime *headers* state, read as the cache reads a response."""
+    return _stated_freshness(headers, _response_directives(headers))
 
 def _scope(method: str = 'GET', path: str = '/', query: bytes = b'',
            headers: list[tuple[bytes, bytes]] | None = None):
@@ -539,6 +542,17 @@ class TestRequestDirectives:
         assert counter['n'] == 1
         assert spy.call_count == parses
 
+    async def test_a_stored_response_field_is_read_once(self):
+        mw = Cache()
+        cn, counter = _make_handler(
+            extra_headers=[(b'cache-control', b'public, max-age=60')])
+        with patch('blackbull.middleware.cache._parse_directives',
+                   wraps=_parse_directives) as spy:
+            await _run(mw, _scope(), cn)
+        await _run(mw, _scope(), cn)
+        assert counter['n'] == 1
+        assert spy.call_count == 1
+
     async def test_request_no_cache_is_not_answered_304_by_the_cache(self):
         """A conditional request with ``no-cache`` is the origin's to answer:
         the stored copy must not be turned into a 304 behind its back."""
@@ -950,13 +964,12 @@ class TestHeaderHelpers:
     ])
     def test_a_field_that_breaks_the_grammar_is_unreadable(self, value):
         assert _parse_directives(value) is None
-        assert not _readable(value)
-        assert list(_directives([(b'cache-control', value)])) == []
+        assert _response_directives([(b'cache-control', value)]) is None
 
     def test_a_malformed_cache_control_falls_back_to_expires(self):
         """Precedence: a ``max-age`` that states no number is unstated, so
         ``Expires`` still decides the lifetime."""
-        assert _stated_freshness([
+        assert _stated_max_age([
             (b'cache-control', b'max-age=abc'),
             (b'expires', b'Fri, 31 Dec 9999 23:59:59 GMT')]) is not None
 
