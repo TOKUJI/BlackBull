@@ -12,7 +12,9 @@ distinct purpose:
 Configure levels and handlers through Python logging. Importing the package
 does not install a sink; serving with BB_ASYNC_LOGGING=1 installs the default
 async stderr sink. Access output still depends on its INFO level and
-BB_ACCESS_LOG.
+BB_ACCESS_LOG: a run with `BB_ACCESS_LOG=1` set explicitly prints it to stderr
+with no logging setup; without it, nothing is printed unless logging is
+configured.
 
 ## Access log — `blackbull.access`
 
