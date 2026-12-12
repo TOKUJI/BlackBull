@@ -1089,15 +1089,6 @@ class TestDataclassBodyDeserialization:
         assert captured['item'] == _Item(name='x', qty=7)
 
     @pytest.mark.asyncio
-    async def test_unknown_field_raises(self):
-        """An unknown body field is a client error → 400."""
-        async def fn(body: _Item): pass
-        wrapper = _adapt_handler(fn, '/items')
-        with pytest.raises(HTTPException, match='Unknown field') as exc_info:
-            await wrapper({}, self._receive_with(b'{"name":"x","extra":1}'), AsyncMock())
-        assert exc_info.value.status == HTTPStatus.BAD_REQUEST
-
-    @pytest.mark.asyncio
     async def test_nested_dataclass(self):
         captured = {}
         async def fn(body: _Person):
@@ -1150,18 +1141,13 @@ class TestDataclassBodyDeserialization:
             _adapt_handler(fn, '/x')
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('payload', [
-        pytest.param(b'{"qty":3}', id='missing-required-field'),
-        pytest.param(b'not json', id='invalid-json'),
-    ])
-    async def test_invalid_json_raises(self, payload):
-        """A body missing a required field, or malformed JSON in the body,
-        is a client error → 400, not the raw JSONDecodeError that used to
-        surface as a 500."""
+    async def test_invalid_json_raises(self):
+        """Malformed JSON is a client error → 400, not the raw JSONDecodeError
+        that used to surface as a 500."""
         async def fn(body: _Item): pass
         wrapper = _adapt_handler(fn, '/items')
         with pytest.raises(HTTPException) as exc_info:
-            await wrapper({}, self._receive_with(payload), AsyncMock())
+            await wrapper({}, self._receive_with(b'not json'), AsyncMock())
         assert exc_info.value.status == HTTPStatus.BAD_REQUEST
 
     @pytest.mark.asyncio

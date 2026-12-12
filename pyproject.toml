@@ -61,6 +61,8 @@ dependencies = [
     # [validation] optional extra; promoted to a hard dependency in
     # 0.27.1 so `pip install blackbull` works out of the box.
     "beartype",
+    # Field constraint markers (Gt, MinLen, ...) read by body/form binding and OpenAPI.
+    "annotated-types",
 ]
 
 [project.urls]

@@ -1,0 +1,187 @@
+"""Dataclass input binding: strict JSON bodies, lenient forms, one set of rules."""
+from dataclasses import dataclass
+from typing import Annotated
+
+import httpx
+import pytest
+import pytest_asyncio
+from annotated_types import Ge, Gt, Interval, Le, Lt, MaxLen, MinLen, MultipleOf
+
+from blackbull import BlackBull, ValidationError
+from tests.harness import served
+
+
+@dataclass
+class Line:
+    sku: Annotated[str, MinLen(1)]
+    qty: Annotated[int, Gt(0)]
+
+
+@dataclass
+class Order:
+    lines: Annotated[list[Line], MinLen(1), MaxLen(3)]
+    note: str | None = None
+
+
+@dataclass
+class Limits:
+    whole: int = 1
+    ratio: float = 0.5
+    flag: bool = False
+    pct: Annotated[int, Interval(ge=0, le=100)] = 50
+    lo: Annotated[float, Ge(1.5), Lt(2)] = 1.5
+    hi: Annotated[int, Le(9)] = 0
+    even: Annotated[int, MultipleOf(2)] = 0
+    name: Annotated[str, MaxLen(3)] = ""
+
+
+@dataclass
+class Signup:
+    name: Annotated[str, MinLen(1)]
+    age: Annotated[int, Gt(0)]
+    newsletter: bool = False
+    nickname: str | None = None
+
+    def __post_init__(self):
+        if self.name == "root":
+            raise ValidationError({"name": "is reserved"})
+
+
+def make_app():
+    app = BlackBull()
+
+    @app.route(methods="POST", path="/orders")
+    async def order(body: Order):
+        return {"skus": [line.sku for line in body.lines], "qty": [line.qty for line in body.lines]}
+
+    @app.route(methods="POST", path="/limits")
+    async def limits(body: Limits):
+        return {"whole": body.whole, "ratio": body.ratio, "flag": body.flag}
+
+    @app.route(methods="POST", path="/signup")
+    async def signup_json(body: Signup):
+        return {"name": body.name}
+
+    @app.route(methods="POST", path="/form")
+    async def signup_form(conn):
+        try:
+            data = await conn.form(Signup)
+        except ValidationError as exc:
+            return {"errors": exc.errors, "values": exc.values}
+        return {"name": data.name, "age": data.age, "newsletter": data.newsletter,
+                "nickname": data.nickname}
+
+    @app.route(methods="POST", path="/form-unhandled")
+    async def unhandled(conn):
+        await conn.form(Signup)
+        return "saved"
+
+    return app
+
+
+@pytest_asyncio.fixture(params=[False, True], ids=["h1", "h2"])
+async def client(request):
+    async with served(make_app(), tls=True) as server, httpx.AsyncClient(
+            base_url=f"https://127.0.0.1:{server.server.port}", verify=False, http2=request.param) as c:
+        assert (await c.get("/")).http_version == ("HTTP/2" if request.param else "HTTP/1.1")
+        yield c
+
+
+async def errors(response):
+    assert response.status_code == 422
+    assert response.headers["content-type"].startswith("application/json")
+    return response.json()["errors"]
+
+
+@pytest.mark.asyncio
+async def test_valid_json_binds_nested_items(client):
+    r = await client.post("/orders", json={"lines": [{"sku": "a", "qty": 1}, {"sku": "b", "qty": 2}]})
+    assert r.status_code == 200
+    assert r.json() == {"skus": ["a", "b"], "qty": [1, 2]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,message", [
+    ("3", "must be an integer"),
+    (True, "must be an integer"),
+    (2.5, "must be an integer"),
+    (0, "must be greater than 0"),
+])
+async def test_json_integers_are_strict(client, value, message):
+    r = await client.post("/orders", json={"lines": [{"sku": "a", "qty": 1}, {"sku": "b", "qty": value}]})
+    assert await errors(r) == {"lines.1.qty": message}
+
+
+@pytest.mark.asyncio
+async def test_json_reports_every_field(client):
+    r = await client.post("/signup", json={"name": "", "age": "7", "extra": 1})
+    assert await errors(r) == {
+        "name": "length must be at least 1",
+        "age": "must be an integer",
+        "extra": "unknown field",
+    }
+    assert await errors(await client.post("/signup", json={})) == {
+        "name": "required", "age": "required"}
+    assert await errors(await client.post("/signup", json=[1])) == {"": "must be an object"}
+    assert await errors(await client.post("/orders", json={"lines": "x"})) == {
+        "lines": "must be an array"}
+    assert await errors(await client.post("/orders", json={"lines": []})) == {
+        "lines": "length must be at least 1"}
+    assert await errors(await client.post("/signup", json={"name": "root", "age": 1})) == {
+        "name": "is reserved"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,expected", [
+    ({"whole": 2, "ratio": 1, "flag": True}, {"whole": 2, "ratio": 1, "flag": True}),
+    ({"ratio": True}, {"ratio": "must be a number"}),
+    ({"flag": 1}, {"flag": "must be a boolean"}),
+    ({"name": 5}, {"name": "must be a string"}),
+    ({"name": "abcd"}, {"name": "length must be at most 3"}),
+    ({"pct": 101}, {"pct": "must be at most 100"}),
+    ({"pct": -1}, {"pct": "must be at least 0"}),
+    ({"lo": 2}, {"lo": "must be less than 2"}),
+    ({"lo": 1}, {"lo": "must be at least 1.5"}),
+    ({"hi": 10}, {"hi": "must be at most 9"}),
+    ({"even": 3}, {"even": "must be a multiple of 2"}),
+])
+async def test_json_types_and_constraints(client, body, expected):
+    r = await client.post("/limits", json=body)
+    if r.status_code == 200:
+        assert r.json() == expected
+    else:
+        assert await errors(r) == expected
+
+
+@pytest.mark.asyncio
+async def test_malformed_json_stays_400(client):
+    r = await client.post("/signup", content=b"{not json", headers={"content-type": "application/json"})
+    assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_form_converts_strings_and_ignores_unknown_fields(client):
+    r = await client.post("/form", data={"csrf": "t", "name": "ann", "age": "7"})
+    assert r.json() == {"name": "ann", "age": 7, "newsletter": False, "nickname": None}
+    r = await client.post("/form", data={"name": "ann", "age": "7", "newsletter": "on", "nickname": "a"})
+    assert r.json() == {"name": "ann", "age": 7, "newsletter": True, "nickname": "a"}
+
+
+@pytest.mark.asyncio
+async def test_form_error_keeps_values_and_field_errors(client):
+    sent = {"csrf": "t", "name": "", "age": "abc"}
+    assert (await client.post("/form", data=sent)).json() == {
+        "errors": {"name": "length must be at least 1", "age": "must be an integer"},
+        "values": sent,
+    }
+    assert (await client.post("/form", data={"name": "ann", "age": "0"})).json()["errors"] == {
+        "age": "must be greater than 0"}
+    assert (await client.post("/form", data={"name": "ann"})).json()["errors"] == {"age": "required"}
+    assert (await client.post("/form", data={"name": "a", "age": "1", "newsletter": "maybe"})).json()[
+        "errors"] == {"newsletter": "must be a boolean"}
+
+
+@pytest.mark.asyncio
+async def test_unhandled_form_error_answers_422(client):
+    assert await errors(await client.post("/form-unhandled", data={"name": "ann", "age": "x"})) == {
+        "age": "must be an integer"}

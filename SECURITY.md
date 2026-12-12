@@ -159,7 +159,7 @@ The following are in scope for security reports:
 
 The following are typically **out of scope**:
 
-- Vulnerabilities in third-party dependencies (`hpack`, `beartype`,
+- Vulnerabilities in third-party dependencies (`hpack`, `beartype`, `annotated-types`,
   and optional extras such as `brotli`, `zstandard`, `uvloop`,
   `watchfiles`).  Report those to the upstream project.  We monitor
   `pip-audit` and Dependabot for CVE-class issues in our dependency

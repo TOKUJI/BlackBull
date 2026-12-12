@@ -2,6 +2,6 @@
 {% from "forms.html" import editor with context %}
 {% block content %}
 <h1>Correct the task</h1>
-{{ editor(task_id, title, completed, error=true) }}
+{{ editor(task_id, values.title, 'completed' in values, errors.title) }}
 <a href="/">Back to tasks</a>
 {% endblock %}

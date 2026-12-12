@@ -352,6 +352,22 @@ name = form.get('name', '')
   raising, and does not consume the body.
 - Like `conn.query`, it is parsed **once** and cached.
 
+Pass a dataclass to get typed fields under the same rules as a
+[JSON body](openapi.md#body-deserialization):
+
+```python
+try:
+    order = await conn.form(Restock)
+except ValidationError as exc:
+    return render("restock.html", values=exc.values, errors=exc.errors)
+```
+
+Values are parsed like [query parameters](#query-parameters), an absent
+`bool` (an unchecked checkbox) is `False`, an empty optional field is `None`,
+and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int`, `float`,
+`bool` or optional forms of them.  An uncaught `ValidationError` is answered
+`422` with `{"errors": {...}}`.
+
 Multipart file uploads (`multipart/form-data`) are not yet
 supported by a built-in helper.  Use the `python-multipart`
 package to parse the body manually.

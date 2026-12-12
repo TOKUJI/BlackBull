@@ -64,12 +64,6 @@ class Credentials:
 
 
 @dataclass
-class TaskCreate:
-    """Request body for POST /tasks."""
-    title: str
-
-
-@dataclass
 class AuthSuccess:
     """Response body for /login and /register."""
     ok: bool
@@ -264,13 +258,9 @@ async def handle_get_tasks(conn, receive, send):  # noqa: ARG001
 
 
 @app.route(methods=[HTTPMethod.POST], path='/tasks')
-async def handle_create_task(conn, body: TaskCreate):
+async def handle_create_task(conn, body: db.TaskCreate):
     """Create a new task for the authenticated user."""
-    title = body.title.strip()
-    if not title:
-        return JSONResponse({'error': 'title is required'},
-                            status=HTTPStatus.BAD_REQUEST)
-    task = await db.create_task(conn.state['user'], title)
+    task = await db.create_task(conn.state['user'], body.title)
     return JSONResponse(task, status=HTTPStatus.CREATED)
 
 

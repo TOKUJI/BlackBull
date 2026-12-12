@@ -4,22 +4,27 @@ RouteGroup is re-exported lazily from app to avoid a circular import.
 Handler and middleware contracts are in docs/guide/routing.md.
 """
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import AsyncExitStack
 import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 import typing
-from typing import Any, Callable, NamedTuple, Tuple, Type, Optional, Union, get_args, get_origin
+from typing import Annotated, Any, Callable, NamedTuple, Tuple, Type, Optional, Union, get_args, get_origin
 from functools import wraps, partial
 from http import HTTPStatus, HTTPMethod
 import json
+import math
+import operator
 import re
 import inspect
 import types
 from urllib.parse import parse_qsl, unquote_plus
 import uuid as _uuid
 import warnings
+
+import annotated_types as at
+
 from .di import Depends, _resolve_depends
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
@@ -338,6 +343,21 @@ class HTTPException(Exception):
         self.detail = detail
 
 
+class ValidationError(HTTPException):
+    """Input that broke a field's type or rule, answered ``422 {"errors": {...}}``.
+
+    ``errors`` maps a dotted field path (``""`` for the whole input) to a
+    message.  ``values`` is the input as received, to re-render a form.  Raise
+    it from ``__post_init__`` for rules that span fields.
+    """
+
+    def __init__(self, errors: Mapping[str, str], values: Mapping[str, Any] | None = None):
+        super().__init__(HTTPStatus.UNPROCESSABLE_ENTITY,
+                         '; '.join(f'{k}: {m}' if k else m for k, m in errors.items()))
+        self.errors = dict(errors)
+        self.values = dict(values or {})
+
+
 class _RequestBodyError(HTTPException):
     """The transport rejected the request body during a read."""
 
@@ -473,105 +493,264 @@ def _is_body_dataclass_annotation(ann: Any) -> bool:
     return ann is not inspect.Parameter.empty and dataclasses.is_dataclass(ann)
 
 
-def _coerce_value(ann: Any, value: Any) -> Any:
-    """Recursively coerce JSON-parsed *value* to match the Python annotation *ann*.
+_QUERY_BOOL_STRINGS: dict[str, bool] = {
+    '1': True, 'true': True, 'yes': True, 'on': True,
+    '0': False, 'false': False, 'no': False, 'off': False,
+}
 
-    Handles dataclasses (constructed from dicts), ``list[T]`` / ``tuple[T, ...]``
-    (each element coerced), ``T | None`` (None passes through, otherwise coerced
-    to the non-None branch), and primitives (passed through verbatim — JSON's
-    own types align with Python's).
 
-    Anything not recognised is passed through; the caller may rely on the
-    dataclass's ``__init__`` to validate further.
+def _coerce_query_bool(raw: str) -> bool:
+    try:
+        return _QUERY_BOOL_STRINGS[raw.lower()]
+    except KeyError:
+        raise ValueError(f'not a boolean: {raw!r}') from None
+
+
+def _identity_str(raw: str) -> str:
+    return raw
+
+
+# Scalar annotation → coercer for query params and form fields.  ``bool`` is the one that
+# cannot be the type itself: ``bool('false')`` is truthy, hence the table above.
+_QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
+    str: _identity_str,
+    int: int,
+    float: float,
+    bool: _coerce_query_bool,
+}
+
+
+_INVALID = object()
+_MISSING = object()
+
+# annotated-types marker -> (attribute, holds, message, JSON Schema keyword).
+# 'min'/'max' become minLength, minItems or minProperties by the schema's type.
+_RULES = {
+    at.Gt: ('gt', operator.gt, 'must be greater than', 'exclusiveMinimum'),
+    at.Ge: ('ge', operator.ge, 'must be at least', 'minimum'),
+    at.Lt: ('lt', operator.lt, 'must be less than', 'exclusiveMaximum'),
+    at.Le: ('le', operator.le, 'must be at most', 'maximum'),
+    at.MultipleOf: ('multiple_of', lambda v, n: v % n == 0, 'must be a multiple of', 'multipleOf'),
+    at.MinLen: ('min_length', lambda v, n: len(v) >= n, 'length must be at least', 'min'),
+    at.MaxLen: ('max_length', lambda v, n: len(v) <= n, 'length must be at most', 'max'),
+}
+def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
+    """``(rule, bound)`` for each annotated-types marker in ``Annotated`` metadata.
+
+    Other metadata is ignored; an annotated-types marker without a rule raises
+    ``TypeError`` rather than going unenforced.
     """
-    if value is None:
-        return None
-    if dataclasses.is_dataclass(ann):
-        if not isinstance(value, dict):
-            raise TypeError(
-                f"Expected JSON object for {ann.__name__!r}, got "
-                f"{type(value).__name__}")
-        return _instantiate_dataclass(ann, value)
+    for m in metadata:
+        if isinstance(m, at.GroupedMetadata):
+            yield from _constraints(m)
+        elif isinstance(m, at.BaseMetadata):
+            rule = _RULES.get(type(m))
+            if rule is None:
+                raise TypeError(f'unsupported constraint {m!r}')
+            yield rule, getattr(m, rule[0])
 
-    origin = get_origin(ann)
-    args = get_args(ann)
 
-    if origin is Union or origin is types.UnionType:
-        non_none = [a for a in args if a is not type(None)]
-        if len(non_none) == 1:
-            return _coerce_value(non_none[0], value)
-        # Multiple non-None branches: try each in order, keep the first
-        # that constructs cleanly.  Dataclass branches are tried first so
-        # that ``Cat | Dog`` doesn't get short-circuited by a primitive.
-        ordered = sorted(non_none, key=lambda a: 0 if dataclasses.is_dataclass(a) else 1)
-        for branch in ordered:
-            try:
-                return _coerce_value(branch, value)
-            except (TypeError, ValueError):
-                continue
-        raise TypeError(
-            f"Value {value!r} matches no branch of union {ann!r}")
+def _exact(kind: type):
+    def convert(value, path, errors):
+        if type(value) is kind:
+            return value
+        errors[path] = _MESSAGES[kind]
+        return _INVALID
+    return convert
 
-    if origin is list or origin is tuple:
-        # ``origin`` is itself the constructor (``list`` / ``tuple``); both
-        # accept an iterable of the element-coerced values.
-        item_t = args[0] if args else None
-        if not isinstance(value, list):
-            kind = 'array' if origin is list else 'array for tuple'
-            raise TypeError(
-                f"Expected JSON {kind}, got {type(value).__name__}")
-        return origin(_coerce_value(item_t, v) if item_t is not None else v
-                      for v in value)
 
-    if origin is dict:
-        v_t = args[1] if len(args) == 2 else None
-        if not isinstance(value, dict):
-            raise TypeError(
-                f"Expected JSON object, got {type(value).__name__}")
-        return {k: (_coerce_value(v_t, v) if v_t is not None else v)
-                for k, v in value.items()}
+def _json_float(value, path, errors):
+    if type(value) in (int, float) and math.isfinite(value):
+        return float(value)
+    errors[path] = _MESSAGES[float]
+    return _INVALID
 
+
+def _parsed(kind: type):
+    coerce = _QUERY_COERCERS[kind]
+
+    def convert(value, path, errors):
+        try:
+            return coerce(value)
+        except ValueError:
+            errors[path] = _MESSAGES[kind]
+            return _INVALID
+    return convert
+
+
+def _pass(value, path, errors):
     return value
 
 
-def _instantiate_dataclass(cls: Any, data: dict) -> Any:
-    """Construct *cls* (a dataclass) from a JSON-parsed ``dict``.
+_MESSAGES = {str: 'must be a string', int: 'must be an integer',
+             float: 'must be a number', bool: 'must be a boolean'}
+# {from a form: {annotation: convert}}; JSON values must already have the type.
+_SCALARS = {
+    False: {str: _exact(str), int: _exact(int), float: _json_float, bool: _exact(bool)},
+    True: {kind: _parsed(kind) for kind in _MESSAGES},
+}
 
-    Resolves forward references via ``typing.get_type_hints`` and recurses
-    into dataclass / generic-container fields via [`_coerce_value`][].
-    Unknown keys raise ``TypeError`` rather than being silently dropped —
-    if a client sends ``{"titel": ...}`` we want them to know.
+
+def _converter(ann: Any, form: bool):
+    """``convert(value, path, errors)`` for *ann*: the converted value, or
+    ``_INVALID`` after recording a message under *path* in *errors*.
+
+    JSON values must already have the annotated type; form strings are parsed.
     """
+    if get_origin(ann) is Annotated:
+        base, *metadata = get_args(ann)
+        convert = _converter(base, form)
+        checks = tuple(_constraints(metadata))
+        if not checks:
+            return convert
+
+        def checked(value, path, errors):
+            value = convert(value, path, errors)
+            if value is _INVALID or value is None:
+                return value
+            for (_attr, holds, message, _keyword), bound in checks:
+                if not holds(value, bound):
+                    errors[path] = f'{message} {bound}'
+                    return _INVALID
+            return value
+        return checked
+
+    scalar = _SCALARS[form].get(ann)
+    if scalar is not None:
+        return scalar
+    if dataclasses.is_dataclass(ann) and not form:
+        return partial(_bind, ann, form=False)
+
+    origin = get_origin(ann)
+    args = get_args(ann)
+    if origin is Union or origin is types.UnionType:
+        branches = [_converter(a, form) for a in
+                    sorted((a for a in args if a is not type(None)),
+                           key=lambda a: not dataclasses.is_dataclass(a))]
+        nullable = len(branches) < len(args)
+        if len(branches) == 1 and not nullable:
+            return branches[0]
+
+        def union(value, path, errors):
+            if nullable and (value == '' if form else value is None):
+                return None
+            for branch in branches:
+                trial: dict = {}
+                result = branch(value, path, trial)
+                if not trial:
+                    return result
+            if len(branches) == 1:
+                errors.update(trial)
+            else:
+                errors[path] = 'matches no allowed type'
+            return _INVALID
+        return union
+
+    if not form and (origin is list or origin is tuple):
+        item = _converter(args[0], form) if args else _pass
+
+        def sequence(value, path, errors):
+            if not isinstance(value, list):
+                errors[path] = 'must be an array'
+                return _INVALID
+            items = [item(v, f'{path}.{i}', errors) for i, v in enumerate(value)]
+            return _INVALID if any(v is _INVALID for v in items) else origin(items)
+        return sequence
+
+    if not form and origin is dict:
+        item = _converter(args[1], form) if len(args) == 2 else _pass
+
+        def mapping(value, path, errors):
+            if not isinstance(value, dict):
+                errors[path] = 'must be an object'
+                return _INVALID
+            items = {k: item(v, f'{path}.{k}', errors) for k, v in value.items()}
+            return _INVALID if any(v is _INVALID for v in items.values()) else items
+        return mapping
+
+    if form:
+        raise TypeError(f'form fields cannot be {ann!r}')
+    return _pass
+
+
+class _Plan(NamedTuple):
+    names: frozenset
+    # (name, convert, required, value when a form omits it)
+    fields: tuple
+
+
+_PLANS: dict[tuple[type, bool], _Plan] = {}
+
+
+def _plan(cls: type, form: bool) -> _Plan:
+    """Prepare *cls* once per input kind; unresolved annotations are retried next call."""
+    plan = _PLANS.get((cls, form))
+    if plan is not None:
+        return plan
     try:
-        hints = typing.get_type_hints(cls)
+        hints = typing.get_type_hints(cls, include_extras=True)
+        resolved = True
     except Exception:
-        hints = {}
-
-    field_names = {f.name for f in dataclasses.fields(cls)}
-    unknown = set(data) - field_names
-    if unknown:
-        raise TypeError(
-            f"Unknown field(s) for {cls.__name__}: {sorted(unknown)}")
-
-    kwargs: dict = {}
+        if form:
+            raise
+        hints, resolved = {}, False
+    fields = []
     for f in dataclasses.fields(cls):
-        if f.name not in data:
+        if not f.init:
             continue
-        annotation = hints.get(f.name, f.type)
-        kwargs[f.name] = _coerce_value(annotation, data[f.name])
-    return cls(**kwargs)
+        ann = hints.get(f.name, f.type)
+        required = f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+        absent = False if form and ann is bool else _MISSING
+        fields.append((f.name, _converter(ann, form), required, absent))
+    plan = _Plan(frozenset(f[0] for f in fields), tuple(fields))
+    if resolved:
+        _PLANS[(cls, form)] = plan
+    return plan
+
+
+def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
+    plan = _plan(cls, form)
+    if not isinstance(data, dict):
+        errors[path] = 'must be an object'
+        return _INVALID
+    prefix = f'{path}.' if path else ''
+    before = len(errors)
+    if not form:
+        for key in data:
+            if key not in plan.names:
+                errors[prefix + key] = 'unknown field'
+    kwargs = {}
+    for name, convert, required, absent in plan.fields:
+        if name in data:
+            value = convert(data[name], prefix + name, errors)
+            if value is not _INVALID:
+                kwargs[name] = value
+        elif absent is not _MISSING:
+            kwargs[name] = absent
+        elif required:
+            errors[prefix + name] = 'required'
+    if len(errors) > before:
+        return _INVALID
+    try:
+        return cls(**kwargs)
+    except ValidationError as exc:
+        errors.update({prefix + k if k else path: m for k, m in exc.errors.items()})
+    except (TypeError, ValueError) as exc:
+        errors[path] = str(exc)
+    return _INVALID
+
+
+def _bind_model(cls: type, data: Any, *, form: bool) -> Any:
+    """Build *cls* from parsed input or raise [`ValidationError`][] with every field's error."""
+    errors: dict[str, str] = {}
+    value = _bind(cls, data, '', errors, form=form)
+    if errors:
+        raise ValidationError(errors, data if isinstance(data, dict) else None)
+    return value
 
 
 def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
-    """Parse *raw* JSON and instantiate the dataclass *cls*, mapping any
-    client-input error to a 400.
-
-    Malformed JSON, a wrong top-level shape, unknown/missing fields, or a
-    field that fails type coercion are all *client* errors — they must surface
-    as ``400 Bad Request``, not a generic ``500``.  ``_instantiate_dataclass``
-    signals these with ``JSONDecodeError`` / ``TypeError`` / ``ValueError``,
-    which this wrapper re-raises as [`HTTPException`][].
-    """
+    """Malformed JSON is ``400``; JSON that does not fit *cls* is a ``422`` [`ValidationError`][]."""
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -579,13 +758,7 @@ def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
             HTTPStatus.BAD_REQUEST,
             f'malformed JSON body for handler {handler_name!r}: {exc}',
         ) from exc
-    try:
-        return _instantiate_dataclass(cls, data)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            HTTPStatus.BAD_REQUEST,
-            f'request body does not match {getattr(cls, "__name__", cls)!r}: {exc}',
-        ) from exc
+    return _bind_model(cls, data, form=False)
 
 
 def _lookup_mro(handlers: dict, target_type: type):
@@ -662,33 +835,6 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
 # ---------------------------------------------------------------------------
 # Simplified-handler parameter classification
 # ---------------------------------------------------------------------------
-
-_QUERY_BOOL_STRINGS: dict[str, bool] = {
-    '1': True, 'true': True, 'yes': True, 'on': True,
-    '0': False, 'false': False, 'no': False, 'off': False,
-}
-
-
-def _coerce_query_bool(raw: str) -> bool:
-    try:
-        return _QUERY_BOOL_STRINGS[raw.lower()]
-    except KeyError:
-        raise ValueError(f'not a boolean: {raw!r}') from None
-
-
-def _identity_str(raw: str) -> str:
-    return raw
-
-
-# Scalar annotation → coercer for query params.  ``bool`` is the one that
-# cannot be the type itself: ``bool('false')`` is truthy, hence the table above.
-_QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
-    str: _identity_str,
-    int: int,
-    float: float,
-    bool: _coerce_query_bool,
-}
-
 
 def _unwrap_optional(ann: Any) -> Any:
     """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
