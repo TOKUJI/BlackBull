@@ -6290,7 +6290,9 @@ distinct purpose:</p>
 <p>Configure levels and handlers through Python logging. Importing the package
 does not install a sink; serving with BB_ASYNC_LOGGING=1 installs the default
 async stderr sink. Access output still depends on its INFO level and
-BB_ACCESS_LOG.</p>
+BB_ACCESS_LOG: a run with <code>BB_ACCESS_LOG=1</code> set explicitly prints it to stderr
+with no logging setup; without it, nothing is printed unless logging is
+configured.</p>
 <h2 id="access-log-blackbullaccess">Access log — <code>blackbull.access</code><a class="headerlink" href="#access-log-blackbullaccess" title="Permanent link">&para;</a></h2>
 <p>For every completed HTTP/1.1 request or HTTP/2 stream the server emits one <code>INFO</code>
 record on the <code>blackbull.access</code> logger.  Default format:</p>

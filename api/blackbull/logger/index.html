@@ -3213,6 +3213,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.logger.configure_access_log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        configure_access_log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.logger.debug_gate" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3270,6 +3281,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.logger.setup_serving_logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        setup_serving_logging
+      
+    </span>
+  </a>
   
 </li>
         
@@ -6044,6 +6066,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.logger.configure_access_log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        configure_access_log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.logger.debug_gate" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6101,6 +6134,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.logger.setup_serving_logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        setup_serving_logging
+      
+    </span>
+  </a>
   
 </li>
         
@@ -6346,6 +6390,27 @@ event loop, exactly as with the plain-text default.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="blackbull.logger.configure_access_log" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">configure_access_log</span><span class="p">(</span><span class="n">enabled</span><span class="p">)</span></code>
+
+<a href="#blackbull.logger.configure_access_log" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Apply <code>BB_ACCESS_LOG</code> when serving starts.</p>
+<p><code>0</code> silences <code>blackbull.access</code>.  An explicit <code>1</code> makes its records
+visible: INFO when its level is unset, and a stderr handler when nothing up
+the logger chain writes them.  Unset leaves logging as configured.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="blackbull.logger.debug_gate" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">debug_gate</span><span class="p">(</span><span class="n">logger</span><span class="p">)</span></code>
 
@@ -6435,6 +6500,24 @@ log_format, syslog_addr, batch_size, batch_timeout_ms, log_file:
     when <em>handlers</em> is None and no handlers are pre-attached).  The server
     startup passes these from <code>Settings</code> (<code>get_settings()</code>); each
     defaults to <code>None</code> → the matching <code>BB_*</code> env var.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.logger.setup_serving_logging" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">setup_serving_logging</span><span class="p">(</span><span class="n">cfg</span><span class="p">)</span></code>
+
+<a href="#blackbull.logger.setup_serving_logging" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Set up a serving process's logging from <em>cfg</em>, before its loop starts.</p>
 
 
     </div>
