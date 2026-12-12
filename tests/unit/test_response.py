@@ -78,6 +78,16 @@ def test_response_custom_status():
     assert Response(b'', status=HTTPStatus.NOT_FOUND).status == HTTPStatus.NOT_FOUND
 
 
+@pytest.mark.parametrize('response', [
+    lambda: Response(b'', status=403),
+    lambda: JSONResponse({}, status=403),
+    lambda: RedirectResponse('/', status=303),
+])
+def test_responses_accept_an_int_status(response):
+    native = response().to_native()
+    assert native.status in (403, 303)
+
+
 def test_response_content_type_default():
     assert (b'content-type', b'text/html; charset=utf-8') in Response(b'').headers
 
