@@ -2,6 +2,7 @@
 import dataclasses
 import math
 import operator
+import sys
 import types
 import typing
 from collections.abc import Callable, Iterable, Mapping
@@ -63,7 +64,7 @@ def _is_multiple(value, step) -> bool:
     if isinstance(value, int) and isinstance(step, int):
         return value % step == 0
     quotient = value / step  # 0.3 % 0.1 is not 0 in binary floating point
-    return math.isclose(quotient, round(quotient), rel_tol=1e-9, abs_tol=1e-9)
+    return math.isclose(quotient, round(quotient), rel_tol=4 * sys.float_info.epsilon, abs_tol=1e-9)
 
 
 # annotated-types marker -> (attribute, holds, message, JSON Schema keyword).

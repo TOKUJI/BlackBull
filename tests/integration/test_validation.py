@@ -164,6 +164,7 @@ async def test_json_reports_every_field(client):
     ({"pair": [1, 2]}, {"pair.1": "must be a string"}),
     ({"step": 0.3}, {"whole": 1, "ratio": 0.5, "flag": False, "pair": [0, ""]}),
     ({"step": 0.25}, {"step": "must be a multiple of 0.1"}),
+    ({"step": 300000000.05}, {"step": "must be a multiple of 0.1"}),
     ({"pair": [1]}, {"pair": "must have 2 items"}),
     ({"ratio": True}, {"ratio": "must be a number"}),
     ({"flag": 1}, {"flag": "must be a boolean"}),
