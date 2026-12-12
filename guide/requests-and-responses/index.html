@@ -6881,6 +6881,9 @@ string, coerced to its annotation:</p>
   one, a request missing the key is answered with <strong>400</strong>.  A value that
   fails coercion (<code>?page=abc</code> for <code>page: int</code>) is also a 400 — client
   errors never surface as 500s.</li>
+<li><strong>Constraints</strong>: <code>page: Annotated[int, Gt(0)] = 1</code> takes the same
+  <a href="../openapi/#body-deserialization">annotated-types markers</a> as a dataclass
+  field; a violation is answered <code>422 {"errors": {"page": "must be greater than 0"}}</code>.</li>
 <li><strong>Repeated keys</strong> (<code>?tag=a&amp;tag=b</code>): the last occurrence wins.  For
   list-valued keys, parse the raw query string as shown below.</li>
 <li><strong>Precedence</strong>: a parameter that matches a <code>{placeholder}</code> in the path is

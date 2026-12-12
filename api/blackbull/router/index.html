@@ -7188,17 +7188,15 @@ surface before the first request is served, not after.</p>
 
     <div class="doc doc-contents ">
             <p class="doc doc-class-bases">
-              Bases: <code><a class="autorefs autorefs-internal" title="HTTPException (blackbull.errors.HTTPException)" href="../errors/#blackbull.errors.HTTPException">HTTPException</a></code></p>
+              Bases: <code><a class="autorefs autorefs-internal" title="ValidationError (blackbull.validation.ValidationError)" href="../validation/#blackbull.validation.ValidationError">ValidationError</a></code></p>
 
 
 
         <p>RFC 10008 §2.2 — a well-formed QUERY whose contents cannot be processed.</p>
 <p>Raise this from a QUERY handler when the request media type was accepted
-(so 400/415 do not apply) but the query itself is semantically invalid —
-references an unknown field, violates a constraint, etc.  The dispatcher
-answers <code>422 Unprocessable Content</code> and, being an <a class="autorefs autorefs-internal" href="../errors/#blackbull.errors.HTTPException"><code>HTTPException</code></a>
-subclass, it flows through the normal error-router path and quiet 4xx
-logging.</p>
+(so 400/415 do not apply) but the query itself is semantically invalid.
+It is answered like any <a class="autorefs autorefs-internal" href="../#blackbull.ValidationError"><code>ValidationError</code></a>:
+<code>422 {"errors": {"": detail}}</code>.</p>
 
 
 

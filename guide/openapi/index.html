@@ -6170,7 +6170,7 @@ and the docs page.</p>
 </tr>
 <tr>
 <td>Path-param converter (<code>int</code> / <code>str</code> / <code>uuid</code> / <code>path</code>)</td>
-<td>Path-parameter <code>schema</code> (see <a href="../routing/#typed-routes">Typed routes</a>)</td>
+<td>Path-parameter <code>schema</code> (see <a href="../routing/#typed-routes">Typed routes</a>); a text placeholder takes the handler's scalar annotation, e.g. <code>item_id: int</code> → <code>integer</code></td>
 </tr>
 <tr>
 <td>HTTP methods on the route</td>
@@ -6447,7 +6447,8 @@ if you want one of those, parse the body yourself from a
   tag-based grouping in Swagger UI requires manual annotation
   today.</li>
 <li><strong>Status-code variants.</strong>  Every operation emits <code>200: OK</code>, plus
-  <code>400</code> and <code>422</code> when it takes a dataclass body.  Distinguishing <code>201 Created</code> for POST,
+  <code>400</code> and <code>422</code> when it takes a dataclass body and <code>422</code> when a query
+  or path parameter carries a constraint.  Distinguishing <code>201 Created</code> for POST,
   <code>204 No Content</code> for DELETE, etc. needs more cues than the
   return annotation alone.</li>
 </ul>

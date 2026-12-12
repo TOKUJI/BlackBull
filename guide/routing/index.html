@@ -6367,7 +6367,9 @@ understands and enforce them.  Pass <code>accept_query=[...]</code> to <code>rou
 </ul>
 <p>Raise <strong><code>UnprocessableQuery</code></strong> from the handler for <strong>422</strong> when the media
 type was accepted but the query itself is semantically invalid (an unknown
-field, a violated constraint). All three statuses flow through the normal
+field, a violated constraint).  It is a
+<a href="../openapi/#body-deserialization"><code>ValidationError</code></a>, answered
+<code>{"errors": {"": detail}}</code>.  All three statuses flow through the normal
 <a href="../error-handling/">error-handling</a> path, so custom error handlers apply.
 Enforcement targets the QUERY method; other methods registered on the same
 route still receive the <code>Accept-Query</code> header but are not Content-Type-gated.</p>
@@ -6453,7 +6455,9 @@ pattern and the Python type injected into the handler:</p>
 </code></pre></div>
 <p>Using <code>{id:int}</code> means a request to <code>/items/abc</code> returns 404 (the
 router doesn't match) rather than being routed in and then failing
-to convert.</p>
+to convert.  A constraint such as <code>id: Annotated[int, Gt(0)]</code> takes the
+<a href="../openapi/#body-deserialization">annotated-types markers</a> of a dataclass
+field; <code>/items/0</code> is then answered <code>422 {"errors": {"id": "must be greater than 0"}}</code>.</p>
 <h3 id="url-reverse-lookup">URL reverse lookup<a class="headerlink" href="#url-reverse-lookup" title="Permanent link">&para;</a></h3>
 <p>Register a route with a <code>name=</code> keyword, then build its path from
 parameters:</p>
