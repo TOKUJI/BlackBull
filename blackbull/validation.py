@@ -96,12 +96,17 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
             yield rule, getattr(m, rule[0])
 
 
-def _violation(checks: tuple, value) -> str | None:
-    """The message of the first check *value* fails, or ``None``."""
-    for (_attr, holds, message, _keyword), bound in checks:
-        if not holds(value, bound):
-            return f'{message} {bound}'
-    return None
+def _checker(checks: tuple) -> Callable[[Any], str | None]:
+    """``check(value)``: the message of the first of *checks* that fails, or ``None``."""
+    tests = tuple((holds, bound, f'{message} {bound}')
+                  for (_attr, holds, message, _keyword), bound in checks)
+
+    def check(value):
+        for holds, bound, message in tests:
+            if not holds(value, bound):
+                return message
+        return None
+    return check
 
 
 def _query_checks(ann: Any) -> tuple:
@@ -175,12 +180,13 @@ def _converter(ann: Any, form: bool):
         checks = tuple(_constraints(metadata))
         if not checks:
             return convert
+        violation = _checker(checks)
 
         def checked(value, path, errors):
             value = convert(value, path, errors)
             if value is _INVALID or value is None:
                 return value
-            message = _violation(checks, value)
+            message = violation(value)
             if message is None:
                 return value
             errors[path] = message

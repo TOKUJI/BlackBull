@@ -220,6 +220,14 @@ async def test_post_init_bug_is_a_server_error(client):
     assert (await client.post("/buggy", json={"n": 1})).status_code == 500
 
 
+def test_a_default_breaking_its_constraint_fails_at_registration():
+    app = BlackBull()
+    with pytest.raises(TypeError, match="must be greater than 0"):
+        @app.route(path="/bad")
+        async def bad(page: Annotated[int, Gt(0)] = 0):
+            return "ok"
+
+
 def test_unsupported_constraint_fails_at_registration():
     @dataclass
     class Odd:

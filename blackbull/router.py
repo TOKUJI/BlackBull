@@ -23,8 +23,8 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _plan,
-                         _query_checks, _violation)
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _plan,
+                         _query_checks)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -813,10 +813,15 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"query param annotated str/int/float/bool "
                     f"(optionally `| None`).")
             required = default is inspect.Parameter.empty
+            checks = _query_checks(extras.get(name))
+            if checks and not required and default is not None:
+                message = _checker(checks)(default)
+                if message is not None:
+                    raise TypeError(f"{what} {fn.__name__!r}: default {default!r} of query "
+                                    f"parameter {name!r} breaks its constraint: {message}")
             plan.append((name, _ParamKind.QUERY, _QuerySpec(
                 name=name, type=target, coercer=coercer, required=required,
-                default=None if required else default,
-                checks=_query_checks(extras.get(name)))))
+                default=None if required else default, checks=checks)))
 
     if sum(1 for _, kind, _ in plan if kind in (_ParamKind.BODY, _ParamKind.DATACLASS)) > 1:
         raise TypeError(
@@ -852,7 +857,6 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
     if fast_query:
         query_by_raw = {name.encode('ascii'): name for name, _ in query_specs}
         query_names = frozenset(name for name, _ in query_specs)
-    query_checks = {name: spec.checks for name, spec in query_specs if spec.checks}
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
@@ -899,23 +903,27 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                 kwargs[name] = ws
             else:  # unreachable: callers pass a plan without DEPENDS
                 raise AssertionError(f'unexpected param kind {kind!r} for {name!r}')
-        if query_checks:  # once per request, so unconstrained parameters pay nothing
-            _check_query(kwargs, query, query_checks)
         return kwargs
-    return bind
 
+    checks = tuple((name, _checker(spec.checks)) for name, spec in query_specs if spec.checks)
+    if not checks:
+        return bind
 
-def _check_query(kwargs: dict, query: dict, query_checks: dict) -> None:
-    """Refuse the request with every sent query value that breaks its constraints."""
-    errors = {}
-    for name, checks in query_checks.items():
-        if name in query:
-            message = _violation(checks, kwargs[name])
-            if message is not None:
+    def checked(conn, ws) -> dict:
+        # Defaults satisfy their constraints (checked at registration), so
+        # every bound value can be checked without knowing which were sent.
+        kwargs = bind(conn, ws)
+        errors = None
+        for name, check in checks:
+            value = kwargs[name]
+            if value is not None and (message := check(value)) is not None:
+                errors = errors or {}
                 errors[name] = message
-    if errors:
-        exc = ValidationError(errors)
-        raise _Unbound(f'query parameters: {exc}', exc)
+        if errors:
+            exc = ValidationError(errors)
+            raise _Unbound(f'query parameters: {exc}', exc)
+        return kwargs
+    return checked
 
 
 async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack) -> dict:
