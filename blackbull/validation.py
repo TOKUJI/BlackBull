@@ -109,8 +109,8 @@ def _checker(checks: tuple) -> Callable[[Any], str | None]:
     return check
 
 
-def _query_checks(ann: Any) -> tuple:
-    """Constraints of a query parameter, with ``| None`` outside or inside ``Annotated``."""
+def _param_constraints(ann: Any) -> tuple:
+    """Constraints of a query or path parameter, with ``| None`` outside or inside ``Annotated``."""
     if get_origin(ann) in (Union, types.UnionType):
         non_none = [a for a in get_args(ann) if a is not type(None)]
         if len(non_none) == 1:

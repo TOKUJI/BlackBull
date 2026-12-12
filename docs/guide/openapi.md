@@ -262,7 +262,7 @@ both ends of the wire.
   today.
 - **Status-code variants.**  Every operation emits `200: OK`, plus
   `400` and `422` when it takes a dataclass body and `422` when a query
-  parameter carries a constraint.  Distinguishing `201 Created` for POST,
+  or path parameter carries a constraint.  Distinguishing `201 Created` for POST,
   `204 No Content` for DELETE, etc. needs more cues than the
   return annotation alone.
 

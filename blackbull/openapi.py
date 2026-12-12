@@ -15,7 +15,7 @@ from http import HTTPMethod
 from typing import Any
 
 from .extension import Extension
-from .router import _AnyScheme
+from .router import _AnyScheme, _parameter_constraints
 from .validation import _constraints
 
 logger = logging.getLogger(__name__)
@@ -86,8 +86,8 @@ def _path_parameters(param_specs: dict[str, str]) -> list[dict]:
     return out
 
 
-def _query_parameters(handler, param_specs: dict[str, str]) -> tuple[list[dict], bool]:
-    """``in: query`` parameter entries for a simplified handler, and whether any is constrained.
+def _query_parameters(handler, param_specs: dict[str, str]) -> list[dict]:
+    """Build ``in: query`` parameter entries for a simplified handler.
 
     Minimal tier: name, schema from the annotation's scalar type,
     ``required`` from default-presence.  Reuses the router's registration-time
@@ -98,13 +98,12 @@ def _query_parameters(handler, param_specs: dict[str, str]) -> tuple[list[dict],
     from .router import _is_simplified_handler, _param_plan, _ParamKind
 
     if not _is_simplified_handler(handler):
-        return [], False
+        return []
     try:
         plan = _param_plan(handler, set(param_specs))
     except (TypeError, ValueError):
-        return [], False
+        return []
     out = []
-    constrained = False
     for name, kind, payload in plan:
         if kind is not _ParamKind.QUERY:
             continue
@@ -112,10 +111,9 @@ def _query_parameters(handler, param_specs: dict[str, str]) -> tuple[list[dict],
             'name': name,
             'in': 'query',
             'required': payload.required,
-            'schema': _constrained(_type_to_schema(payload.type), payload.checks),
+            'schema': _type_to_schema(payload.type),
         })
-        constrained = constrained or bool(payload.checks)
-    return out, constrained
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -341,8 +339,14 @@ def _operation(handler, param_specs: dict[str, str],
     if description:
         op['description'] = description
 
-    query, constrained = _query_parameters(handler, param_specs)
-    params = _path_parameters(param_specs) + query
+    params = _path_parameters(param_specs) + _query_parameters(handler, param_specs)
+    try:
+        constraints = _parameter_constraints(handler, [p['name'] for p in params])
+    except TypeError:
+        constraints = {}  # registration already refused this handler
+    for p in params:
+        if p['name'] in constraints:
+            p['schema'] = _constrained(dict(p['schema']), constraints[p['name']])
     if params:
         op['parameters'] = params
 
@@ -369,7 +373,7 @@ def _operation(handler, param_specs: dict[str, str],
     if method in _BODY_METHODS and body_type is not None:
         op['responses']['400'] = {'description': 'Malformed JSON'}
         op['responses']['422'] = _VALIDATION_RESPONSE
-    if constrained:
+    if constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op

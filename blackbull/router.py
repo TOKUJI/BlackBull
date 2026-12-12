@@ -24,7 +24,7 @@ import warnings
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _plan,
-                         _query_checks)
+                         _param_constraints)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -564,7 +564,6 @@ class _QuerySpec(NamedTuple):
     coercer: Callable[[str], Any]
     required: bool
     default: Any
-    checks: tuple = ()  # annotated-types constraints, see validation._query_checks
 
 
 # Sentinel distinguishing "key absent from the query string" from any value.
@@ -724,10 +723,8 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
     annotations = {n: p.annotation for n, p in params.items()}
     # Resolve PEP 563 / string-form annotations once, so the binder can rely
     # on real types in its isinstance calls.
-    extras: dict = {}
     try:
         resolved_hints = typing.get_type_hints(fn)
-        extras = typing.get_type_hints(fn, include_extras=True)
         for n in annotations:
             if n in resolved_hints:
                 annotations[n] = resolved_hints[n]
@@ -813,15 +810,9 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"query param annotated str/int/float/bool "
                     f"(optionally `| None`).")
             required = default is inspect.Parameter.empty
-            checks = _query_checks(extras.get(name))
-            if checks and not required and default is not None:
-                message = _checker(checks)(default)
-                if message is not None:
-                    raise TypeError(f"{what} {fn.__name__!r}: default {default!r} of query "
-                                    f"parameter {name!r} breaks its constraint: {message}")
             plan.append((name, _ParamKind.QUERY, _QuerySpec(
                 name=name, type=target, coercer=coercer, required=required,
-                default=None if required else default, checks=checks)))
+                default=None if required else default)))
 
     if sum(1 for _, kind, _ in plan if kind in (_ParamKind.BODY, _ParamKind.DATACLASS)) > 1:
         raise TypeError(
@@ -846,9 +837,39 @@ class _Unbound(Exception):
         self.http = http
 
 
-def _binder(plan: tuple, has_query: bool, fn_name: str):
-    """``bind(conn, ws)``: the handler's keyword arguments for *plan*, which
-    holds neither the body nor Depends."""
+def _parameter_constraints(fn, names) -> dict[str, tuple]:
+    """Constraints of *fn*'s parameters among *names* (query and path).
+
+    A default must satisfy its own constraints, so a binder may check every
+    bound value without knowing which were sent.
+    """
+    try:
+        hints = typing.get_type_hints(fn, include_extras=True)
+    except (NameError, AttributeError, TypeError, SyntaxError):
+        return {}  # unresolved annotations: _param_plan keeps the raw ones too
+    params = inspect.signature(fn).parameters
+    out = {}
+    for name in names:
+        constraints = _param_constraints(hints.get(name))
+        if not constraints:
+            continue
+        default = params[name].default if name in params else None
+        if default is not inspect.Parameter.empty and default is not None:
+            message = _checker(constraints)(default)
+            if message is not None:
+                raise TypeError(f"handler {fn.__name__!r}: default {default!r} of "
+                                f"parameter {name!r} breaks its constraint: {message}")
+        out[name] = constraints
+    return out
+
+
+def _binder(plan: tuple, has_query: bool, fn):
+    """``bind(conn, ws)``: *fn*'s keyword arguments for *plan*, which holds
+    neither the body nor Depends.  A value breaking an annotated constraint
+    is refused with a 422."""
+    fn_name = fn.__name__
+    constraints = _parameter_constraints(
+        fn, [name for name, kind, _ in plan if kind is _QUERY or kind is _PATH])
     query_specs = tuple((name, payload) for name, kind, payload in plan
                         if kind is _QUERY)
     # A non-ASCII parameter name keeps the full parser: its raw spelling is
@@ -905,13 +926,11 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                 raise AssertionError(f'unexpected param kind {kind!r} for {name!r}')
         return kwargs
 
-    checks = tuple((name, _checker(spec.checks)) for name, spec in query_specs if spec.checks)
-    if not checks:
+    if not constraints:
         return bind
+    checks = tuple((name, _checker(c)) for name, c in constraints.items())
 
     def checked(conn, ws) -> dict:
-        # Defaults satisfy their constraints (checked at registration), so
-        # every bound value can be checked without knowing which were sent.
         kwargs = bind(conn, ws)
         errors = None
         for name, check in checks:
@@ -921,7 +940,7 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                 errors[name] = message
         if errors:
             exc = ValidationError(errors)
-            raise _Unbound(f'query parameters: {exc}', exc)
+            raise _Unbound(f'parameters: {exc}', exc)
         return kwargs
     return checked
 
@@ -969,7 +988,7 @@ def _adapt_websocket_handler(fn, path: str = ''):
             await fn(_WS(conn, receive, send))
         return _ws_wrapper
 
-    bind = _binder(bind_plan, has_query, fn.__name__)
+    bind = _binder(bind_plan, has_query, fn)
 
     @wraps(fn)
     async def _ws_plan_wrapper(conn, receive, send):
@@ -1023,7 +1042,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None):
                 UserWarning, stacklevel=3)
 
     bind_plan, depends_plan, has_query, body = _split_plan(plan)
-    bind = _binder(bind_plan, has_query, fn.__name__) if bind_plan or body else None
+    bind = _binder(bind_plan, has_query, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
 

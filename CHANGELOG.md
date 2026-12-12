@@ -40,7 +40,7 @@ metadata; reinstall an editable checkout after changing that version.
   blackbull-session 0.3.0 for sessions and CSRF protection. Install its
   dependencies with the `examples` extra (BLA-719, BLA-721, BLA-737).
 - `await conn.form(Model)` builds a dataclass from an HTML form under the same
-  rules as a dataclass JSON body. Fields and declared query parameters can carry
+  rules as a dataclass JSON body. Fields and query and path parameters can carry
   annotated-types constraints (`Annotated[int, Gt(0)]`), which are enforced and
   emitted in OpenAPI.
   `ValidationError` carries the per-field `errors` and the submitted `values`;
