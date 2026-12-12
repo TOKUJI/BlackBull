@@ -560,8 +560,12 @@ def _exact(kind: type):
 
 
 def _json_float(value, path, errors):
-    if type(value) in (int, float) and math.isfinite(value):
-        return float(value)
+    if type(value) in (int, float):
+        try:
+            if math.isfinite(value):
+                return float(value)
+        except OverflowError:
+            pass
     errors[path] = _MESSAGES[float]
     return _INVALID
 
@@ -647,14 +651,19 @@ def _converter(ann: Any, form: bool):
         return union
 
     if not form and (origin is list or origin is tuple):
-        item = _converter(args[0], form) if args else _pass
+        fixed = origin is tuple and args and args[-1] is not Ellipsis
+        items = [_converter(a, form) for a in (args if fixed else args[:1])] or [_pass]
 
         def sequence(value, path, errors):
             if not isinstance(value, list):
                 errors[path] = 'must be an array'
                 return _INVALID
-            items = [item(v, f'{path}.{i}', errors) for i, v in enumerate(value)]
-            return _INVALID if any(v is _INVALID for v in items) else origin(items)
+            if fixed and len(value) != len(items):
+                errors[path] = f'must have {len(items)} items'
+                return _INVALID
+            out = [(items[i] if fixed else items[0])(v, f'{path}.{i}', errors)
+                   for i, v in enumerate(value)]
+            return _INVALID if any(v is _INVALID for v in out) else origin(out)
         return sequence
 
     if not form and origin is dict:
@@ -735,8 +744,6 @@ def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
         return cls(**kwargs)
     except ValidationError as exc:
         errors.update({prefix + k if k else path: m for k, m in exc.errors.items()})
-    except (TypeError, ValueError) as exc:
-        errors[path] = str(exc)
     return _INVALID
 
 
@@ -753,7 +760,7 @@ def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
     """Malformed JSON is ``400``; JSON that does not fit *cls* is a ``422`` [`ValidationError`][]."""
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, int digit limit
         raise HTTPException(
             HTTPStatus.BAD_REQUEST,
             f'malformed JSON body for handler {handler_name!r}: {exc}',
@@ -1108,6 +1115,9 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
             f"Simplified handler {fn.__name__!r}: more than one parameter would "
             f"consume the request body.  Pick one of 'body' or a dataclass-typed "
             f"parameter, not both.")
+    for _, kind, ann in plan:
+        if kind in (_ParamKind.BODY, _ParamKind.DATACLASS) and _is_body_dataclass_annotation(ann):
+            _plan(ann, False)  # an unsupported constraint fails here, not per request
     return tuple(plan)
 
 

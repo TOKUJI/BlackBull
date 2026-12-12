@@ -181,6 +181,10 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
             sub.append({'type': 'null'})
         return {'anyOf': sub}
 
+    if origin is tuple and args and args[-1] is not Ellipsis:
+        return {'type': 'array', 'prefixItems': [_type_to_schema(a, _seen) for a in args],
+                'minItems': len(args), 'maxItems': len(args)}
+
     # list[X], tuple[X, ...]
     if origin is list or origin is tuple:
         item = args[0] if args else None

@@ -363,7 +363,7 @@ except ValidationError as exc:
 ```
 
 Values are parsed like [query parameters](#query-parameters), an absent
-`bool` (an unchecked checkbox) is `False`, an empty optional field is `None`,
+`bool` field (an unchecked checkbox) is `False` whatever its default, an empty optional field is `None`,
 and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int`, `float`,
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
 `422` with `{"errors": {...}}`.

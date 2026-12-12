@@ -5,7 +5,17 @@ from typing import Annotated
 import httpx
 import pytest
 import pytest_asyncio
-from annotated_types import Ge, Gt, Interval, Le, Lt, MaxLen, MinLen, MultipleOf
+from annotated_types import (
+    Ge,
+    Gt,
+    Interval,
+    Le,
+    Lt,
+    MaxLen,
+    MinLen,
+    MultipleOf,
+    Predicate,
+)
 
 from blackbull import BlackBull, ValidationError
 from tests.harness import served
@@ -33,6 +43,15 @@ class Limits:
     hi: Annotated[int, Le(9)] = 0
     even: Annotated[int, MultipleOf(2)] = 0
     name: Annotated[str, MaxLen(3)] = ""
+    pair: tuple[int, str] = (0, "")
+
+
+@dataclass
+class Buggy:
+    n: int
+
+    def __post_init__(self):
+        self.n = None + self.n
 
 
 @dataclass
@@ -56,7 +75,11 @@ def make_app():
 
     @app.route(methods="POST", path="/limits")
     async def limits(body: Limits):
-        return {"whole": body.whole, "ratio": body.ratio, "flag": body.flag}
+        return {"whole": body.whole, "ratio": body.ratio, "flag": body.flag, "pair": list(body.pair)}
+
+    @app.route(methods="POST", path="/buggy")
+    async def buggy(body: Buggy):
+        return "unreachable"
 
     @app.route(methods="POST", path="/signup")
     async def signup_json(body: Signup):
@@ -133,7 +156,11 @@ async def test_json_reports_every_field(client):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body,expected", [
-    ({"whole": 2, "ratio": 1, "flag": True}, {"whole": 2, "ratio": 1, "flag": True}),
+    ({"whole": 2, "ratio": 1, "flag": True, "pair": [1, "a"]},
+     {"whole": 2, "ratio": 1, "flag": True, "pair": [1, "a"]}),
+    ({"ratio": 10**400}, {"ratio": "must be a number"}),
+    ({"pair": [1, 2]}, {"pair.1": "must be a string"}),
+    ({"pair": [1]}, {"pair": "must have 2 items"}),
     ({"ratio": True}, {"ratio": "must be a number"}),
     ({"flag": 1}, {"flag": "must be a boolean"}),
     ({"name": 5}, {"name": "must be a string"}),
@@ -157,6 +184,25 @@ async def test_json_types_and_constraints(client, body, expected):
 async def test_malformed_json_stays_400(client):
     r = await client.post("/signup", content=b"{not json", headers={"content-type": "application/json"})
     assert r.status_code == 400
+    huge = b'{"name": "a", "age": ' + b"1" * 5000 + b"}"
+    assert (await client.post("/signup", content=huge)).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_post_init_bug_is_a_server_error(client):
+    assert (await client.post("/buggy", json={"n": 1})).status_code == 500
+
+
+def test_unsupported_constraint_fails_at_registration():
+    @dataclass
+    class Odd:
+        n: Annotated[int, Predicate(lambda n: n % 2)]
+
+    app = BlackBull()
+    with pytest.raises(TypeError, match="unsupported constraint"):
+        @app.route(methods="POST", path="/odd")
+        async def odd(body: Odd):
+            return "ok"
 
 
 @pytest.mark.asyncio

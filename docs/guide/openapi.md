@@ -205,7 +205,7 @@ registration.
 
 JSON values must already have the field's type: `"3"` and `true` are not
 an `int`, and an `int` is accepted for a `float`.  Nested dataclasses,
-`list[T]`, `tuple[T, ...]`, `dict[str, T]` and `T | None` are walked;
+`list[T]`, `tuple[T, ...]`, `tuple[T, U]`, `dict[str, T]` and `T | None` are walked;
 other annotations are passed through unchecked.
 
 Constraints come from [annotated-types](https://github.com/annotated-types/annotated-types)
@@ -224,7 +224,7 @@ class Restock:
 
 `Gt`, `Ge`, `Lt`, `Le`, `MultipleOf`, `MinLen`, `MaxLen` and their grouped
 forms (`Interval`, `Len`) are supported; any other annotated-types marker
-raises `TypeError` rather than going unenforced.
+raises `TypeError` when the route is registered rather than going unenforced.
 
 Malformed JSON is answered `400`.  JSON that does not fit the dataclass
 raises [`ValidationError`][blackbull.ValidationError], answered `422` with
@@ -235,7 +235,8 @@ every failing field keyed by its dotted path:
 ```
 
 Raise `ValidationError({"field": "message"})` from `__post_init__` for a
-rule that a marker cannot express.  The same dataclass can bind an HTML form
+rule that a marker cannot express; any other exception there is a server
+error.  The same dataclass can bind an HTML form
 with [`await conn.form(Restock)`](requests-and-responses.md#form-data).
 
 Handlers may also **return** a dataclass (or a list of

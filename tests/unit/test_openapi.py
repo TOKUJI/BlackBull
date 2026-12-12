@@ -1,10 +1,8 @@
 """Tests for blackbull.openapi — spec generation and Swagger UI host page."""
 import json
-from dataclasses import dataclass, field
-from http import HTTPMethod
-from typing import Optional
-
 import pytest
+from dataclasses import dataclass, field
+from typing import Optional
 
 from blackbull import BlackBull
 from blackbull.openapi import (
@@ -14,6 +12,7 @@ from blackbull.openapi import (
     generate_spec,
     swagger_ui_html,
 )
+from http import HTTPMethod
 
 
 @pytest.fixture
@@ -586,15 +585,16 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
         sku: Annotated[str, MinLen(1), MaxLen(8)] = 'x'
         tags: Annotated[list[str], MaxLen(3)] = field(default_factory=list)
         note: Annotated[str | None, MaxLen(5)] = None
+        pair: tuple[int, str] = (0, '')
 
     app = BlackBull()
 
     @app.route(methods=HTTPMethod.POST, path='/restock')
-    async def restock(body: Restock):  # noqa: ARG001
+    async def restock(body: Restock):
         return {}
 
     @app.route(methods=HTTPMethod.POST, path='/raw')
-    async def raw(body: bytes):  # noqa: ARG001
+    async def raw(body: bytes):
         return {}
 
     spec = generate_spec(app)
@@ -609,6 +609,8 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
                              'default': []}
     assert props['note'] == {'anyOf': [{'type': 'string', 'maxLength': 5}, {'type': 'null'}],
                              'default': None}
+    assert props['pair'] == {'type': 'array', 'prefixItems': [{'type': 'integer'}, {'type': 'string'}],
+                             'minItems': 2, 'maxItems': 2, 'default': [0, '']}
     errors = op['responses']['422']['content']['application/json']['schema']
     assert errors['properties']['errors'] == {
         'type': 'object', 'additionalProperties': {'type': 'string'}}
