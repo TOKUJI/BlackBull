@@ -428,10 +428,13 @@ async def handle_websocket(conn, receive, send):
 
     tasks = [asyncio.create_task(_sender()), asyncio.create_task(_receiver())]
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
     finally:
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         session.connected = False
         session.disconnect_time = time.monotonic()
         leave_event = {
