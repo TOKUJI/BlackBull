@@ -58,7 +58,8 @@ Hello, world!
   with teardown when the handler is done — and
   the router resolves it all when the route is *registered*.  The
   same signature means the same thing on an HTTP route and a
-  WebSocket one.  A
+  WebSocket one.  Constraints such as `Annotated[int, Gt(0)]` are
+  enforced as `422` with per-field errors and appear in OpenAPI.  A
   handler that uses none of it compiles to the same bare wrapper:
   zero per-request cost for features you didn't ask for.
 - **Break things on purpose.** The same protocol code that serves
