@@ -164,7 +164,10 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
                 if keyword in ('min', 'max'):
                     noun = {'array': 'Items', 'object': 'Properties'}.get(sub.get('type'), 'Length')
                     keyword += noun
-                sub[keyword] = bound
+                if keyword in sub:  # every bound holds, so intersect rather than overwrite
+                    sub.setdefault('allOf', []).append({keyword: bound})
+                else:
+                    sub[keyword] = bound
         return schema
 
     # X | Y, Union[X, Y], Optional[X]

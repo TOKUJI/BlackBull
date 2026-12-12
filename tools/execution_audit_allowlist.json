@@ -38,5 +38,8 @@
   "binding:blackbull/server/sender.py:_SenderBody": "Static body union for sender annotations; runtime body dispatch uses concrete values.",
   "binding:blackbull/server/sender.py:_WSSenderEvent": "Static WebSocket event union; event dispatch uses concrete native/ASGI values.",
   "function:blackbull/server/websocket_actor.py:WebSocketActor._handle": "Actor contract guard: WebSocket processing runs the frame loop directly rather than accepting arbitrary inbox traffic.",
-  "binding:blackbull/testing/native.py:_HeaderInput": "Public helper header annotation alias; runtime header conversion handles concrete mappings and sequences."
+  "binding:blackbull/testing/native.py:_HeaderInput": "Public helper header annotation alias; runtime header conversion handles concrete mappings and sequences.",
+  "function:blackbull/connection.py:Connection.form": "typing.overload signature for form(); never called at runtime.",
+  "function:blackbull/connection.py:Connection.form#2": "typing.overload signature for form(model); never called at runtime.",
+  "binding:blackbull/connection.py:_T": "TypeVar of the form() overloads; read by static typing, not at runtime."
 }

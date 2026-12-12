@@ -186,7 +186,7 @@ def _converter(ann: Any, form: bool):
             for branch in branches:
                 trial: dict = {}
                 result = branch(value, path, trial)
-                if not trial:
+                if result is not _INVALID:
                     return result
             if len(branches) == 1:
                 errors.update(trial)
@@ -269,22 +269,27 @@ def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
         errors[path] = 'must be an object'
         return _INVALID
     prefix = f'{path}.' if path else ''
-    before = len(errors)
+    # A flag, not the size of errors: a key such as "a.b" can name a nested path.
+    failed = False
     if not form:
         for key in data:
             if key not in plan.names:
                 errors[prefix + key] = 'unknown field'
+                failed = True
     kwargs = {}
     for name, convert, required, absent in plan.fields:
         if name in data:
             value = convert(data[name], prefix + name, errors)
-            if value is not _INVALID:
+            if value is _INVALID:
+                failed = True
+            else:
                 kwargs[name] = value
         elif absent is not _MISSING:
             kwargs[name] = absent
         elif required:
             errors[prefix + name] = 'required'
-    if len(errors) > before:
+            failed = True
+    if failed:
         return _INVALID
     try:
         return cls(**kwargs)
@@ -297,6 +302,6 @@ def _bind_model(cls: type, data: Any, *, form: bool) -> Any:
     """Build *cls* from parsed input or raise [`ValidationError`][] with every field's error."""
     errors: dict[str, str] = {}
     value = _bind(cls, data, '', errors, form=form)
-    if errors:
+    if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value

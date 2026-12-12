@@ -1,6 +1,6 @@
 """Dataclass input binding: strict JSON bodies, lenient forms, one set of rules."""
-from dataclasses import dataclass
-from typing import Annotated
+from dataclasses import dataclass, field
+from typing import Annotated, Literal
 
 import httpx
 import pytest
@@ -45,6 +45,8 @@ class Limits:
     name: Annotated[str, MaxLen(3)] = ""
     pair: tuple[int, str] = (0, "")
     step: Annotated[float, MultipleOf(0.1)] = 0.0
+    scores: dict[str, int] = field(default_factory=dict)
+    kind: Literal["a", "b"] = "a"
 
 
 @dataclass
@@ -152,6 +154,8 @@ async def test_json_reports_every_field(client):
         "lines": "must be an array"}
     assert await errors(await client.post("/orders", json={"lines": []})) == {
         "lines": "length must be at least 1"}
+    colliding = await client.post("/orders", json={"lines.0.qty": 1, "lines": [{"sku": "a"}]})
+    assert colliding.status_code == 422
     assert await errors(await client.post("/signup", json={"name": "root", "age": 1})) == {
         "name": "is reserved"}
 
@@ -166,6 +170,9 @@ async def test_json_reports_every_field(client):
     ({"step": 0.25}, {"step": "must be a multiple of 0.1"}),
     ({"step": 300000000.05}, {"step": "must be a multiple of 0.1"}),
     ({"step": 1e308}, {"step": "must be a multiple of 0.1"}),
+    ({"scores": {"x": 1}, "kind": "z"}, {"whole": 1, "ratio": 0.5, "flag": False, "pair": [0, ""]}),
+    ({"scores": {"x": "1"}}, {"scores.x": "must be an integer"}),
+    ({"scores": [1]}, {"scores": "must be an object"}),
     ({"pair": [1]}, {"pair": "must have 2 items"}),
     ({"ratio": True}, {"ratio": "must be a number"}),
     ({"flag": 1}, {"flag": "must be a boolean"}),
