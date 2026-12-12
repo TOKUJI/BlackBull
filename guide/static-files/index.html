@@ -6314,7 +6314,7 @@ in each worker's memory and delaying on-disk edit visibility is acceptable.</p>
 
 <span class="c1"># Opt-in — small files (≤ 4 MiB each, up to 256 entries) held in</span>
 <span class="c1"># process memory; cached-body validation throttled to once per second per</span>
-<span class="c1"># entry; sibling-existence answers memoised across requests.</span>
+<span class="c1"># entry; sibling-existence answers remembered on the same terms.</span>
 <span class="n">app</span><span class="o">.</span><span class="n">static</span><span class="p">(</span><span class="s1">'/assets'</span><span class="p">,</span> <span class="s1">'public/assets'</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </code></pre></div>
 <p>When you should turn it on:</p>
@@ -6362,10 +6362,10 @@ encoded variant is messy.  Matches nginx's <code>gzip_static</code> +
 responses where a precompressed sibling was selected, so HTTP
 caches don't mis-cache an encoded body to a client that didn't
 ask for it.</p>
-<p>When <code>cache=True</code> is set, the per-path sibling-existence answer
-is memoised after the first lookup (the file set is deterministic
-for the lifetime of the server).  When <code>cache=False</code>, sibling
-existence is rechecked on every request.</p>
+<p>When <code>cache=True</code> is set, which siblings exist is remembered per
+file, for up to 256 files, and rechecked after <code>BB_STATIC_STAT_TTL_S</code>;
+a sibling added later is served from then on.  When <code>cache=False</code>,
+sibling existence is rechecked on every request.</p>
 <h3 id="range-requests-rfc-9110-14">Range requests (RFC 9110 §14)<a class="headerlink" href="#range-requests-rfc-9110-14" title="Permanent link">&para;</a></h3>
 <p><code>StaticFiles</code> supports <code>Range</code> requests:</p>
 <div class="highlight"><pre><span></span><code>GET /assets/video.mp4 HTTP/1.1

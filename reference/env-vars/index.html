@@ -6707,7 +6707,7 @@ or drop to <code>INFO</code> to surface the rate-limit summary records.</p>
 <tr>
 <td><code>BB_STATIC_STAT_TTL_S</code></td>
 <td><code>1.0</code></td>
-<td>Seconds between cached-body validations in <code>StaticFiles</code>. Requests still stat the target; its changed body may remain cached until the TTL expires. <code>0</code> validates each request. Applies only with <code>cache=True</code>, separately in each worker.</td>
+<td>Seconds between cached-body validations in <code>StaticFiles</code>, and between its checks for precompressed siblings. Requests still stat the target; its changed body may remain cached until the TTL expires. <code>0</code> validates each request. Applies only with <code>cache=True</code>, separately in each worker.</td>
 </tr>
 </tbody>
 </table>
