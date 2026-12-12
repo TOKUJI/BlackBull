@@ -148,14 +148,8 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
     if tp is None or tp is type(None):
         return {'type': 'null'}
 
-    primitive = _PRIMITIVE_SCHEMAS.get(tp)
-    if primitive is not None:
-        return dict(primitive)
-
-    origin = typing.get_origin(tp)
-    args = typing.get_args(tp)
-
-    if origin is typing.Annotated:
+    if typing.get_origin(tp) is typing.Annotated:  # before the lookup: metadata may be unhashable
+        args = typing.get_args(tp)
         schema = _type_to_schema(args[0], _seen)
         for sub in schema.get('anyOf', [schema]):
             if sub.get('type') == 'null':
@@ -169,6 +163,13 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
                 else:
                     sub[keyword] = bound
         return schema
+
+    primitive = _PRIMITIVE_SCHEMAS.get(tp)
+    if primitive is not None:
+        return dict(primitive)
+
+    origin = typing.get_origin(tp)
+    args = typing.get_args(tp)
 
     # X | Y, Union[X, Y], Optional[X]
     if origin is typing.Union or origin is types.UnionType:

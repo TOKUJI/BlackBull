@@ -47,6 +47,7 @@ class Limits:
     step: Annotated[float, MultipleOf(0.1)] = 0.0
     scores: dict[str, int] = field(default_factory=dict)
     kind: Literal["a", "b"] = "a"
+    label: Annotated[str, {"ui": "Name"}] = ""
 
 
 @dataclass
