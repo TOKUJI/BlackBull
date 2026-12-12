@@ -843,11 +843,20 @@ def _parameter_constraints(fn, names) -> dict[str, tuple]:
     A default must satisfy its own constraints, so a binder may check every
     bound value without knowing which were sent.
     """
+    params = inspect.signature(fn).parameters
     try:
         hints = typing.get_type_hints(fn, include_extras=True)
     except (NameError, AttributeError, TypeError, SyntaxError):
-        return {}  # unresolved annotations: _param_plan keeps the raw ones too
-    params = inspect.signature(fn).parameters
+        # Another annotation does not resolve: read these one by one, and
+        # refuse a constraint left as text rather than skip it.
+        hints = {}
+        for name in names:
+            ann = params[name].annotation if name in params else None
+            if isinstance(ann, str) and 'Annotated' in ann:
+                raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
+                                f"of parameter {name!r}, so its constraints would go "
+                                f"unenforced") from None
+            hints[name] = ann
     out = {}
     for name in names:
         constraints = _param_constraints(hints.get(name))
