@@ -224,7 +224,8 @@ class Restock:
 
 `Gt`, `Ge`, `Lt`, `Le`, `MultipleOf`, `MinLen`, `MaxLen` and their grouped
 forms (`Interval`, `Len`) are supported; any other annotated-types marker
-raises `TypeError` when the route is registered rather than going unenforced.
+raises `TypeError` (at registration for the body dataclass's own fields,
+otherwise on first use) rather than going unenforced.
 
 Malformed JSON is answered `400`.  JSON that does not fit the dataclass
 raises [`ValidationError`][blackbull.ValidationError], answered `422` with
