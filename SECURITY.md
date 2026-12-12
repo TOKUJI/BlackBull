@@ -12,9 +12,9 @@ critical vulnerabilities.
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 0.84.x  | :white_check_mark: |
 | 0.83.x  | :white_check_mark: |
-| 0.82.x  | :white_check_mark: |
-| < 0.82  | :x:                |
+| < 0.83  | :x:                |
 
 This table updates with each minor release.
 

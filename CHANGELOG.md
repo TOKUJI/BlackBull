@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.84.0] — 2026-12-13
+
 ### Added
 
 - `app.static(..., production=True)` and `StaticFiles(..., production=True)`
