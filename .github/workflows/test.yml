@@ -108,7 +108,7 @@ jobs:
         # fault-injection (cryptography) + reload (watchfiles) + speed (uvloop)
         # are exercised by unit/architecture tests; without them those tests
         # raise ImportError on the runner.
-        run: pip install -e '.[compression,testing,fault-injection,reload,speed]'
+        run: pip install -e '.[compression,testing,fault-injection,reload,speed,examples]'
 
       - name: Generate self-signed TLS material
         run: |
@@ -147,7 +147,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install BlackBull (with test-relevant extras)
-        run: pip install -e '.[compression,testing,fault-injection,reload,speed]'
+        run: pip install -e '.[compression,testing,fault-injection,reload,speed,examples]'
 
       - name: Generate self-signed TLS material
         run: |
@@ -193,7 +193,7 @@ jobs:
         with:
           python-version: '3.14'
       - name: Install test dependencies
-        run: pip install -e '.[compression,testing,fault-injection,reload,speed]'
+        run: pip install -e '.[compression,testing,fault-injection,reload,speed,examples]'
       - name: Generate TLS material
         run: |
           openssl req -x509 -newkey rsa:2048 \
@@ -267,7 +267,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install BlackBull (with test-relevant extras)
-        run: pip install -e '.[compression,testing,fault-injection,reload,speed]'
+        run: pip install -e '.[compression,testing,fault-injection,reload,speed,examples]'
 
       - name: Generate self-signed TLS material
         run: |
@@ -302,7 +302,7 @@ jobs:
         # Full tier runs --run-all, so it also needs testcontainers/docker for
         # the integration + docker-dependent conformance tests.
         run: |
-          pip install -e '.[compression,testing,fault-injection,reload,speed]'
+          pip install -e '.[compression,testing,fault-injection,reload,speed,examples]'
           pip install testcontainers docker
 
       - name: Generate self-signed TLS material

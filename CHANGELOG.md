@@ -35,12 +35,24 @@ metadata; reinstall an editable checkout after changing that version.
 - An explicit `BB_ACCESS_LOG=1` prints access records to stderr when serving
   with no logging configured for `blackbull.access`; an unset value still
   prints nothing (BLA-751).
+- An HTML task-manager example (`examples/SimpleTaskManager/html_app.py`):
+  login, search and CRUD with plain forms and no JavaScript, using
+  blackbull-session 0.3.0 for sessions and CSRF protection. Install its
+  dependencies with the `examples` extra (BLA-719, BLA-721, BLA-737).
 
 ### Changed
 
 - With `cache=True`, `StaticFiles` remembers which precompressed siblings exist
   for at most 256 files and rechecks after `BB_STATIC_STAT_TTL_S`, so a sibling
   added while serving is picked up (BLA-741).
+
+### Fixed
+
+- `Response`, `JSONResponse` and `RedirectResponse` accept an `int` status as
+  well as `HTTPStatus`, matching the other response types (BLA-737).
+- The ChatServer example sets its session cookie again: it now uses
+  blackbull-session's `SessionExtension`, so it needs `BB_SESSION_SECRET` and
+  the `examples` extra (BLA-737).
 
 ### Removed
 

@@ -47,7 +47,7 @@ def _row_to_task(row) -> dict:
 # Schema init
 # ---------------------------------------------------------------------------
 
-def _init_db_sync():
+def _init_db_sync(seed_demo_user):
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute('''
             CREATE TABLE IF NOT EXISTS users (
@@ -67,6 +67,8 @@ def _init_db_sync():
                            DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             )
         ''')
+        if not seed_demo_user:
+            return
         # Seed the default user if it doesn't exist yet.
         salt = secrets.token_hex(16)
         password_hash = _hash_password(DEFAULT_PASS, salt)
@@ -80,8 +82,8 @@ def _init_db_sync():
         conn.commit()
 
 
-async def init_db() -> None:
-    await _run(_init_db_sync)
+async def init_db(*, seed_demo_user=True) -> None:
+    await _run(_init_db_sync, seed_demo_user)
 
 
 # ---------------------------------------------------------------------------

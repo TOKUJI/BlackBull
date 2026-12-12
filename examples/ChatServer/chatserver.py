@@ -12,10 +12,8 @@ Communication method ↔ HTTP version mapping:
 The example uses the framework's middleware pipeline so the protocol code stays
 focused on the protocol itself:
 
-  - ``session_mw``   — inline native signed-cookie sessions (HMAC-SHA256);
-    handlers read / write ``conn.state['session']`` and it re-emits Set-Cookie
-    when the session was mutated (a self-contained replacement for the external
-    ``blackbull-session`` package, updated for the native Connection model)
+  - ``SessionExtension`` (blackbull-session) — signed-cookie sessions;
+    handlers read / write ``conn.state['session']``
   - :class:`blackbull.middleware.Compression` — gzips JSON / HTML responses
     when the client accepts them; streaming responses (SSE) pass through
   - ``auth_mw``      — resolves the cookie's opaque session id to the rich
@@ -25,8 +23,12 @@ focused on the protocol itself:
 Protected routes are registered through a ``RouteGroup`` (``app.group()``) so
 ``auth_mw`` is applied automatically without listing it on every decorator.
 
+Install the dependencies with ``pip install -e '.[examples]'`` and set a
+session secret:
+    export BB_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
 Run (plain HTTP/1.1 — WebSocket and Long Polling; no SSE):
-    python chatserver.py
+    BLACKBULL_ENV=development python chatserver.py
 
 Run (HTTPS + HTTP/2 — all three modes including SSE; WebSocket via RFC 8441):
     python chatserver.py --cert server.crt --key server.key
@@ -59,10 +61,7 @@ from blackbull import (
 from blackbull.middleware import Compression
 from blackbull.native import NativeResponse
 from blackbull.utils import Scheme
-
-import base64
-import hashlib
-import hmac
+from blackbull_session import SessionExtension
 
 _TEMPLATES = pathlib.Path(__file__).parent / 'templates'
 
@@ -165,125 +164,14 @@ def _sse_encode(event: dict) -> bytes:
     return b'data: ' + json.dumps(event).encode() + b'\n\n'
 
 # ---------------------------------------------------------------------------
-# Signed-cookie session (native Connection)
-# ---------------------------------------------------------------------------
-# A self-contained, native replacement for the external ``blackbull-session``
-# package: BlackBull threads a typed :class:`Connection`, so a
-# middleware receives ``conn`` and shares per-request data through ``conn.state``
-# — not by mutating an ASGI scope dict. The session payload is HMAC-SHA256
-# signed so a client cannot forge it.
-
-_SESSION_COOKIE = 'session'
-_SESSION_SECRET = os.environ.get(
-    # Demo secret — set BB_SESSION_SECRET in production.  DO NOT ship this
-    # inline default: anyone who can read the source can forge a session.
-    'BB_SESSION_SECRET', 'chat-demo-secret-not-for-production').encode()
-
-
-class _SessionDict(dict):
-    """A dict that records whether it was mutated, so the session middleware
-    re-emits ``Set-Cookie`` only when the handler actually changed it."""
-
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.modified = False
-
-    def __setitem__(self, key, value) -> None:
-        super().__setitem__(key, value)
-        self.modified = True
-
-    def __delitem__(self, key) -> None:
-        super().__delitem__(key)
-        self.modified = True
-
-    def clear(self) -> None:
-        super().clear()
-        self.modified = True
-
-    # `modified` is transient dirty-tracking, deliberately excluded from
-    # equality: a session's identity is its *content*, not whether this
-    # particular instance has been written to. Define __eq__ explicitly
-    # (delegating to dict) so that exclusion is an intentional decision, not
-    # an accident of subclassing.
-    def __eq__(self, other) -> bool:
-        return dict.__eq__(self, other)
-
-    __hash__ = None   # dicts (and thus sessions) are unhashable
-
-
-def _b64(raw: bytes) -> str:
-    # Strip '=' padding so the token is a clean cookie value.
-    return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
-
-
-def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
-
-
-def _sign(payload: str) -> str:
-    return _b64(hmac.new(_SESSION_SECRET, payload.encode(), hashlib.sha256).digest())
-
-
-def _encode_session(data: dict) -> str:
-    payload = _b64(json.dumps(data).encode())
-    return f'{payload}.{_sign(payload)}'
-
-
-def _decode_session(raw: str) -> dict:
-    try:
-        payload, sig = raw.split('.', 1)
-        if not hmac.compare_digest(_sign(payload), sig):
-            return {}   # tampered or wrong secret → empty session
-        return json.loads(_unb64(payload))
-    except (ValueError, json.JSONDecodeError):
-        return {}
-
-
-async def session_mw(conn, receive, send, call_next):
-    """Load the signed ``session`` cookie into ``conn.state['session']`` and
-    re-emit ``Set-Cookie`` on the response when a handler mutated it.
-
-    WebSocket has no ``http.response.start`` to attach the cookie to, so it gets
-    a read-only session load with no Set-Cookie.
-    """
-    raw = conn.cookies.get(_SESSION_COOKIE, '')
-    session = _SessionDict(_decode_session(raw) if raw else {})
-    conn.state['session'] = session
-
-    if conn.type == 'websocket':
-        await call_next(conn, receive, send)
-        return
-
-    async def wrapped_send(event):
-        if (isinstance(event, dict)
-                and event.get('type') == 'http.response.start'
-                and session.modified):
-            headers = list(event.get('headers', []))
-            if session:
-                value = _encode_session(dict(session))
-                cookie = (f'{_SESSION_COOKIE}={value}; Path=/; '
-                          'HttpOnly; SameSite=Lax')
-            else:
-                # Emptied session → evict the cookie from the browser.
-                cookie = (f'{_SESSION_COOKIE}=; Path=/; HttpOnly; '
-                          'SameSite=Lax; Max-Age=0')
-            headers.append((b'set-cookie', cookie.encode()))
-            event = {**event, 'headers': headers}
-        await send(event)
-
-    await call_next(conn, receive, wrapped_send)
-
-
-# ---------------------------------------------------------------------------
 # Middleware definitions
 # ---------------------------------------------------------------------------
 
 async def auth_mw(conn, receive, send, call_next):
     """Resolve the signed-cookie session id to a rich ``ChatSession`` record.
 
-    ``session_mw`` (above) has already populated ``conn.state['session']`` (a
-    dict) by decoding the signed cookie.  This middleware reads its ``id``
-    field, looks up the server-side state, and injects
+    Reads ``id`` from ``conn.state['session']``, looks up the server-side
+    state, and injects
     ``conn.state['chat_session']`` for handlers — or rejects:
 
     HTTP:      sends 401 JSON response.
@@ -332,7 +220,7 @@ async def json_body_mw(conn, receive, send, call_next):
 
 app = BlackBull()
 app.use(Compression())          # gzips JSON / HTML responses when the client accepts it
-app.use(session_mw)             # signed-cookie session → conn.state['session']
+SessionExtension(app, secure=os.environ.get('BLACKBULL_ENV', '').lower() != 'development')
 protected = app.group(middlewares=[auth_mw])
 
 
@@ -363,9 +251,8 @@ async def handle_do_login(conn, receive, send):
     else:
         chat_session.comm_type = comm_type
 
-    # ``session_mw`` re-emits Set-Cookie because assigning ``id`` marks the
-    # session modified; we only add the plain ``chat_method`` cookie that the
-    # client-side JS reads to pick its transport.
+    # The session cookie is set by SessionExtension; ``chat_method`` is a plain
+    # cookie that the client-side JS reads to pick its transport.
     conn.state['session']['id'] = chat_session.session_id
     await send(JSONResponse({'ok': True}, headers=[
         cookie_header('chat_method', comm_type, http_only=False),
@@ -411,8 +298,6 @@ async def handle_logout(conn, receive, send):  # noqa: ARG001
             }
             await state.broadcast(leave_event)
 
-    # ``clear()`` empties the session dict and marks it modified, so
-    # ``session_mw`` emits a Max-Age=0 cookie to evict it from the browser.
     conn.state['session'].clear()
     expire = 'Thu, 01 Jan 1970 00:00:00 GMT'
     await send(JSONResponse({'ok': True}, headers=[
@@ -539,11 +424,17 @@ async def handle_websocket(conn, receive, send):
                 logger.info('WebSocket message user=%s message=%r',
                             session.username, message)
         except WebSocketDisconnect:
-            session.connected = False   # unblock _sender immediately
+            pass
 
+    tasks = [asyncio.create_task(_sender()), asyncio.create_task(_receiver())]
     try:
-        await asyncio.gather(_sender(), _receiver())
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
     finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         session.connected = False
         session.disconnect_time = time.monotonic()
         leave_event = {

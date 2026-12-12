@@ -144,7 +144,7 @@ testing = [
     "beartype>=0.23,<0.24",
     "pytest-beartype>=0.3,<0.4",
     "httpx[http2]",
-    "websockets",
+    "websockets>=14",
     "hypothesis",
     # tools.api_surface, the public-API gate.
     "griffelib>=2.4,<3",
@@ -189,6 +189,12 @@ reload = [
 # Install with `pip install 'blackbull[dotenv]'`.
 dotenv = [
     "python-dotenv",
+]
+
+# Dependencies of the examples that are tested in CI.
+examples = [
+    "blackbull-session>=0.3.0",
+    "Jinja2",
 ]
 
 # Deliberate-misbehaviour toolkit (blackbull.fault_injection).  The

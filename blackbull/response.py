@@ -102,7 +102,7 @@ class Response:
     _checked = (None, None)
 
     def __init__(self, content: str | bytes,
-                 status: HTTPStatus = HTTPStatus.OK,
+                 status: HTTPStatus | int = HTTPStatus.OK,
                  content_type: str = 'text/html; charset=utf-8',
                  headers: Mapping | list | None = None):
         if isinstance(content, str):
@@ -155,7 +155,7 @@ class JSONResponse(Response):
     """
 
     def __init__(self, content,
-                 status: HTTPStatus = HTTPStatus.OK,
+                 status: HTTPStatus | int = HTTPStatus.OK,
                  headers: Mapping | list | None = None):
         super().__init__(json.dumps(content).encode(), status, 'application/json', headers)
 
@@ -167,7 +167,7 @@ class RedirectResponse(Response):
     """
 
     def __init__(self, url: str,
-                 status: HTTPStatus = HTTPStatus.FOUND,
+                 status: HTTPStatus | int = HTTPStatus.FOUND,
                  headers: Mapping | list | None = None):
         merged = [(b'location', url.encode('ascii'))]
         if headers:
