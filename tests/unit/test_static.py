@@ -380,6 +380,13 @@ class TestStaticFilesEnv:
         start, _ = await _collect(app, _scope(path='/hello.txt'))
         assert start['status'] == expected, f'Expected {label}; got {start["status"]}'
 
+    async def test_production_true_serves_in_production(self, static_dir, monkeypatch):
+        monkeypatch.setenv('BLACKBULL_ENV', 'production')
+        from blackbull.middleware.static import StaticFiles
+        app = StaticFiles(directory=str(static_dir), production=True)
+        start, _ = await _collect(app, _scope(path='/hello.txt'))
+        assert start['status'] == 200
+
 
 # ---------------------------------------------------------------------------
 # app.use() + app.static() integration
