@@ -3,6 +3,7 @@
 ASGI scopes exist only at compatibility boundaries. Keep conversion fields
 in _CONNECTION_FIELDS; state and extensions remain shared after conversion.
 """
+import builtins
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, NamedTuple, TypeVar, overload
 from urllib.parse import parse_qsl
@@ -474,10 +475,10 @@ class Connection:
         """The fields as strings."""
 
     @overload
-    async def form(self, model: type[_T]) -> _T:
+    async def form(self, model: builtins.type[_T]) -> _T:
         """The fields bound to *model*."""
 
-    async def form(self, model: type | None = None) -> Any:
+    async def form(self, model: builtins.type | None = None) -> Any:
         """``application/x-www-form-urlencoded`` body, parsed once and cached.
 
         With a dataclass *model*, returns an instance built from the fields:
