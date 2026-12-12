@@ -33,6 +33,12 @@ metadata; reinstall an editable checkout after changing that version.
   serve a mount under `BLACKBULL_ENV=production` without changing anything else
   that setting controls; other mounts still serve nothing there (BLA-750).
 
+### Changed
+
+- With `cache=True`, `StaticFiles` remembers which precompressed siblings exist
+  for at most 256 files and rechecks after `BB_STATIC_STAT_TTL_S`, so a sibling
+  added while serving is picked up (BLA-741).
+
 ### Removed
 
 - Scenario JSON in the v1 format (no `format` key on the `HEADER` line) is

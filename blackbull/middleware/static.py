@@ -198,9 +198,9 @@ class StaticFiles:
         self._cache: OrderedDict[
             str, tuple[int, int, bytes, bytes, bytes, float]
         ] = OrderedDict()
-        # target → the codings with a sibling on disk, probed once when
-        # caching is enabled; otherwise every request probes afresh.
-        self._sibling_cache: dict[str, frozenset[str]] = {}
+        # target → (the codings with a sibling on disk, probe time), held like
+        # the body cache when caching is enabled; otherwise every request probes.
+        self._sibling_cache: OrderedDict[str, tuple[frozenset[str], float]] = OrderedDict()
 
     @property
     def _root(self) -> Path:
@@ -283,7 +283,7 @@ class StaticFiles:
         return resolved == self._root_str or resolved.startswith(self._root_sep)
 
     def _negotiate(self, conn, target: str, st: os.stat_result,
-                   ranged: bool,
+                   ranged: bool, now: float,
                    ) -> tuple[str, bytes, os.stat_result] | None:
         """The file to serve, its Content-Encoding (``b''`` for none) and its
         stat, or ``None`` when the selected precompressed sibling resolves
@@ -300,11 +300,15 @@ class StaticFiles:
             return target, b'', st
         present = None
         if self._cache_enabled:
-            present = self._sibling_cache.get(target)
-            if present is None:
-                present = self._sibling_cache[target] = frozenset(
+            known = self._sibling_cache.get(target)
+            if known is not None and now - known[1] < self._STAT_TTL_S:
+                present = known[0]
+                self._sibling_cache.move_to_end(target)
+            else:
+                present = frozenset(
                     name for name, (suffix, _) in self._VARIANTS.items()
                     if os.path.isfile(target + suffix))
+                self._bounded_put(self._sibling_cache, target, (present, now))
         for name in acceptable_encodings(accept):
             if present is not None and name not in present:
                 continue
@@ -327,7 +331,8 @@ class StaticFiles:
 
     async def _serve(self, conn, send, path: str, st: os.stat_result):
         ranges = conn.headers.getlist(b'range')
-        selection = self._negotiate(conn, path, st, bool(ranges))
+        now = time.monotonic()
+        selection = self._negotiate(conn, path, st, bool(ranges), now)
         if selection is None:
             await self._respond(send, HTTPStatus.BAD_REQUEST)
             return
@@ -341,7 +346,6 @@ class StaticFiles:
         # Only consulted when caching is enabled — when ``cache=False``
         # every request flows through the stat + read branch below.
         cached_entry = self._cache.get(served_path) if self._cache_enabled else None
-        now = time.monotonic()
         if (cached_entry is not None
                 and self._STAT_TTL_S > 0
                 and now - cached_entry[5] < self._STAT_TTL_S):
@@ -374,8 +378,8 @@ class StaticFiles:
                     await self._respond(send, HTTPStatus.NOT_FOUND)
                     return
                 if self._cache_enabled:
-                    self._store(served_path, mtime_ns, size, body, mime,
-                                content_encoding, now)
+                    self._bounded_put(self._cache, served_path, (
+                        mtime_ns, size, body, mime, content_encoding, now))
             else:
                 # Above the cache threshold — drop any stale entry and
                 # fall through to the streaming/pathsend branch.
@@ -483,14 +487,12 @@ class StaticFiles:
         finally:
             await asyncio.to_thread(fobj.close)
 
-    def _store(self, path: str, mtime_ns: int, size: int,
-               body: bytes, mime: bytes, content_encoding: bytes,
-               last_stat: float):
-        self._cache[path] = (mtime_ns, size, body, mime, content_encoding,
-                             last_stat)
-        self._cache.move_to_end(path)
-        while len(self._cache) > self._CACHE_MAX_ENTRIES:
-            self._cache.popitem(last=False)
+    def _bounded_put(self, cache: OrderedDict, key: str, value: tuple) -> None:
+        """Insert as most recent, evicting the least recent past the entry cap."""
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > self._CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
 
     @staticmethod
     async def _respond(send, status: int, extra_headers=None):

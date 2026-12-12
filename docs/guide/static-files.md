@@ -115,7 +115,7 @@ app.static('/assets', 'public/assets')
 
 # Opt-in — small files (≤ 4 MiB each, up to 256 entries) held in
 # process memory; cached-body validation throttled to once per second per
-# entry; sibling-existence answers memoised across requests.
+# entry; sibling-existence answers remembered on the same terms.
 app.static('/assets', 'public/assets', cache=True)
 ```
 
@@ -173,10 +173,10 @@ responses where a precompressed sibling was selected, so HTTP
 caches don't mis-cache an encoded body to a client that didn't
 ask for it.
 
-When `cache=True` is set, the per-path sibling-existence answer
-is memoised after the first lookup (the file set is deterministic
-for the lifetime of the server).  When `cache=False`, sibling
-existence is rechecked on every request.
+When `cache=True` is set, which siblings exist is remembered per
+file, for up to 256 files, and rechecked after `BB_STATIC_STAT_TTL_S`;
+a sibling added later is served from then on.  When `cache=False`,
+sibling existence is rechecked on every request.
 
 ### Range requests (RFC 9110 §14)
 

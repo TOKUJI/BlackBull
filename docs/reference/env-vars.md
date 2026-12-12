@@ -152,7 +152,7 @@ or drop to `INFO` to surface the rate-limit summary records.
 <!-- generated: Static files -->
 | Variable | Default | Controls |
 |---|---|---|
-| `BB_STATIC_STAT_TTL_S` | `1.0` | Seconds between cached-body validations in `StaticFiles`. Requests still stat the target; its changed body may remain cached until the TTL expires. `0` validates each request. Applies only with `cache=True`, separately in each worker. |
+| `BB_STATIC_STAT_TTL_S` | `1.0` | Seconds between cached-body validations in `StaticFiles`, and between its checks for precompressed siblings. Requests still stat the target; its changed body may remain cached until the TTL expires. `0` validates each request. Applies only with `cache=True`, separately in each worker. |
 <!-- /generated -->
 
 ## HTTP/2 internals
