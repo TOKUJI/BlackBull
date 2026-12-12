@@ -13,15 +13,20 @@ The three cover the three distinct handshake shapes that exist in the tree:
 - ``translation_hub.py`` — an object handler with unrelated middleware.
 - ``ChatServer`` — custom auth middleware rejects with a close code before
   the handler, which accepts on its own channel; the session cookie behind
-  that auth is checked over HTTP too.
+  that auth is checked against the real server.
 """
 import importlib.util
+import json
 import pathlib
+import ssl
 import sys
 
+import httpx
 import pytest
+import websockets
 
 from blackbull.testing import TestClient, WebSocketDisconnect
+from tests.harness import served
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXAMPLES = REPO_ROOT / 'examples'
@@ -130,23 +135,32 @@ def test_example_chatserver_rejects_an_unauthenticated_socket(chatserver):
     assert excinfo.value.code == 4401
 
 
-def test_example_chatserver_session_cookie_opens_and_logout_closes(chatserver):
-    with TestClient(chatserver, base_url='https://testserver') as client:
-        assert client.get('/chat').headers['location'] == '/'
-        login = client.post('/login', json={'username': 'ann', 'method': 'websocket'})
-        assert login.status_code == 200
-        assert client.get('/chat').status_code == 200
-        assert client.post('/send', json={'message': 'hi'}).status_code == 200
-        cookie = client.cookies['session']
-        with client.websocket_connect('/ws', cookies={'session': cookie}):
-            pass
+@pytest.mark.asyncio
+async def test_example_chatserver_session_cookie_opens_and_logout_closes(chatserver):
+    async with served(chatserver, tls=True) as server:
+        host = f'127.0.0.1:{server.server.port}'
 
-        client.cookies.delete('session')
-        client.cookies.set('session', cookie[:-1] + ('0' if cookie[-1] != '0' else '1'))
-        assert client.get('/chat').headers['location'] == '/'
-        client.cookies.delete('session')
-        client.cookies.set('session', cookie)
+        def browser(**kwargs):
+            return httpx.AsyncClient(base_url=f'https://{host}', verify=False, **kwargs)
 
-        assert client.post('/logout').status_code == 200
-        assert client.get('/chat').headers['location'] == '/'
-        assert client.post('/send', json={'message': 'hi'}).status_code == 401
+        async with browser() as client:
+            assert (await client.get('/chat')).headers['location'] == '/'
+            login = await client.post('/login', json={'username': 'ann', 'method': 'websocket'})
+            assert login.status_code == 200
+            assert (await client.get('/chat')).status_code == 200
+            assert (await client.post('/send', json={'message': 'hi'})).status_code == 200
+            cookie = client.cookies['session']
+
+            tls = ssl.create_default_context()
+            tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE
+            async with websockets.connect(f'wss://{host}/ws', ssl=tls,
+                                          additional_headers={'cookie': f'session={cookie}'}) as ws:
+                assert json.loads(await ws.recv())['type'] == 'history'
+
+            forged = cookie[:-1] + ('0' if cookie[-1] != '0' else '1')
+            async with browser(cookies={'session': forged}) as forger:
+                assert (await forger.get('/chat')).headers['location'] == '/'
+
+            assert (await client.post('/logout')).status_code == 200
+            assert (await client.get('/chat')).headers['location'] == '/'
+            assert (await client.post('/send', json={'message': 'hi'})).status_code == 401
