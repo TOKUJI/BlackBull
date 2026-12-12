@@ -232,6 +232,9 @@ def test_a_default_breaking_its_constraint_fails_at_registration():
             return "ok"
 
 
+PositiveId = Annotated[int, Gt(0)]
+
+
 @pytest.mark.asyncio
 async def test_constraints_survive_an_unresolvable_annotation():
     app = BlackBull()
@@ -240,12 +243,17 @@ async def test_constraints_survive_an_unresolvable_annotation():
     async def resolved(conn: "Undefined", item_id: Annotated[int, Gt(0)]):  # noqa: F821
         return "ok"
 
+    @app.route(path="/alias/{item_id:int}")
+    async def aliased(conn: "Undefined", item_id: "PositiveId"):  # noqa: F821
+        return "ok"
+
     async with served(app) as server, httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{server.server.port}") as c:
         assert (await c.get("/a/0")).status_code == 422
+        assert (await c.get("/alias/0")).status_code == 422
     with pytest.raises(TypeError, match="item_id"):
         @BlackBull().route(path="/b/{item_id:int}")
-        async def unresolved(conn: "Undefined", item_id: "Annotated[int, Gt(0)]"):  # noqa: F821
+        async def unresolved(conn: "Undefined", item_id: "Annotated[int, Missing(0)]"):  # noqa: F821
             return "ok"
 
 

@@ -847,15 +847,21 @@ def _parameter_constraints(fn, names) -> dict[str, tuple]:
     try:
         hints = typing.get_type_hints(fn, include_extras=True)
     except (NameError, AttributeError, TypeError, SyntaxError):
-        # Another annotation does not resolve: read these one by one, and
+        # Another annotation does not resolve: resolve these one by one, and
         # refuse a constraint left as text rather than skip it.
         hints = {}
         for name in names:
             ann = params[name].annotation if name in params else None
-            if isinstance(ann, str) and 'Annotated' in ann:
-                raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
-                                f"of parameter {name!r}, so its constraints would go "
-                                f"unenforced") from None
+            if isinstance(ann, str):
+                one = types.SimpleNamespace(__annotations__={name: ann},
+                                            __globals__=getattr(fn, '__globals__', {}))
+                try:
+                    ann = typing.get_type_hints(one, include_extras=True)[name]
+                except (NameError, AttributeError, TypeError, SyntaxError):
+                    if 'Annotated' in ann:
+                        raise TypeError(f"handler {fn.__name__!r}: cannot resolve the "
+                                        f"annotation of parameter {name!r}, so its "
+                                        f"constraints would go unenforced") from None
             hints[name] = ann
     out = {}
     for name in names:
