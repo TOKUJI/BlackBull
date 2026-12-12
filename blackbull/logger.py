@@ -15,7 +15,7 @@ from inspect import iscoroutinefunction
 from copy import copy
 from typing import Literal
 
-from .env import is_set, read_setting
+from .env import Settings, is_set, read_setting
 
 
 def log(fn):
@@ -373,6 +373,19 @@ def setup_async_logging(
     )
     _listener.start()
     _log_queue = log_queue
+
+
+def setup_serving_logging(cfg: Settings) -> None:
+    """Set up a serving process's logging from *cfg*, before its loop starts."""
+    if cfg.async_logging:
+        setup_async_logging(
+            log_format=cfg.log_format,
+            syslog_addr=cfg.log_syslog_addr,
+            batch_size=cfg.log_batch_size,
+            batch_timeout_ms=cfg.log_batch_timeout_ms,
+            log_file=cfg.log_file,
+        )
+    configure_access_log(cfg.access_log)
 
 
 def configure_access_log(enabled: bool) -> None:

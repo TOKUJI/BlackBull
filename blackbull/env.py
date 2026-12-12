@@ -287,7 +287,7 @@ class Settings:
     _section = 'Logging'
     access_log: bool = setting(
         'BB_ACCESS_LOG', True, config=('logging', 'access_log'), section=_section,
-        doc='Emit one record on the `blackbull.access` logger per completed request.  Set to `0` to skip access-log formatting (useful during benchmarks).  Set explicitly to `1`, serving prints the records to stderr when no logging is configured for them.')
+        doc='Emit one record on the `blackbull.access` logger per completed request.  Set to `0` to skip access-log formatting (useful during benchmarks).  When set explicitly to `1`, serving prints them to stderr if no logging is configured for them.')
     async_logging: bool = setting(
         'BB_ASYNC_LOGGING', True, config=('logging', 'async_logging'), section=_section,
         doc='Install a `QueueHandler` on the `blackbull` logger so `logger.debug/info` calls from the event loop are non-blocking.')

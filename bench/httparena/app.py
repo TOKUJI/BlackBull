@@ -196,11 +196,6 @@ def _parse_args():
 if __name__ == '__main__':
     args = _parse_args()
     os.environ.setdefault('BB_ACCESS_LOG', '0')
-    # BB_ACCESS_LOG=1 wires the async queue handler per worker, but not the
-    # level; without this the default WARNING drops the INFO access records.
-    if os.environ.get('BB_ACCESS_LOG', '0') not in ('0', '', 'false', 'False'):
-        import logging as _logging
-        _logging.getLogger('blackbull.access').setLevel(_logging.INFO)
     if args.cert and args.key:
         app.run(port=args.port, certfile=args.cert, keyfile=args.key,
                 workers=args.workers)
