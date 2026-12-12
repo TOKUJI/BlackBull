@@ -15,6 +15,7 @@ The three cover the three distinct handshake shapes that exist in the tree:
   the handler, which accepts on its own channel; the session cookie behind
   that auth is checked against the real server.
 """
+import asyncio
 import importlib.util
 import json
 import pathlib
@@ -155,7 +156,7 @@ async def test_example_chatserver_session_cookie_opens_and_logout_closes(chatser
             tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE
             async with websockets.connect(f'wss://{host}/ws', ssl=tls,
                                           additional_headers={'cookie': f'session={cookie}'}) as ws:
-                assert json.loads(await ws.recv())['type'] == 'history'
+                assert json.loads(await asyncio.wait_for(ws.recv(), 5))['type'] == 'history'
 
             forged = cookie[:-1] + ('0' if cookie[-1] != '0' else '1')
             async with browser(cookies={'session': forged}) as forger:
