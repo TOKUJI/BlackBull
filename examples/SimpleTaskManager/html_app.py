@@ -35,7 +35,7 @@ async def require_user(conn, receive, send, call_next):
 
 def create_app():
     app = BlackBull()
-    SessionExtension(app, secure=os.environ.get("BLACKBULL_ENV") != "development", max_age=3600)
+    SessionExtension(app, secure=os.environ.get("BLACKBULL_ENV", "").lower() != "development", max_age=3600)
     app.static("/static", ROOT / "static")
     forms = app.group(middlewares=[protect_form])
     tasks = app.group(middlewares=[require_user, protect_form])

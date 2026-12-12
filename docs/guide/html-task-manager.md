@@ -23,3 +23,5 @@ In development the app serves `/static/tasks.css`. For deployment, terminate
 HTTPS at the reverse proxy, serve `/static/` from
 `examples/SimpleTaskManager/static/`, and forward other requests to the app.
 Use production mode and a persistent session secret shared by all workers.
+The session lives in a signed cookie: signing out deletes it from the browser,
+but a copy stays valid until it expires (one hour here).

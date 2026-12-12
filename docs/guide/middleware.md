@@ -292,7 +292,7 @@ deprecated in 0.38 and **removed in 0.54.0**.
 Migration is a one-line swap:
 
 ```python
-# pip install blackbull-session
+# pip install "blackbull-session>=0.3.0"
 from blackbull_session import SessionExtension
 
 SessionExtension(app)                        # reads BB_SESSION_SECRET

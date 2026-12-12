@@ -49,7 +49,7 @@ metadata; reinstall an editable checkout after changing that version.
 ### Fixed
 
 - `Response`, `JSONResponse` and `RedirectResponse` accept an `int` status as
-  well as `HTTPStatus`, matching the other response types.
+  well as `HTTPStatus`, matching the other response types (BLA-737).
 
 ### Removed
 

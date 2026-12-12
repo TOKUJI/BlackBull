@@ -22,6 +22,8 @@ def test_html_task_flow(tmp_path, monkeypatch):
         def token(page):
             return re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
 
+        assert client.post("/login", data={"username": "reader",
+                                          "password": "test-password"}).status_code == 403
         assert client.post("/login", data={"csrf": token(login), "username": "reader",
                                           "password": "test-password"}).status_code == 303
         page = client.get("/")
