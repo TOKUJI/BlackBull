@@ -1,4 +1,4 @@
-"""Dataclass binding shared by JSON bodies, HTML forms and query parameters."""
+"""Dataclass binding for JSON bodies and HTML forms, and the query-parameter coercers."""
 import dataclasses
 import math
 import operator
@@ -139,7 +139,7 @@ def _pass(value, path, errors):
 
 _MESSAGES = {str: 'must be a string', int: 'must be an integer',
              float: 'must be a number', bool: 'must be a boolean'}
-# {from a form: {annotation: convert}}; JSON values must already have the type.
+# {from a form: {annotation: convert}}
 _SCALARS = {
     False: {str: _exact(str), int: _exact(int), float: _json_float, bool: _exact(bool)},
     True: {kind: _parsed(kind) for kind in _MESSAGES},
