@@ -10,7 +10,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 import typing
-from typing import Any, Callable, NamedTuple, Tuple, Type, Optional, Union, get_args, get_origin
+from typing import Any, Callable, NamedTuple, Tuple, Type, Optional
 from functools import wraps, partial
 from http import HTTPStatus, HTTPMethod
 import json
@@ -23,7 +23,8 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import _QUERY_COERCERS, _bind_model, _plan
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _param_constraints,
+                         _plan, _tests, _unwrap_optional)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -329,19 +330,17 @@ class _RequestBodyError(HTTPException):
     """The transport rejected the request body during a read."""
 
 
-class UnprocessableQuery(HTTPException):
+class UnprocessableQuery(ValidationError):
     """RFC 10008 §2.2 — a well-formed QUERY whose contents cannot be processed.
 
     Raise this from a QUERY handler when the request media type was accepted
-    (so 400/415 do not apply) but the query itself is semantically invalid —
-    references an unknown field, violates a constraint, etc.  The dispatcher
-    answers ``422 Unprocessable Content`` and, being an [`HTTPException`][]
-    subclass, it flows through the normal error-router path and quiet 4xx
-    logging.
+    (so 400/415 do not apply) but the query itself is semantically invalid.
+    It is answered like any [`ValidationError`][blackbull.ValidationError]:
+    ``422 {"errors": {"": detail}}``.
     """
 
     def __init__(self, detail: str = ''):
-        super().__init__(HTTPStatus.UNPROCESSABLE_ENTITY, detail)
+        super().__init__({'': detail or 'unprocessable query'})
 
 
 @dataclass
@@ -547,16 +546,6 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
 # Simplified-handler parameter classification
 # ---------------------------------------------------------------------------
 
-def _unwrap_optional(ann: Any) -> Any:
-    """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
-    origin = get_origin(ann)
-    if origin is Union or origin is types.UnionType:
-        non_none = [a for a in get_args(ann) if a is not type(None)]
-        if len(non_none) == 1:
-            return non_none[0]
-    return ann
-
-
 class _QuerySpec(NamedTuple):
     """Registration-time plan for one query parameter."""
     name: str
@@ -704,6 +693,23 @@ _QUERY, _CONN, _PATH, _BODY, _DATACLASS, _WS = (
 _WS_PARAM_NAMES = frozenset({'ws', 'websocket'})
 
 
+def _annotations(fn, include_extras: bool = False) -> dict:
+    """*fn*'s parameter annotations, each resolved on its own so one that
+    does not resolve (left as written) leaves the others usable."""
+    globalns = getattr(inspect.unwrap(fn), '__globals__', {})
+    out = {}
+    for n, p in inspect.signature(fn).parameters.items():
+        out[n] = p.annotation
+        if p.annotation is inspect.Parameter.empty:
+            continue
+        one = types.SimpleNamespace(__annotations__={n: p.annotation}, __globals__=globalns)
+        try:
+            out[n] = typing.get_type_hints(one, include_extras=include_extras)[n]
+        except Exception:
+            pass  # unresolvable: keep it as written for the caller to judge
+    return out
+
+
 def _param_plan(fn, path_param_names: set = frozenset(), *,
                 websocket: bool = False) -> tuple[tuple, ...]:
     """Classify parameters once at registration as ``(name, kind, payload)``;
@@ -720,16 +726,7 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
 
     what = 'WebSocket handler' if websocket else 'Simplified handler'
     params = inspect.signature(fn).parameters
-    annotations = {n: p.annotation for n, p in params.items()}
-    # Resolve PEP 563 / string-form annotations once, so the binder can rely
-    # on real types in its isinstance calls.
-    try:
-        resolved_hints = typing.get_type_hints(fn)
-        for n in annotations:
-            if n in resolved_hints:
-                annotations[n] = resolved_hints[n]
-    except Exception:
-        pass  # unresolved forward refs / bad annotations → keep the raw annotations.
+    annotations = _annotations(fn)
 
     plan: list[tuple] = []
     for name, p in params.items():
@@ -776,7 +773,8 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"{what} {fn.__name__!r}: parameter {name!r} is reserved for "
                     f"{owner} and cannot carry a Depends default — rename the "
                     f"parameter.")
-            plan.append((name, kind, None if bare else ann))
+            plan.append((name, kind, None if bare else
+                         _unwrap_optional(ann) if kind is _ParamKind.PATH else ann))
         elif is_dep:
             plan.append((name, _ParamKind.DEPENDS, default))
         elif not websocket and (ann is _Conn or (name == 'request' and bare)):
@@ -837,9 +835,41 @@ class _Unbound(Exception):
         self.http = http
 
 
-def _binder(plan: tuple, has_query: bool, fn_name: str):
-    """``bind(conn, ws)``: the handler's keyword arguments for *plan*, which
-    holds neither the body nor Depends."""
+def _parameter_constraints(fn, names) -> dict[str, tuple]:
+    """Constraints of *fn*'s parameters among *names* (query and path).
+
+    A default must satisfy its own constraints, so a binder may check every
+    bound value without knowing which were sent.
+    """
+    params = inspect.signature(fn).parameters
+    hints = _annotations(fn, include_extras=True)
+    out = {}
+    for name in names:
+        ann = hints.get(name)
+        if isinstance(ann, str) and 'Annotated' in ann:
+            raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
+                            f"of parameter {name!r}, so its constraints would go "
+                            f"unenforced")
+        constraints = _param_constraints(ann)
+        if not constraints:
+            continue
+        default = params[name].default if name in params else None
+        if default is not inspect.Parameter.empty and default is not None:
+            message = _checker(constraints)(default)
+            if message is not None:
+                raise TypeError(f"handler {fn.__name__!r}: default {default!r} of "
+                                f"parameter {name!r} breaks its constraint: {message}")
+        out[name] = constraints
+    return out
+
+
+def _binder(plan: tuple, has_query: bool, fn):
+    """``bind(conn, ws)``: *fn*'s keyword arguments for *plan*, which holds
+    neither the body nor Depends.  A value breaking an annotated constraint
+    is refused with a 422."""
+    fn_name = fn.__name__
+    constraints = _parameter_constraints(
+        fn, [name for name, kind, _ in plan if kind is _QUERY or kind is _PATH])
     query_specs = tuple((name, payload) for name, kind, payload in plan
                         if kind is _QUERY)
     # A non-ASCII parameter name keeps the full parser: its raw spelling is
@@ -895,7 +925,25 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
             else:  # unreachable: callers pass a plan without DEPENDS
                 raise AssertionError(f'unexpected param kind {kind!r} for {name!r}')
         return kwargs
-    return bind
+
+    if not constraints:
+        return bind
+    tests = tuple((name, holds, bound, message) for name, c in constraints.items()
+                  for holds, bound, message in _tests(c))
+
+    def checked(conn, ws) -> dict:
+        kwargs = bind(conn, ws)
+        errors = None
+        for name, holds, bound, message in tests:
+            value = kwargs[name]
+            if value is not None and not holds(value, bound):
+                errors = errors or {}
+                errors.setdefault(name, message)
+        if errors:
+            exc = ValidationError(errors)
+            raise _Unbound(f'parameters: {exc}', exc)
+        return kwargs
+    return checked
 
 
 async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack) -> dict:
@@ -941,7 +989,7 @@ def _adapt_websocket_handler(fn, path: str = ''):
             await fn(_WS(conn, receive, send))
         return _ws_wrapper
 
-    bind = _binder(bind_plan, has_query, fn.__name__)
+    bind = _binder(bind_plan, has_query, fn)
 
     @wraps(fn)
     async def _ws_plan_wrapper(conn, receive, send):
@@ -995,7 +1043,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None):
                 UserWarning, stacklevel=3)
 
     bind_plan, depends_plan, has_query, body = _split_plan(plan)
-    bind = _binder(bind_plan, has_query, fn.__name__) if bind_plan or body else None
+    bind = _binder(bind_plan, has_query, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
 

@@ -97,7 +97,9 @@ With `accept_query` set, BlackBull:
 
 Raise **`UnprocessableQuery`** from the handler for **422** when the media
 type was accepted but the query itself is semantically invalid (an unknown
-field, a violated constraint). All three statuses flow through the normal
+field, a violated constraint).  It is a
+[`ValidationError`](openapi.md#body-deserialization), answered
+`{"errors": {"": detail}}`.  All three statuses flow through the normal
 [error-handling](error-handling.md) path, so custom error handlers apply.
 Enforcement targets the QUERY method; other methods registered on the same
 route still receive the `Accept-Query` header but are not Content-Type-gated.
@@ -173,7 +175,9 @@ async def get_file(rest: str):   # rest may contain slashes
 
 Using `{id:int}` means a request to `/items/abc` returns 404 (the
 router doesn't match) rather than being routed in and then failing
-to convert.
+to convert.  A constraint such as `id: Annotated[int, Gt(0)]` takes the
+[annotated-types markers](openapi.md#body-deserialization) of a dataclass
+field; `/items/0` is then answered `422 {"errors": {"id": "must be greater than 0"}}`.
 
 ### URL reverse lookup
 
