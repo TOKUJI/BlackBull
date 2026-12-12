@@ -148,7 +148,7 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
     if tp is None or tp is type(None):
         return {'type': 'null'}
 
-    if typing.get_origin(tp) is typing.Annotated:  # before the lookup: metadata may be unhashable
+    if typing.get_origin(tp) is typing.Annotated:
         args = typing.get_args(tp)
         schema = _type_to_schema(args[0], _seen)
         for sub in schema.get('anyOf', [schema]):
@@ -164,7 +164,7 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
                     sub[keyword] = bound
         return schema
 
-    primitive = _PRIMITIVE_SCHEMAS.get(tp)
+    primitive = _PRIMITIVE_SCHEMAS.get(tp) if isinstance(tp, type) else None  # generics may be unhashable
     if primitive is not None:
         return dict(primitive)
 

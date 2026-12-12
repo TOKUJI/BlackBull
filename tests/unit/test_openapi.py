@@ -588,6 +588,7 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
         note: Annotated[str | None, MaxLen(5)] = None
         pair: tuple[int, str] = (0, '')
         label: Annotated[str, {'ui': 'Name'}] = ''
+        tags2: list[Annotated[str, {'ui': 'Tag'}]] = field(default_factory=list)
 
     app = BlackBull()
 
@@ -614,6 +615,7 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
     assert props['note'] == {'anyOf': [{'type': 'string', 'maxLength': 5}, {'type': 'null'}],
                              'default': None}
     assert props['label'] == {'type': 'string', 'default': ''}
+    assert props['tags2'] == {'type': 'array', 'items': {'type': 'string'}, 'default': []}
     assert props['pair'] == {'type': 'array', 'prefixItems': [{'type': 'integer'}, {'type': 'string'}],
                              'minItems': 2, 'maxItems': 2, 'default': [0, '']}
     errors = op['responses']['422']['content']['application/json']['schema']

@@ -170,7 +170,7 @@ def _converter(ann: Any, form: bool):
             return value
         return checked
 
-    scalar = _SCALARS[form].get(ann)
+    scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable
     if scalar is not None:
         return scalar
     if dataclasses.is_dataclass(ann) and not form:

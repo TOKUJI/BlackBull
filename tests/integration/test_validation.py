@@ -48,6 +48,7 @@ class Limits:
     scores: dict[str, int] = field(default_factory=dict)
     kind: Literal["a", "b"] = "a"
     label: Annotated[str, {"ui": "Name"}] = ""
+    tags: list[Annotated[str, {"ui": "Tag"}]] = field(default_factory=list)
 
 
 @dataclass
@@ -175,6 +176,8 @@ async def test_json_reports_every_field(client):
     ({"scores": {"x": 1}, "kind": "z"}, {"whole": 1, "ratio": 0.5, "flag": False, "pair": [0, ""]}),
     ({"scores": {"x": "1"}}, {"scores.x": "must be an integer"}),
     ({"scores": [1]}, {"scores": "must be an object"}),
+    ({"tags": ["a"]}, {"whole": 1, "ratio": 0.5, "flag": False, "pair": [0, ""]}),
+    ({"tags": [1]}, {"tags.0": "must be a string"}),
     ({"pair": [1]}, {"pair": "must have 2 items"}),
     ({"ratio": True}, {"ratio": "must be a number"}),
     ({"flag": 1}, {"flag": "must be a boolean"}),
