@@ -96,10 +96,15 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
             yield rule, getattr(m, rule[0])
 
 
+def _tests(checks: tuple) -> tuple:
+    """``(holds, bound, message)`` for each ``(rule, bound)`` of *checks*."""
+    return tuple((holds, bound, f'{message} {bound}')
+                 for (_attr, holds, message, _keyword), bound in checks)
+
+
 def _checker(checks: tuple) -> Callable[[Any], str | None]:
     """``check(value)``: the message of the first of *checks* that fails, or ``None``."""
-    tests = tuple((holds, bound, f'{message} {bound}')
-                  for (_attr, holds, message, _keyword), bound in checks)
+    tests = _tests(checks)
 
     def check(value):
         for holds, bound, message in tests:
@@ -110,12 +115,15 @@ def _checker(checks: tuple) -> Callable[[Any], str | None]:
 
 
 def _param_constraints(ann: Any) -> tuple:
-    """Constraints of a query or path parameter, with ``| None`` outside or inside ``Annotated``."""
-    if get_origin(ann) in (Union, types.UnionType):
+    """Constraints of a query or path parameter, through ``| None`` and nested ``Annotated``."""
+    origin = get_origin(ann)
+    if origin is Union or origin is types.UnionType:
         non_none = [a for a in get_args(ann) if a is not type(None)]
-        if len(non_none) == 1:
-            ann = non_none[0]
-    return tuple(_constraints(get_args(ann)[1:])) if get_origin(ann) is Annotated else ()
+        return _param_constraints(non_none[0]) if len(non_none) == 1 else ()
+    if origin is Annotated:
+        base, *metadata = get_args(ann)
+        return _param_constraints(base) + tuple(_constraints(metadata))
+    return ()
 
 
 def _exact(kind: type):

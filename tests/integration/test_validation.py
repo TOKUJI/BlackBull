@@ -102,7 +102,8 @@ def make_app():
                 "nickname": data.nickname, "consent": data.consent}
 
     @app.route(path="/items")
-    async def items(page: Annotated[int, Gt(0)] = 1, limit: Annotated[int, Le(100)] | None = None,
+    async def items(page: Annotated[int, Gt(0)] = 1,
+                    limit: Annotated[Annotated[int, Gt(0)] | None, Le(100)] = None,
                     q: Annotated[str, MaxLen(3)] = ""):
         return {"page": page, "limit": limit, "q": q}
 
@@ -247,10 +248,16 @@ async def test_constraints_survive_an_unresolvable_annotation():
     async def aliased(conn: "Undefined", item_id: "PositiveId"):  # noqa: F821
         return "ok"
 
+    @app.route(path="/bare/{item_id}")
+    async def bare(conn: "Undefined", item_id: "PositiveId"):  # noqa: F821
+        return "ok"
+
     async with served(app) as server, httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{server.server.port}") as c:
         assert (await c.get("/a/0")).status_code == 422
         assert (await c.get("/alias/0")).status_code == 422
+        assert (await c.get("/bare/1")).status_code == 200
+        assert (await c.get("/bare/0")).status_code == 422
     with pytest.raises(TypeError, match="item_id"):
         @BlackBull().route(path="/b/{item_id:int}")
         async def unresolved(conn: "Undefined", item_id: "Annotated[int, Missing(0)]"):  # noqa: F821
@@ -307,6 +314,7 @@ async def test_query_parameters_carry_constraints(client):
     assert (await client.get("/items")).json() == {"page": 1, "limit": None, "q": ""}
     assert await errors(await client.get("/items?page=0")) == {"page": "must be greater than 0"}
     assert await errors(await client.get("/items?limit=101")) == {"limit": "must be at most 100"}
+    assert await errors(await client.get("/items?limit=0")) == {"limit": "must be greater than 0"}
     assert await errors(await client.get("/items?q=abcd")) == {"q": "length must be at most 3"}
     assert await errors(await client.get("/items?page=0&q=abcd")) == {
         "page": "must be greater than 0", "q": "length must be at most 3"}

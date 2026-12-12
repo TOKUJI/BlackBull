@@ -633,7 +633,8 @@ def test_query_constraints_reach_the_spec(_spec_validator):
     app = BlackBull()
 
     @app.route(methods=HTTPMethod.GET, path='/items')
-    async def items(page: Annotated[int, Gt(0)] = 1, limit: Annotated[int, Le(100)] | None = None):
+    async def items(page: Annotated[int, Gt(0)] = 1,
+                    limit: Annotated[Annotated[int, Gt(0)] | None, Le(100)] = None):
         return {}
 
     @app.route(methods=HTTPMethod.GET, path='/plain')
@@ -648,7 +649,7 @@ def test_query_constraints_reach_the_spec(_spec_validator):
     op = spec['paths']['/items']['get']
     schemas = {p['name']: p['schema'] for p in op['parameters']}
     assert schemas == {'page': {'type': 'integer', 'exclusiveMinimum': 0},
-                       'limit': {'type': 'integer', 'maximum': 100}}
+                       'limit': {'type': 'integer', 'exclusiveMinimum': 0, 'maximum': 100}}
     assert '422' in op['responses']
     assert '422' not in spec['paths']['/plain']['get']['responses']
     item_op = spec['paths']['/items/{item_id}']['get']

@@ -23,7 +23,7 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _plan,
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _tests, _plan,
                          _param_constraints)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
@@ -341,7 +341,6 @@ class UnprocessableQuery(ValidationError):
 
     def __init__(self, detail: str = ''):
         super().__init__({'': detail or 'unprocessable query'})
-        self.detail = detail
 
 
 @dataclass
@@ -704,6 +703,23 @@ _QUERY, _CONN, _PATH, _BODY, _DATACLASS, _WS = (
 _WS_PARAM_NAMES = frozenset({'ws', 'websocket'})
 
 
+def _annotations(fn, include_extras: bool = False) -> dict:
+    """*fn*'s parameter annotations, each resolved on its own so one that
+    does not resolve (left as written) leaves the others usable."""
+    globalns = getattr(inspect.unwrap(fn), '__globals__', {})
+    out = {}
+    for n, p in inspect.signature(fn).parameters.items():
+        out[n] = p.annotation
+        if p.annotation is inspect.Parameter.empty:
+            continue
+        one = types.SimpleNamespace(__annotations__={n: p.annotation}, __globals__=globalns)
+        try:
+            out[n] = typing.get_type_hints(one, include_extras=include_extras)[n]
+        except Exception:
+            pass
+    return out
+
+
 def _param_plan(fn, path_param_names: set = frozenset(), *,
                 websocket: bool = False) -> tuple[tuple, ...]:
     """Classify parameters once at registration as ``(name, kind, payload)``;
@@ -720,16 +736,7 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
 
     what = 'WebSocket handler' if websocket else 'Simplified handler'
     params = inspect.signature(fn).parameters
-    annotations = {n: p.annotation for n, p in params.items()}
-    # Resolve PEP 563 / string-form annotations once, so the binder can rely
-    # on real types in its isinstance calls.
-    try:
-        resolved_hints = typing.get_type_hints(fn)
-        for n in annotations:
-            if n in resolved_hints:
-                annotations[n] = resolved_hints[n]
-    except Exception:
-        pass  # unresolved forward refs / bad annotations → keep the raw annotations.
+    annotations = _annotations(fn)
 
     plan: list[tuple] = []
     for name, p in params.items():
@@ -844,28 +851,15 @@ def _parameter_constraints(fn, names) -> dict[str, tuple]:
     bound value without knowing which were sent.
     """
     params = inspect.signature(fn).parameters
-    try:
-        hints = typing.get_type_hints(fn, include_extras=True)
-    except (NameError, AttributeError, TypeError, SyntaxError):
-        # Another annotation does not resolve: resolve these one by one, and
-        # refuse a constraint left as text rather than skip it.
-        hints = {}
-        for name in names:
-            ann = params[name].annotation if name in params else None
-            if isinstance(ann, str):
-                one = types.SimpleNamespace(__annotations__={name: ann},
-                                            __globals__=getattr(fn, '__globals__', {}))
-                try:
-                    ann = typing.get_type_hints(one, include_extras=True)[name]
-                except (NameError, AttributeError, TypeError, SyntaxError):
-                    if 'Annotated' in ann:
-                        raise TypeError(f"handler {fn.__name__!r}: cannot resolve the "
-                                        f"annotation of parameter {name!r}, so its "
-                                        f"constraints would go unenforced") from None
-            hints[name] = ann
+    hints = _annotations(fn, include_extras=True)
     out = {}
     for name in names:
-        constraints = _param_constraints(hints.get(name))
+        ann = hints.get(name)
+        if isinstance(ann, str) and 'Annotated' in ann:
+            raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
+                            f"of parameter {name!r}, so its constraints would go "
+                            f"unenforced")
+        constraints = _param_constraints(ann)
         if not constraints:
             continue
         default = params[name].default if name in params else None
@@ -943,16 +937,17 @@ def _binder(plan: tuple, has_query: bool, fn):
 
     if not constraints:
         return bind
-    checks = tuple((name, _checker(c)) for name, c in constraints.items())
+    tests = tuple((name, holds, bound, message) for name, c in constraints.items()
+                  for holds, bound, message in _tests(c))
 
     def checked(conn, ws) -> dict:
         kwargs = bind(conn, ws)
         errors = None
-        for name, check in checks:
+        for name, holds, bound, message in tests:
             value = kwargs[name]
-            if value is not None and (message := check(value)) is not None:
+            if value is not None and not holds(value, bound):
                 errors = errors or {}
-                errors[name] = message
+                errors.setdefault(name, message)
         if errors:
             exc = ValidationError(errors)
             raise _Unbound(f'parameters: {exc}', exc)
