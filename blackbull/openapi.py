@@ -72,47 +72,36 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _path_parameters(param_specs: dict[str, str]) -> list[dict]:
-    """Build the OpenAPI ``parameters`` list for a route's path placeholders."""
-    out = []
-    for name, spec in param_specs.items():
-        schema = _CONVERTER_SCHEMAS.get(spec, {'type': 'string'})
-        out.append({
-            'name': name,
-            'in': 'path',
-            'required': True,
-            'schema': schema,
-        })
-    return out
+def _parameters(handler, param_specs: dict[str, str]) -> list[dict]:
+    """``in: path`` then ``in: query`` entries for a route.
 
-
-def _query_parameters(handler, param_specs: dict[str, str]) -> list[dict]:
-    """Build ``in: query`` parameter entries for a simplified handler.
-
-    Minimal tier: name, schema from the annotation's scalar type,
-    ``required`` from default-presence.  Reuses the router's registration-time
-    classifier so this walk can never disagree with what the wrapper actually
-    resolves; ``Depends`` params are not request inputs and carry no entry.
-    Full-ASGI handlers (and anything the classifier rejects) emit nothing.
+    Reuses the router's registration-time classifier so the spec cannot
+    disagree with what the binder resolves.  A placeholder captured as text
+    takes the scalar type the binder coerces it to.  ``Depends`` params, and
+    every param of a full-ASGI handler or one the classifier rejects, carry
+    no entry.
     """
     from .router import _is_simplified_handler, _param_plan, _ParamKind
 
-    if not _is_simplified_handler(handler):
-        return []
-    try:
-        plan = _param_plan(handler, set(param_specs))
-    except (TypeError, ValueError):
-        return []
+    plan: tuple = ()
+    if _is_simplified_handler(handler):
+        try:
+            plan = _param_plan(handler, set(param_specs))
+        except (TypeError, ValueError):
+            pass  # registration refuses such a handler
+    coerced = {name: _PRIMITIVE_SCHEMAS[payload] for name, kind, payload in plan
+               if kind is _ParamKind.PATH and isinstance(payload, type)
+               and payload in _PRIMITIVE_SCHEMAS}
     out = []
+    for name, spec in param_specs.items():
+        schema = _CONVERTER_SCHEMAS.get(spec, {'type': 'string'})
+        if schema == {'type': 'string'} and name in coerced:
+            schema = coerced[name]
+        out.append({'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)})
     for name, kind, payload in plan:
-        if kind is not _ParamKind.QUERY:
-            continue
-        out.append({
-            'name': name,
-            'in': 'query',
-            'required': payload.required,
-            'schema': _type_to_schema(payload.type),
-        })
+        if kind is _ParamKind.QUERY:
+            out.append({'name': name, 'in': 'query', 'required': payload.required,
+                        'schema': _type_to_schema(payload.type)})
     return out
 
 
@@ -339,14 +328,14 @@ def _operation(handler, param_specs: dict[str, str],
     if description:
         op['description'] = description
 
-    params = _path_parameters(param_specs) + _query_parameters(handler, param_specs)
+    params = _parameters(handler, param_specs)
     try:
         constraints = _parameter_constraints(handler, [p['name'] for p in params])
     except TypeError:
         constraints = {}  # registration already refused this handler
     for p in params:
         if p['name'] in constraints:
-            p['schema'] = _constrained(dict(p['schema']), constraints[p['name']])
+            p['schema'] = _constrained(p['schema'], constraints[p['name']])
     if params:
         op['parameters'] = params
 

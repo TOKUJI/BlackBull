@@ -33,7 +33,7 @@ and the docs page.
 | Source | Mapped to |
 |---|---|
 | Route template (`/items/{item_id:int}`) | OpenAPI path (`/items/{item_id}`) with a `parameters` entry |
-| Path-param converter (`int` / `str` / `uuid` / `path`) | Path-parameter `schema` (see [Typed routes](routing.md#typed-routes)) |
+| Path-param converter (`int` / `str` / `uuid` / `path`) | Path-parameter `schema` (see [Typed routes](routing.md#typed-routes)); a text placeholder takes the handler's scalar annotation, e.g. `item_id: int` → `integer` |
 | HTTP methods on the route | Operation objects under the path |
 | Handler docstring — first line | Operation `summary` |
 | Handler docstring — rest | Operation `description` |

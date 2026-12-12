@@ -66,6 +66,9 @@ metadata; reinstall an editable checkout after changing that version.
 - The ChatServer example sets its session cookie again: it now uses
   blackbull-session's `SessionExtension`, so it needs `BB_SESSION_SECRET` and
   the `examples` extra (BLA-737).
+- A path parameter annotated `T | None` is coerced like `T`, and OpenAPI gives
+  a text placeholder such as `{item_id}` the handler's scalar type instead of
+  `string` (BLA-720).
 
 ### Removed
 
