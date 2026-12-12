@@ -10,8 +10,6 @@ from functools import partial
 from http import HTTPStatus
 from typing import Annotated, Any, NamedTuple, Union, get_args, get_origin
 
-import annotated_types as at
-
 from .errors import HTTPException
 
 
@@ -67,16 +65,16 @@ def _is_multiple(value, step) -> bool:
     return math.isfinite(quotient) and math.isclose(quotient, round(quotient), rel_tol=4 * sys.float_info.epsilon, abs_tol=1e-9)
 
 
-# annotated-types marker -> (attribute, holds, message, JSON Schema keyword).
+# annotated-types marker class name -> (attribute, holds, message, JSON Schema keyword).
 # 'min'/'max' become minLength, minItems or minProperties by the schema's type.
 _RULES = {
-    at.Gt: ('gt', operator.gt, 'must be greater than', 'exclusiveMinimum'),
-    at.Ge: ('ge', operator.ge, 'must be at least', 'minimum'),
-    at.Lt: ('lt', operator.lt, 'must be less than', 'exclusiveMaximum'),
-    at.Le: ('le', operator.le, 'must be at most', 'maximum'),
-    at.MultipleOf: ('multiple_of', _is_multiple, 'must be a multiple of', 'multipleOf'),
-    at.MinLen: ('min_length', lambda v, n: len(v) >= n, 'length must be at least', 'min'),
-    at.MaxLen: ('max_length', lambda v, n: len(v) <= n, 'length must be at most', 'max'),
+    'Gt': ('gt', operator.gt, 'must be greater than', 'exclusiveMinimum'),
+    'Ge': ('ge', operator.ge, 'must be at least', 'minimum'),
+    'Lt': ('lt', operator.lt, 'must be less than', 'exclusiveMaximum'),
+    'Le': ('le', operator.le, 'must be at most', 'maximum'),
+    'MultipleOf': ('multiple_of', _is_multiple, 'must be a multiple of', 'multipleOf'),
+    'MinLen': ('min_length', lambda v, n: len(v) >= n, 'length must be at least', 'min'),
+    'MaxLen': ('max_length', lambda v, n: len(v) <= n, 'length must be at most', 'max'),
 }
 def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
     """``(rule, bound)`` for each annotated-types marker in ``Annotated`` metadata.
@@ -84,11 +82,15 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
     Other metadata is ignored; an annotated-types marker without a rule raises
     ``TypeError`` rather than going unenforced.
     """
+    at = sys.modules.get('annotated_types')
+    if at is None:  # no marker exists before its module is imported
+        return
     for m in metadata:
         if isinstance(m, at.GroupedMetadata):
             yield from _constraints(m)
         elif isinstance(m, at.BaseMetadata):
-            rule = _RULES.get(type(m))
+            kind = type(m).__name__
+            rule = _RULES.get(kind) if getattr(at, kind, None) is type(m) else None
             if rule is None:
                 raise TypeError(f'unsupported constraint {m!r}')
             yield rule, getattr(m, rule[0])
