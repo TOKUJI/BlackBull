@@ -64,6 +64,7 @@ class Signup:
     newsletter: bool = False
     nickname: str | None = None
     consent: Annotated[bool, "checkbox"] = True
+    height: float = 1.0
 
     def __post_init__(self):
         if self.name == "root":
@@ -239,6 +240,9 @@ async def test_form_error_keeps_values_and_field_errors(client):
     assert (await client.post("/form", data={"name": "ann"})).json()["errors"] == {"age": "required"}
     assert (await client.post("/form", data={"name": "a", "age": "1", "newsletter": "maybe"})).json()[
         "errors"] == {"newsletter": "must be a boolean"}
+    for height in ("nan", "inf", "1e999"):
+        assert (await client.post("/form", data={"name": "a", "age": "1", "height": height})).json()[
+            "errors"] == {"height": "must be a number"}
 
 
 @pytest.mark.asyncio

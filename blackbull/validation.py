@@ -120,10 +120,14 @@ def _parsed(kind: type):
 
     def convert(value, path, errors):
         try:
-            return coerce(value)
+            result = coerce(value)
+            valid = kind is not float or math.isfinite(result)  # as strict as _json_float
         except ValueError:
-            errors[path] = _MESSAGES[kind]
-            return _INVALID
+            valid = False
+        if valid:
+            return result
+        errors[path] = _MESSAGES[kind]
+        return _INVALID
     return convert
 
 

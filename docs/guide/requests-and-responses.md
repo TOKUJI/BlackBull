@@ -362,7 +362,8 @@ except ValidationError as exc:
     return render("restock.html", values=exc.values, errors=exc.errors)
 ```
 
-Values are parsed like [query parameters](#query-parameters), an absent
+Values are parsed like [query parameters](#query-parameters) (a `float`
+must also be finite, as in JSON), an absent
 `bool` field (an unchecked checkbox) is `False` whatever its default, an empty optional field is `None`,
 and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int`, `float`,
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
