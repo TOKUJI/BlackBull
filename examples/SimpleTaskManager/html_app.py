@@ -9,7 +9,14 @@ from pathlib import Path
 from blackbull_session import SessionExtension, csrf_token, protect_form
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from blackbull import BlackBull, Listener, RedirectResponse, Response, Tcp
+from blackbull import (
+    BlackBull,
+    Listener,
+    RedirectResponse,
+    Response,
+    Tcp,
+    ValidationError,
+)
 
 from . import db
 
@@ -71,16 +78,15 @@ def create_app():
         return page(conn, "tasks.html", q=q, rows=matches)
 
     async def save(conn, task_id):
-        form = await conn.form()
-        title = form.get("title", "").strip()
-        completed = "completed" in form
-        if not title:
+        try:
+            task = await conn.form(db.TaskCreate if task_id is None else db.TaskEdit)
+        except ValidationError as exc:
             return page(conn, "invalid.html", HTTPStatus.UNPROCESSABLE_ENTITY,
-                        task_id=task_id, title=form.get("title", ""), completed=completed)
+                        task_id=task_id, values=exc.values, errors=exc.errors)
         user = conn.state["session"]["user"]
         if task_id is None:
-            await db.create_task(user, title)
-        elif await db.update_task(user, task_id, title, completed) is None:
+            await db.create_task(user, task.title)
+        elif await db.update_task(user, task_id, task.title, task.completed) is None:
             return Response("Task not found", status=HTTPStatus.NOT_FOUND)
         return redirect("/")
 

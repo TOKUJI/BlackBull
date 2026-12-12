@@ -3,15 +3,19 @@
 ASGI scopes exist only at compatibility boundaries. Keep conversion fields
 in _CONNECTION_FIELDS; state and extensions remain shared after conversion.
 """
+import builtins
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, NamedTuple
+from typing import Any, AsyncIterator, Callable, NamedTuple, TypeVar, overload
 from urllib.parse import parse_qsl
 
 from .headers import Headers
+from .validation import _bind_model
 from .native import NativeResponse, NativeWSMessage, raw_receive
 from .protocol.field_grammar import host_field_value, media_type, normalized_fields
 from .request import (read_body, stream_body, cookies_from_headers,
                       ClientDisconnected, _json_or_none)
+
+_T = TypeVar('_T')
 
 __all__ = ['Connection', 'ClientDisconnected', 'CONNECTION_STASH_KEY',
            'disconnected', 'mark_disconnected']
@@ -466,8 +470,21 @@ class Connection:
             self._query = {k: vs[-1] for k, vs in self.query_list.items()}
         return self._query
 
+    @overload
     async def form(self) -> dict[str, str]:
+        """The fields as strings."""
+
+    @overload
+    async def form(self, model: builtins.type[_T]) -> _T:
+        """The fields bound to *model*."""
+
+    async def form(self, model: builtins.type | None = None) -> Any:
         """``application/x-www-form-urlencoded`` body, parsed once and cached.
+
+        With a dataclass *model*, returns an instance built from the fields:
+        numbers are parsed, an absent ``bool`` is ``False``, an empty optional
+        field is ``None`` and unknown fields (a CSRF token) are ignored.
+        Anything else raises [`ValidationError`][blackbull.ValidationError].
 
         Reads the body through [`body`][], so a later [`json`][] /
         [`text`][] call reuses the cached bytes.  On a non-form
@@ -483,4 +500,6 @@ class Connection:
                 self._form = result
             else:
                 self._form = {}
-        return self._form
+        if model is None:
+            return self._form
+        return _bind_model(model, self._form, form=True)

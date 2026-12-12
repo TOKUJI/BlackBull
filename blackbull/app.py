@@ -5,6 +5,7 @@ modules they belong to: importing them from there would close an import cycle
 back to this one.
 """
 import functools
+import json
 from collections.abc import Awaitable, Callable, Iterable
 from http import HTTPStatus, HTTPMethod
 from pathlib import Path
@@ -17,6 +18,7 @@ from .event import Event, EventDispatcher, EventHooks
 from .event_aggregator import emit_scope_end, handler_event, request_received_event
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
+from .validation import ValidationError
 from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError
 from .request import ClientDisconnected
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
@@ -210,6 +212,12 @@ async def _default_error_handler(conn, receive, send):  # noqa: ARG001
     headers = []
     if allowed:
         headers.append((b'allow', ', '.join(allowed).upper().encode()))
+    if isinstance(exc, ValidationError):
+        body = json.dumps({'errors': exc.errors}).encode()
+        headers += [(b'content-type', b'application/json'),
+                    (b'content-length', str(len(body)).encode())]
+        await _emit_response(send, body, status, headers)
+        return
 
     tb_text = None
     if show_detail:

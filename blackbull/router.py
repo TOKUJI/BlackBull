@@ -20,7 +20,10 @@ import types
 from urllib.parse import parse_qsl, unquote_plus
 import uuid as _uuid
 import warnings
+
 from .di import Depends, _resolve_depends
+from .errors import HTTPException
+from .validation import _QUERY_COERCERS, _bind_model, _plan
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -322,22 +325,6 @@ class _AllMethods(tuple):
         return True
 
 
-class HTTPException(Exception):
-    """An exception carrying the HTTP status the dispatcher should report.
-
-    Raising this from a handler — or from the framework's own request-body
-    adapter — makes ``BlackBull._dispatch`` answer with ``status`` instead of
-    the generic 500, and (for 4xx) log it quietly as a client error rather
-    than dumping a server traceback.  ``detail`` is an optional
-    human-readable message surfaced in development-mode error pages.
-    """
-
-    def __init__(self, status: HTTPStatus, detail: str = ''):
-        super().__init__(detail or f'{int(status)} {status.phrase}')
-        self.status = status
-        self.detail = detail
-
-
 class _RequestBodyError(HTTPException):
     """The transport rejected the request body during a read."""
 
@@ -473,119 +460,16 @@ def _is_body_dataclass_annotation(ann: Any) -> bool:
     return ann is not inspect.Parameter.empty and dataclasses.is_dataclass(ann)
 
 
-def _coerce_value(ann: Any, value: Any) -> Any:
-    """Recursively coerce JSON-parsed *value* to match the Python annotation *ann*.
-
-    Handles dataclasses (constructed from dicts), ``list[T]`` / ``tuple[T, ...]``
-    (each element coerced), ``T | None`` (None passes through, otherwise coerced
-    to the non-None branch), and primitives (passed through verbatim — JSON's
-    own types align with Python's).
-
-    Anything not recognised is passed through; the caller may rely on the
-    dataclass's ``__init__`` to validate further.
-    """
-    if value is None:
-        return None
-    if dataclasses.is_dataclass(ann):
-        if not isinstance(value, dict):
-            raise TypeError(
-                f"Expected JSON object for {ann.__name__!r}, got "
-                f"{type(value).__name__}")
-        return _instantiate_dataclass(ann, value)
-
-    origin = get_origin(ann)
-    args = get_args(ann)
-
-    if origin is Union or origin is types.UnionType:
-        non_none = [a for a in args if a is not type(None)]
-        if len(non_none) == 1:
-            return _coerce_value(non_none[0], value)
-        # Multiple non-None branches: try each in order, keep the first
-        # that constructs cleanly.  Dataclass branches are tried first so
-        # that ``Cat | Dog`` doesn't get short-circuited by a primitive.
-        ordered = sorted(non_none, key=lambda a: 0 if dataclasses.is_dataclass(a) else 1)
-        for branch in ordered:
-            try:
-                return _coerce_value(branch, value)
-            except (TypeError, ValueError):
-                continue
-        raise TypeError(
-            f"Value {value!r} matches no branch of union {ann!r}")
-
-    if origin is list or origin is tuple:
-        # ``origin`` is itself the constructor (``list`` / ``tuple``); both
-        # accept an iterable of the element-coerced values.
-        item_t = args[0] if args else None
-        if not isinstance(value, list):
-            kind = 'array' if origin is list else 'array for tuple'
-            raise TypeError(
-                f"Expected JSON {kind}, got {type(value).__name__}")
-        return origin(_coerce_value(item_t, v) if item_t is not None else v
-                      for v in value)
-
-    if origin is dict:
-        v_t = args[1] if len(args) == 2 else None
-        if not isinstance(value, dict):
-            raise TypeError(
-                f"Expected JSON object, got {type(value).__name__}")
-        return {k: (_coerce_value(v_t, v) if v_t is not None else v)
-                for k, v in value.items()}
-
-    return value
-
-
-def _instantiate_dataclass(cls: Any, data: dict) -> Any:
-    """Construct *cls* (a dataclass) from a JSON-parsed ``dict``.
-
-    Resolves forward references via ``typing.get_type_hints`` and recurses
-    into dataclass / generic-container fields via [`_coerce_value`][].
-    Unknown keys raise ``TypeError`` rather than being silently dropped —
-    if a client sends ``{"titel": ...}`` we want them to know.
-    """
-    try:
-        hints = typing.get_type_hints(cls)
-    except Exception:
-        hints = {}
-
-    field_names = {f.name for f in dataclasses.fields(cls)}
-    unknown = set(data) - field_names
-    if unknown:
-        raise TypeError(
-            f"Unknown field(s) for {cls.__name__}: {sorted(unknown)}")
-
-    kwargs: dict = {}
-    for f in dataclasses.fields(cls):
-        if f.name not in data:
-            continue
-        annotation = hints.get(f.name, f.type)
-        kwargs[f.name] = _coerce_value(annotation, data[f.name])
-    return cls(**kwargs)
-
-
 def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
-    """Parse *raw* JSON and instantiate the dataclass *cls*, mapping any
-    client-input error to a 400.
-
-    Malformed JSON, a wrong top-level shape, unknown/missing fields, or a
-    field that fails type coercion are all *client* errors — they must surface
-    as ``400 Bad Request``, not a generic ``500``.  ``_instantiate_dataclass``
-    signals these with ``JSONDecodeError`` / ``TypeError`` / ``ValueError``,
-    which this wrapper re-raises as [`HTTPException`][].
-    """
+    """Malformed JSON is ``400``; JSON that does not fit *cls* is a ``422`` [`ValidationError`][]."""
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, int digit limit
         raise HTTPException(
             HTTPStatus.BAD_REQUEST,
             f'malformed JSON body for handler {handler_name!r}: {exc}',
         ) from exc
-    try:
-        return _instantiate_dataclass(cls, data)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            HTTPStatus.BAD_REQUEST,
-            f'request body does not match {getattr(cls, "__name__", cls)!r}: {exc}',
-        ) from exc
+    return _bind_model(cls, data, form=False)
 
 
 def _lookup_mro(handlers: dict, target_type: type):
@@ -662,33 +546,6 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
 # ---------------------------------------------------------------------------
 # Simplified-handler parameter classification
 # ---------------------------------------------------------------------------
-
-_QUERY_BOOL_STRINGS: dict[str, bool] = {
-    '1': True, 'true': True, 'yes': True, 'on': True,
-    '0': False, 'false': False, 'no': False, 'off': False,
-}
-
-
-def _coerce_query_bool(raw: str) -> bool:
-    try:
-        return _QUERY_BOOL_STRINGS[raw.lower()]
-    except KeyError:
-        raise ValueError(f'not a boolean: {raw!r}') from None
-
-
-def _identity_str(raw: str) -> str:
-    return raw
-
-
-# Scalar annotation → coercer for query params.  ``bool`` is the one that
-# cannot be the type itself: ``bool('false')`` is truthy, hence the table above.
-_QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
-    str: _identity_str,
-    int: int,
-    float: float,
-    bool: _coerce_query_bool,
-}
-
 
 def _unwrap_optional(ann: Any) -> Any:
     """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
@@ -962,6 +819,9 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
             f"Simplified handler {fn.__name__!r}: more than one parameter would "
             f"consume the request body.  Pick one of 'body' or a dataclass-typed "
             f"parameter, not both.")
+    for _, kind, ann in plan:
+        if kind in (_ParamKind.BODY, _ParamKind.DATACLASS) and _is_body_dataclass_annotation(ann):
+            _plan(ann, False)  # an unsupported constraint fails here, not per request
     return tuple(plan)
 
 

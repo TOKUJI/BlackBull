@@ -8,10 +8,29 @@ import asyncio
 import hashlib
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from blackbull import ValidationError
+
 DB_PATH = Path(__file__).parent / 'tasks.db'
+
+
+@dataclass
+class TaskCreate:
+    """A task's input, shared by the JSON API and the HTML forms."""
+    title: str
+
+    def __post_init__(self):
+        self.title = self.title.strip()
+        if not self.title:
+            raise ValidationError({'title': 'Title is required'})
+
+
+@dataclass
+class TaskEdit(TaskCreate):
+    completed: bool = False
 
 DEFAULT_USER = 'admin'
 DEFAULT_PASS = 'admin'

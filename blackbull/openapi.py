@@ -16,6 +16,7 @@ from typing import Any
 
 from .extension import Extension
 from .router import _AnyScheme
+from .validation import _constraints
 
 logger = logging.getLogger(__name__)
 from .utils import Scheme
@@ -34,6 +35,16 @@ _CONVERTER_SCHEMAS: dict[str, dict] = {
 # HTTP methods that conventionally carry a request body.  These get a
 # placeholder ``requestBody`` block.  GET / HEAD / DELETE / OPTIONS do not.
 _BODY_METHODS = frozenset({HTTPMethod.POST, HTTPMethod.PUT, HTTPMethod.PATCH})
+
+# What a ValidationError answers.
+_VALIDATION_RESPONSE = {
+    'description': 'Invalid fields, keyed by dotted path',
+    'content': {'application/json': {'schema': {
+        'type': 'object',
+        'properties': {'errors': {'type': 'object', 'additionalProperties': {'type': 'string'}}},
+        'required': ['errors'],
+    }}},
+}
 
 # Methods that OpenAPI considers operations on a path item.  We emit
 # only these; CONNECT and TRACE are valid HTTP but not OpenAPI operations.
@@ -137,7 +148,23 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
     if tp is None or tp is type(None):
         return {'type': 'null'}
 
-    primitive = _PRIMITIVE_SCHEMAS.get(tp)
+    if typing.get_origin(tp) is typing.Annotated:
+        args = typing.get_args(tp)
+        schema = _type_to_schema(args[0], _seen)
+        for sub in schema.get('anyOf', [schema]):
+            if sub.get('type') == 'null':
+                continue
+            for (_attr, _holds, _message, keyword), bound in _constraints(args[1:]):
+                if keyword in ('min', 'max'):
+                    noun = {'array': 'Items', 'object': 'Properties'}.get(sub.get('type'), 'Length')
+                    keyword += noun
+                if keyword in sub:  # every bound holds, so intersect rather than overwrite
+                    sub.setdefault('allOf', []).append({keyword: bound})
+                else:
+                    sub[keyword] = bound
+        return schema
+
+    primitive = _PRIMITIVE_SCHEMAS.get(tp) if isinstance(tp, type) else None  # generics may be unhashable
     if primitive is not None:
         return dict(primitive)
 
@@ -158,6 +185,10 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
         if has_none:
             sub.append({'type': 'null'})
         return {'anyOf': sub}
+
+    if origin is tuple and args and args[-1] is not Ellipsis:
+        return {'type': 'array', 'prefixItems': [_type_to_schema(a, _seen) for a in args],
+                'minItems': len(args), 'maxItems': len(args)}
 
     # list[X], tuple[X, ...]
     if origin is list or origin is tuple:
@@ -193,7 +224,7 @@ def _dataclass_to_schema(cls: Any, _seen: frozenset | None = None) -> dict:
     # field.type may be either a real class or a `from __future__ import
     # annotations`-style string.
     try:
-        hints = typing.get_type_hints(cls)
+        hints = typing.get_type_hints(cls, include_extras=True)
     except Exception:
         hints = {}
 
@@ -329,6 +360,9 @@ def _operation(handler, param_specs: dict[str, str],
         }
     else:
         op['responses'] = {'200': {'description': 'OK'}}
+    if method in _BODY_METHODS and body_type is not None:
+        op['responses']['400'] = {'description': 'Malformed JSON'}
+        op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op
 

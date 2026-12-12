@@ -390,6 +390,7 @@ for the full tutorial.
 | [`examples/translation_hub.py`](examples/translation_hub.py) | Protocol translation hub — MQTT → WebSocket, MQTT → SSE, REST → gRPC in one process |
 | [`examples/edge_inference.py`](examples/edge_inference.py) | Edge inference API server — SSE token streaming (browser demo included) + MQTT telemetry + `$share` work queue, dependency-free fake model |
 | [`examples/grpc_greeter.py`](examples/grpc_greeter.py) | Canonical gRPC Greeter speaking real protobuf — works with stock `grpcurl` / `grpcio` clients unmodified |
+| [`examples/restock.py`](examples/restock.py) | One validation rule behind an HTML form and a JSON API, with per-field errors and OpenAPI constraints |
 | [`examples/typed_routes_ok.py`](examples/typed_routes_ok.py) | `{param:converter}` syntax, `url_path_for` |
 | [`examples/fault_injection.py`](examples/fault_injection.py) | Every cell of the fault-injection grid — a broken client against a real server, a broken server against real clients (ours *and* httpx), and scenarios as JSON you can replay |
 | [`examples/PriorityExample/`](examples/PriorityExample/) | RFC 9218 priority hints via `conn.extensions['http.response.priority']` — echo and urgency-scaled work endpoints |

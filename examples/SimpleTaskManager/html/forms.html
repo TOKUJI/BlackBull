@@ -1,9 +1,9 @@
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
-{% macro editor(task_id=none, title='', completed=false, error=false) %}
+{% macro editor(task_id=none, title='', completed=false, error=none) %}
 <form method="post" action="/tasks{% if task_id %}/{{ task_id }}{% endif %}">
   {{ token() }}
   <label>Title <input name="title" value="{{ title }}" required></label>
-  {% if error %}<span role="alert">Title is required</span>{% endif %}
+  {% if error %}<span role="alert">{{ error }}</span>{% endif %}
   {% if task_id %}<label><input type="checkbox" name="completed"{% if completed %} checked{% endif %}> Completed</label>{% endif %}
   <button>{{ 'Save' if task_id else 'Add task' }}</button>
 </form>

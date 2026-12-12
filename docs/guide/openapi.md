@@ -203,34 +203,47 @@ works the same way.  A handler may have at most one body
 parameter; the router rejects two-body signatures at
 registration.
 
-Coercion rules:
+JSON values must already have the field's type: `"3"` and `true` are not
+an `int`, and an `int` is accepted for a `float`.  Nested dataclasses,
+`list[T]`, `tuple[T, ...]`, `tuple[T, U]`, `dict[str, T]` and `T | None` are walked;
+other annotations are passed through unchecked.
 
-| JSON shape | Constructs |
-|---|---|
-| `{"field": ...}` matching a `@dataclass` | the dataclass with that field populated |
-| nested `{...}` inside a field typed as another `@dataclass` | recursive construction |
-| array inside a field typed `list[T]` / `tuple[T, ...]` | each element coerced to `T` |
-| `null` inside a field typed `T \| None` | `None` |
-| primitive into `T \| U` | first union branch that constructs cleanly (dataclass branches tried first) |
+Constraints come from [annotated-types](https://github.com/annotated-types/annotated-types)
+markers and are enforced on input and emitted in the schema:
 
-Unknown JSON keys raise `TypeError` rather than being silently
-dropped — a client typo like `{"titel": ...}` should surface, not
-vanish.
+```python
+from typing import Annotated
+from annotated_types import Gt, Interval, MaxLen, MinLen
+
+@dataclass
+class Restock:
+    quantity: Annotated[int, Gt(0)]               # exclusiveMinimum: 0
+    percent: Annotated[int, Interval(ge=0, le=100)]
+    sku: Annotated[str, MinLen(1), MaxLen(16)]    # minLength / maxLength
+```
+
+`Gt`, `Ge`, `Lt`, `Le`, `MultipleOf`, `MinLen`, `MaxLen` and their grouped
+forms (`Interval`, `Len`) are supported; any other annotated-types marker
+raises `TypeError` (at registration for the body dataclass's own fields,
+otherwise on first use) rather than going unenforced.
+
+Malformed JSON is answered `400`.  JSON that does not fit the dataclass
+raises [`ValidationError`][blackbull.ValidationError], answered `422` with
+every failing field keyed by its dotted path:
+
+```json
+{"errors": {"lines.1.qty": "must be greater than 0", "titel": "unknown field"}}
+```
+
+Raise `ValidationError({"field": "message"})` from `__post_init__` for a
+rule that a marker cannot express; any other exception there is a server
+error.  The same dataclass can bind an HTML form
+with [`await conn.form(Restock)`](requests-and-responses.md#form-data).
 
 Handlers may also **return** a dataclass (or a list of
 dataclasses).  The adapter serializes it via
 `dataclasses.asdict` recursively, so the same model works on
 both ends of the wire.
-
-Errors propagate to the framework's error router:
-
-- Malformed JSON → `json.JSONDecodeError`
-- Missing required field / unknown field / type mismatch →
-  `TypeError`
-
-Register handlers via `@app.on_error(json.JSONDecodeError)` and
-`@app.on_error(TypeError)` to convert them to 400 / 422
-responses if the default 500 isn't what you want.
 
 !!! note "No external model library required"
     This works with the standard library's `dataclasses`.
@@ -247,8 +260,8 @@ responses if the default 500 isn't what you want.
 - **Tags / grouping.**  Operations are flat under their path;
   tag-based grouping in Swagger UI requires manual annotation
   today.
-- **Status-code variants.**  Every operation emits a single
-  `200: OK` response.  Distinguishing `201 Created` for POST,
+- **Status-code variants.**  Every operation emits `200: OK`, plus
+  `400` and `422` when it takes a dataclass body.  Distinguishing `201 Created` for POST,
   `204 No Content` for DELETE, etc. needs more cues than the
   return annotation alone.
 
@@ -256,6 +269,5 @@ responses if the default 500 isn't what you want.
 
 - [Routing — Typed routes](routing.md#typed-routes) — how path
   converters drive the OpenAPI path-parameter schemas.
-- [Error handling](error-handling.md) — turning the
-  `TypeError` / `JSONDecodeError` cases above into the response
-  codes that fit your API.
+- [Error handling](error-handling.md) — replacing the default
+  error responses.

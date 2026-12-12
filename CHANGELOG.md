@@ -39,12 +39,22 @@ metadata; reinstall an editable checkout after changing that version.
   login, search and CRUD with plain forms and no JavaScript, using
   blackbull-session 0.3.0 for sessions and CSRF protection. Install its
   dependencies with the `examples` extra (BLA-719, BLA-721, BLA-737).
+- `await conn.form(Model)` builds a dataclass from an HTML form under the same
+  rules as a dataclass JSON body. Fields can carry annotated-types constraints
+  (`Annotated[int, Gt(0)]`), which are enforced on both and emitted in OpenAPI.
+  `ValidationError` carries the per-field `errors` and the submitted `values`;
+  `examples/restock.py` shows one rule behind a form and a JSON API (BLA-720).
 
 ### Changed
 
 - With `cache=True`, `StaticFiles` remembers which precompressed siblings exist
   for at most 256 files and rechecks after `BB_STATIC_STAT_TTL_S`, so a sibling
   added while serving is picked up (BLA-741).
+- Dataclass JSON bodies are checked strictly: `"3"` or `true` for an `int`
+  field and `null` for a non-optional field are rejected. JSON that does not
+  fit the dataclass is answered `422 {"errors": {...}}` with every failing
+  field instead of `400`; malformed JSON is still `400`. `annotated-types` is
+  a new runtime dependency (BLA-720).
 
 ### Fixed
 

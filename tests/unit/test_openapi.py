@@ -570,3 +570,56 @@ class TestQueryParamEmission:
             return {}
 
         _spec_validator(self._spec_for(app))
+
+
+def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
+    from typing import Annotated
+
+    from annotated_types import Ge, Gt, Interval, Le, Lt, MaxLen, MinLen, MultipleOf
+
+    @dataclass
+    class Restock:
+        qty: Annotated[int, Gt(0), Le(10)]
+        floor: Annotated[int, Gt(10), Gt(0)] = 11
+        ratio: Annotated[float, Ge(0), Lt(1), MultipleOf(0.5)] = 0.0
+        pct: Annotated[int, Interval(ge=0, le=100)] = 0
+        sku: Annotated[str, MinLen(1), MaxLen(8)] = 'x'
+        tags: Annotated[list[str], MaxLen(3)] = field(default_factory=list)
+        note: Annotated[str | None, MaxLen(5)] = None
+        pair: tuple[int, str] = (0, '')
+        label: Annotated[str, {'ui': 'Name'}] = ''
+        tags2: list[Annotated[str, {'ui': 'Tag'}]] = field(default_factory=list)
+
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.POST, path='/restock')
+    async def restock(body: Restock):
+        return {}
+
+    @app.route(methods=HTTPMethod.POST, path='/raw')
+    async def raw(body: bytes):
+        return {}
+
+    spec = generate_spec(app)
+    op = spec['paths']['/restock']['post']
+    props = op['requestBody']['content']['application/json']['schema']['properties']
+    assert props['qty'] == {'type': 'integer', 'exclusiveMinimum': 0, 'maximum': 10}
+    assert props['ratio'] == {'type': 'number', 'minimum': 0, 'exclusiveMaximum': 1,
+                              'multipleOf': 0.5, 'default': 0.0}
+    assert props['floor'] == {'type': 'integer', 'exclusiveMinimum': 10,
+                              'allOf': [{'exclusiveMinimum': 0}], 'default': 11}
+    assert props['pct'] == {'type': 'integer', 'minimum': 0, 'maximum': 100, 'default': 0}
+    assert props['sku'] == {'type': 'string', 'minLength': 1, 'maxLength': 8, 'default': 'x'}
+    assert props['tags'] == {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 3,
+                             'default': []}
+    assert props['note'] == {'anyOf': [{'type': 'string', 'maxLength': 5}, {'type': 'null'}],
+                             'default': None}
+    assert props['label'] == {'type': 'string', 'default': ''}
+    assert props['tags2'] == {'type': 'array', 'items': {'type': 'string'}, 'default': []}
+    assert props['pair'] == {'type': 'array', 'prefixItems': [{'type': 'integer'}, {'type': 'string'}],
+                             'minItems': 2, 'maxItems': 2, 'default': [0, '']}
+    errors = op['responses']['422']['content']['application/json']['schema']
+    assert errors['properties']['errors'] == {
+        'type': 'object', 'additionalProperties': {'type': 'string'}}
+    assert '422' not in spec['paths']['/raw']['post']['responses']
+    _spec_validator(spec)

@@ -23,6 +23,7 @@ from .app import BlackBull, serve
 from .asgi_app import ASGIApp
 from .di import Depends
 from .router import RouteInfo, HTTPException, UnprocessableQuery, QUERY
+from .validation import ValidationError
 from .config import AppConfig
 from .headers import Headers
 from .request import (
@@ -50,7 +51,7 @@ __all__ = [
     # application + entry points
     'BlackBull', 'serve', 'AppConfig', 'ASGIApp',
     # routing
-    'RouteInfo', 'HTTPException', 'UnprocessableQuery', 'QUERY',
+    'RouteInfo', 'HTTPException', 'UnprocessableQuery', 'ValidationError', 'QUERY',
     # request side
     'Connection', 'Headers', 'read_body', 'read_json', 'read_text',
     'parse_cookies', 'cookies_from_headers', 'ClientDisconnected',
