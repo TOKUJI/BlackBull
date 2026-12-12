@@ -50,6 +50,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 - `Response`, `JSONResponse` and `RedirectResponse` accept an `int` status as
   well as `HTTPStatus`, matching the other response types (BLA-737).
+- The ChatServer example sets its session cookie again: it now uses
+  blackbull-session's `SessionExtension`, so it needs `BB_SESSION_SECRET` and
+  the `examples` extra (BLA-737).
 
 ### Removed
 
