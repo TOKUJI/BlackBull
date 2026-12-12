@@ -905,6 +905,12 @@ class BrokerActor(Actor):
 
     async def _deliver_retained(self, conn, session, topic_filter, qos, identifiers) -> None:
         self._reap_retained()
+        if '+' not in topic_filter and '#' not in topic_filter:
+            # Shared filters never get here (§4.8.2), so a plain filter names one topic.
+            retained = self._retained.get(topic_filter)
+            if retained is not None:
+                await self._deliver(conn, session, retained, qos, identifiers, retain=True)
+            return
         for topic, retained in list(self._retained.items()):
             if topic_matches_filter(topic, topic_filter):
                 await self._deliver(conn, session, retained, qos, identifiers, retain=True)
