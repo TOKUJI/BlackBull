@@ -11,7 +11,7 @@ import pytest
      "attr='path', scope_key='path', to_scope=1, from_scope=str"),
     ('blackbull.client.http1', '_PreparedRequest', ('head', 'body', 'declared'),
      "head=b'head', body=b'body', declared=4", "head=b'head', body=1, declared=4"),
-    ('blackbull.router', '_QuerySpec', ('name', 'type', 'coercer', 'required', 'default'),
+    ('blackbull.router', '_QuerySpec', ('name', 'type', 'coercer', 'required', 'default', 'checks'),
      "name='limit', type=int, coercer=int, required=True, default=None",
      "name='limit', type=int, coercer=1, required=True, default=None"),
     ('blackbull.grpc.registry', 'GrpcMethod', ('handler', 'streaming', 'client_streaming'),

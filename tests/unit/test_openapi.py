@@ -627,6 +627,7 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
 
 def test_query_constraints_reach_the_spec(_spec_validator):
     from typing import Annotated
+
     from annotated_types import Gt, Le
 
     app = BlackBull()
