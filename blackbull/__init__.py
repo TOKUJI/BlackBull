@@ -22,7 +22,8 @@ from .deprecations import BlackBullDeprecationWarning, _warn_deprecated
 from .app import BlackBull, serve
 from .asgi_app import ASGIApp
 from .di import Depends
-from .router import RouteInfo, HTTPException, UnprocessableQuery, ValidationError, QUERY
+from .router import RouteInfo, HTTPException, UnprocessableQuery, QUERY
+from .validation import ValidationError
 from .config import AppConfig
 from .headers import Headers
 from .request import (

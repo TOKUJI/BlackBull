@@ -15,7 +15,8 @@ from http import HTTPMethod
 from typing import Any
 
 from .extension import Extension
-from .router import _AnyScheme, _constraints
+from .router import _AnyScheme
+from .validation import _constraints
 
 logger = logging.getLogger(__name__)
 from .utils import Scheme

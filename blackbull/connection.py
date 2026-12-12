@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, Callable, NamedTuple, TypeVar, overload
 from urllib.parse import parse_qsl
 
 from .headers import Headers
+from .validation import _bind_model
 from .native import NativeResponse, NativeWSMessage, raw_receive
 from .protocol.field_grammar import host_field_value, media_type, normalized_fields
 from .request import (read_body, stream_body, cookies_from_headers,
@@ -469,9 +470,12 @@ class Connection:
         return self._query
 
     @overload
-    async def form(self) -> dict[str, str]: ...
+    async def form(self) -> dict[str, str]:
+        """The fields as strings."""
+
     @overload
-    async def form(self, model: type[_T]) -> _T: ...
+    async def form(self, model: type[_T]) -> _T:
+        """The fields bound to *model*."""
 
     async def form(self, model: type | None = None) -> Any:
         """``application/x-www-form-urlencoded`` body, parsed once and cached.
@@ -497,5 +501,4 @@ class Connection:
                 self._form = {}
         if model is None:
             return self._form
-        from .router import _bind_model  # router imports this module
         return _bind_model(model, self._form, form=True)

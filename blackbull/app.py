@@ -18,7 +18,8 @@ from .event import Event, EventDispatcher, EventHooks
 from .event_aggregator import emit_scope_end, handler_event, request_received_event
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
-from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, ValidationError, has_middleware_param, _AllMethods, _HandledResponseError
+from .validation import ValidationError
+from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError
 from .request import ClientDisconnected
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)

@@ -44,6 +44,7 @@ class Limits:
     even: Annotated[int, MultipleOf(2)] = 0
     name: Annotated[str, MaxLen(3)] = ""
     pair: tuple[int, str] = (0, "")
+    step: Annotated[float, MultipleOf(0.1)] = 0.0
 
 
 @dataclass
@@ -60,6 +61,7 @@ class Signup:
     age: Annotated[int, Gt(0)]
     newsletter: bool = False
     nickname: str | None = None
+    consent: Annotated[bool, "checkbox"] = True
 
     def __post_init__(self):
         if self.name == "root":
@@ -92,7 +94,7 @@ def make_app():
         except ValidationError as exc:
             return {"errors": exc.errors, "values": exc.values}
         return {"name": data.name, "age": data.age, "newsletter": data.newsletter,
-                "nickname": data.nickname}
+                "nickname": data.nickname, "consent": data.consent}
 
     @app.route(methods="POST", path="/form-unhandled")
     async def unhandled(conn):
@@ -160,6 +162,8 @@ async def test_json_reports_every_field(client):
      {"whole": 2, "ratio": 1, "flag": True, "pair": [1, "a"]}),
     ({"ratio": 10**400}, {"ratio": "must be a number"}),
     ({"pair": [1, 2]}, {"pair.1": "must be a string"}),
+    ({"step": 0.3}, {"whole": 1, "ratio": 0.5, "flag": False, "pair": [0, ""]}),
+    ({"step": 0.25}, {"step": "must be a multiple of 0.1"}),
     ({"pair": [1]}, {"pair": "must have 2 items"}),
     ({"ratio": True}, {"ratio": "must be a number"}),
     ({"flag": 1}, {"flag": "must be a boolean"}),
@@ -208,9 +212,10 @@ def test_unsupported_constraint_fails_at_registration():
 @pytest.mark.asyncio
 async def test_form_converts_strings_and_ignores_unknown_fields(client):
     r = await client.post("/form", data={"csrf": "t", "name": "ann", "age": "7"})
-    assert r.json() == {"name": "ann", "age": 7, "newsletter": False, "nickname": None}
-    r = await client.post("/form", data={"name": "ann", "age": "7", "newsletter": "on", "nickname": "a"})
-    assert r.json() == {"name": "ann", "age": 7, "newsletter": True, "nickname": "a"}
+    assert r.json() == {"name": "ann", "age": 7, "newsletter": False, "nickname": None, "consent": False}
+    r = await client.post("/form", data={"name": "ann", "age": "7", "newsletter": "on", "nickname": "a",
+                                         "consent": "on"})
+    assert r.json() == {"name": "ann", "age": 7, "newsletter": True, "nickname": "a", "consent": True}
 
 
 @pytest.mark.asyncio
