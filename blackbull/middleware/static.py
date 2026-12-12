@@ -333,9 +333,11 @@ class StaticFiles:
             return
         served_path, content_encoding, st = selection
 
-        body: bytes | None
-        mime: bytes
+        body: bytes | None = None
+        mime: bytes | None = None
         size: int
+        # The body is read only after the 304 and 416 answers, which carry none.
+        read_body = False
 
         # Fast path: cached entry, still within the per-entry stat TTL.
         # Only consulted when caching is enabled — when ``cache=False``
@@ -364,26 +366,10 @@ class StaticFiles:
                     mtime_ns, size, body, mime, content_encoding, now)
                 self._cache.move_to_end(served_path)
             elif size <= self._CACHE_MAX_BYTES_PER_FILE:
-                # Derive Content-Type from the original extension, not the compression suffix.
-                mime = (mimetypes.guess_type(path)[0]
-                        or 'application/octet-stream').encode()
-                try:
-                    with open(served_path, 'rb') as f:
-                        body = f.read()
-                except OSError:
-                    await self._respond(send, HTTPStatus.NOT_FOUND)
-                    return
-                if self._cache_enabled:
-                    self._store(served_path, mtime_ns, size, body, mime,
-                                content_encoding, now)
-            else:
-                # Above the cache threshold — drop any stale entry and
-                # fall through to the streaming/pathsend branch.
-                if self._cache_enabled:
-                    self._cache.pop(served_path, None)
-                mime = (mimetypes.guess_type(path)[0]
-                        or 'application/octet-stream').encode()
-                body = None
+                read_body = True
+            elif self._cache_enabled:
+                # Above the cache threshold it streams; drop any stale entry.
+                self._cache.pop(served_path, None)
 
         range_hdr = ranges[0][1] if ranges else None
 
@@ -425,6 +411,21 @@ class StaticFiles:
                 status = HTTPStatus.PARTIAL_CONTENT
                 extra_headers.append(
                     (b'content-range', f'bytes {start}-{end}/{size}'.encode()))
+
+        if mime is None:
+            # From the original extension, not the compression suffix.
+            mime = (mimetypes.guess_type(path)[0]
+                    or 'application/octet-stream').encode()
+        if read_body:
+            try:
+                with open(served_path, 'rb') as f:
+                    body = f.read()
+            except OSError:
+                await self._respond(send, HTTPStatus.NOT_FOUND)
+                return
+            if self._cache_enabled:
+                self._store(served_path, mtime_ns, size, body, mime,
+                            content_encoding, now)
 
         body_len = end - start + 1
 
