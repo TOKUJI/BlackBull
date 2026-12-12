@@ -449,6 +449,49 @@ def precompressed_dir(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 @pytest.mark.asyncio
+class TestSiblingCache:
+    """With cache=True, which siblings exist is remembered per file, bounded
+    and rechecked after BB_STATIC_STAT_TTL_S."""
+
+    @staticmethod
+    async def _encoding(app, path):
+        start, _ = await _collect(app, _scope(path=path, headers={'accept-encoding': 'br'}))
+        return dict(start['headers']).get(b'content-encoding')
+
+    async def test_a_sibling_added_later_is_served_after_the_ttl(self, tmp_path):
+        from unittest.mock import patch
+
+        from blackbull.middleware.static import StaticFiles
+        (tmp_path / 'app.js').write_bytes(b'js')
+        app = StaticFiles(directory=str(tmp_path), cache=True)
+        with patch('blackbull.middleware.static.time.monotonic', return_value=1000.0):
+            assert await self._encoding(app, '/app.js') is None
+        (tmp_path / 'app.js.br').write_bytes(b'br')
+        with patch('blackbull.middleware.static.time.monotonic', return_value=1000.5):
+            assert await self._encoding(app, '/app.js') is None
+        with patch('blackbull.middleware.static.time.monotonic', return_value=1002.0):
+            assert await self._encoding(app, '/app.js') == b'br'
+
+    @pytest.mark.parametrize('others,expected', [
+        pytest.param(['b.js'], None, id='within-the-bound-remembered'),
+        pytest.param(['b.js', 'c.js'], b'br', id='beyond-the-bound-forgotten'),
+    ])
+    async def test_the_answers_are_bounded(self, tmp_path, others, expected):
+        from blackbull.middleware.static import StaticFiles
+
+        class TwoEntries(StaticFiles):
+            _CACHE_MAX_ENTRIES = 2
+
+        for name in ('a.js', *others):
+            (tmp_path / name).write_bytes(b'js')
+        app = TwoEntries(directory=str(tmp_path), cache=True)
+        for name in ('a.js', *others):
+            assert await self._encoding(app, '/' + name) is None
+        (tmp_path / 'a.js.br').write_bytes(b'br')
+        assert await self._encoding(app, '/a.js') == expected
+
+
+@pytest.mark.asyncio
 class TestPrecompressedVariant:
     async def test_serves_br_sibling_when_accept_br(self, precompressed_dir):
         from blackbull.middleware.static import StaticFiles

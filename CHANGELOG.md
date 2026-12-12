@@ -36,6 +36,12 @@ metadata; reinstall an editable checkout after changing that version.
   with no logging configured for `blackbull.access`; an unset value still
   prints nothing (BLA-751).
 
+### Changed
+
+- With `cache=True`, `StaticFiles` remembers which precompressed siblings exist
+  for at most 256 files and rechecks after `BB_STATIC_STAT_TTL_S`, so a sibling
+  added while serving is picked up (BLA-741).
+
 ### Removed
 
 - Scenario JSON in the v1 format (no `format` key on the `HEADER` line) is

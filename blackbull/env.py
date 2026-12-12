@@ -310,7 +310,7 @@ class Settings:
     _section = 'Static files'
     static_stat_ttl_s: float = setting(
         'BB_STATIC_STAT_TTL_S', 1.0, minimum=0, section=_section,
-        doc='Seconds between cached-body validations in `StaticFiles`. Requests still stat the target; its changed body may remain cached until the TTL expires. `0` validates each request. Applies only with `cache=True`, separately in each worker.')
+        doc='Seconds between cached-body validations in `StaticFiles`, and between its checks for precompressed siblings. Requests still stat the target; its changed body may remain cached until the TTL expires. `0` validates each request. Applies only with `cache=True`, separately in each worker.')
 
     _section = 'HTTP/2 internals'
     h2_initial_window_size: int = setting(
