@@ -883,11 +883,6 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                         detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
-                    if query_checks and name in query_checks:
-                        message = _violation(query_checks[name], kwargs[name])
-                        if message is not None:
-                            raise _Unbound(f'query parameter {name!r}: {message}',
-                                           ValidationError({name: message}))
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
                 if isinstance(payload, type) and not isinstance(raw, payload):
@@ -904,8 +899,23 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                 kwargs[name] = ws
             else:  # unreachable: callers pass a plan without DEPENDS
                 raise AssertionError(f'unexpected param kind {kind!r} for {name!r}')
+        if query_checks:  # once per request, so unconstrained parameters pay nothing
+            _check_query(kwargs, query, query_checks)
         return kwargs
     return bind
+
+
+def _check_query(kwargs: dict, query: dict, query_checks: dict) -> None:
+    """Refuse the request with every sent query value that breaks its constraints."""
+    errors = {}
+    for name, checks in query_checks.items():
+        if name in query:
+            message = _violation(checks, kwargs[name])
+            if message is not None:
+                errors[name] = message
+    if errors:
+        exc = ValidationError(errors)
+        raise _Unbound(f'query parameters: {exc}', exc)
 
 
 async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack) -> dict:

@@ -271,6 +271,8 @@ async def test_query_parameters_carry_constraints(client):
     assert await errors(await client.get("/items?page=0")) == {"page": "must be greater than 0"}
     assert await errors(await client.get("/items?limit=101")) == {"limit": "must be at most 100"}
     assert await errors(await client.get("/items?q=abcd")) == {"q": "length must be at most 3"}
+    assert await errors(await client.get("/items?page=0&q=abcd")) == {
+        "page": "must be greater than 0", "q": "length must be at most 3"}
     assert (await client.get("/items?page=abc")).status_code == 400
 
 
