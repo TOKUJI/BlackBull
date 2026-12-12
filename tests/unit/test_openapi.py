@@ -623,3 +623,27 @@ def test_constraints_and_validation_response_reach_the_spec(_spec_validator):
         'type': 'object', 'additionalProperties': {'type': 'string'}}
     assert '422' not in spec['paths']['/raw']['post']['responses']
     _spec_validator(spec)
+
+
+def test_query_constraints_reach_the_spec(_spec_validator):
+    from typing import Annotated
+    from annotated_types import Gt, Le
+
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.GET, path='/items')
+    async def items(page: Annotated[int, Gt(0)] = 1, limit: Annotated[int, Le(100)] | None = None):
+        return {}
+
+    @app.route(methods=HTTPMethod.GET, path='/plain')
+    async def plain(page: int = 1):
+        return {}
+
+    spec = generate_spec(app)
+    op = spec['paths']['/items']['get']
+    schemas = {p['name']: p['schema'] for p in op['parameters']}
+    assert schemas == {'page': {'type': 'integer', 'exclusiveMinimum': 0},
+                       'limit': {'type': 'integer', 'maximum': 100}}
+    assert '422' in op['responses']
+    assert '422' not in spec['paths']['/plain']['get']['responses']
+    _spec_validator(spec)

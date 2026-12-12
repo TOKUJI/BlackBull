@@ -97,7 +97,9 @@ With `accept_query` set, BlackBull:
 
 Raise **`UnprocessableQuery`** from the handler for **422** when the media
 type was accepted but the query itself is semantically invalid (an unknown
-field, a violated constraint). All three statuses flow through the normal
+field, a violated constraint).  It is a
+[`ValidationError`](openapi.md#body-deserialization), answered
+`{"errors": {"": detail}}`.  All three statuses flow through the normal
 [error-handling](error-handling.md) path, so custom error handlers apply.
 Enforcement targets the QUERY method; other methods registered on the same
 route still receive the `Accept-Query` header but are not Content-Type-gated.

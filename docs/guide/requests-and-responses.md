@@ -290,6 +290,9 @@ async def search(q: str, page: int = 1, exact: bool = False):
   one, a request missing the key is answered with **400**.  A value that
   fails coercion (`?page=abc` for `page: int`) is also a 400 — client
   errors never surface as 500s.
+- **Constraints**: `page: Annotated[int, Gt(0)] = 1` takes the same
+  [annotated-types markers](openapi.md#body-deserialization) as a dataclass
+  field; a violation is answered `422 {"errors": {"page": "must be greater than 0"}}`.
 - **Repeated keys** (`?tag=a&tag=b`): the last occurrence wins.  For
   list-valued keys, parse the raw query string as shown below.
 - **Precedence**: a parameter that matches a `{placeholder}` in the path is

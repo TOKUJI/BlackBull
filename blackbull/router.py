@@ -23,7 +23,8 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import _QUERY_COERCERS, _bind_model, _plan
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _plan,
+                         _query_checks, _violation)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -329,19 +330,18 @@ class _RequestBodyError(HTTPException):
     """The transport rejected the request body during a read."""
 
 
-class UnprocessableQuery(HTTPException):
+class UnprocessableQuery(ValidationError):
     """RFC 10008 §2.2 — a well-formed QUERY whose contents cannot be processed.
 
     Raise this from a QUERY handler when the request media type was accepted
-    (so 400/415 do not apply) but the query itself is semantically invalid —
-    references an unknown field, violates a constraint, etc.  The dispatcher
-    answers ``422 Unprocessable Content`` and, being an [`HTTPException`][]
-    subclass, it flows through the normal error-router path and quiet 4xx
-    logging.
+    (so 400/415 do not apply) but the query itself is semantically invalid.
+    It is answered like any [`ValidationError`][blackbull.ValidationError]:
+    ``422 {"errors": {"": detail}}``.
     """
 
     def __init__(self, detail: str = ''):
-        super().__init__(HTTPStatus.UNPROCESSABLE_ENTITY, detail)
+        super().__init__({'': detail or 'unprocessable query'})
+        self.detail = detail
 
 
 @dataclass
@@ -564,6 +564,7 @@ class _QuerySpec(NamedTuple):
     coercer: Callable[[str], Any]
     required: bool
     default: Any
+    checks: tuple = ()  # annotated-types constraints, see validation._query_checks
 
 
 # Sentinel distinguishing "key absent from the query string" from any value.
@@ -723,8 +724,10 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
     annotations = {n: p.annotation for n, p in params.items()}
     # Resolve PEP 563 / string-form annotations once, so the binder can rely
     # on real types in its isinstance calls.
+    extras: dict = {}
     try:
         resolved_hints = typing.get_type_hints(fn)
+        extras = typing.get_type_hints(fn, include_extras=True)
         for n in annotations:
             if n in resolved_hints:
                 annotations[n] = resolved_hints[n]
@@ -812,7 +815,8 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
             required = default is inspect.Parameter.empty
             plan.append((name, _ParamKind.QUERY, _QuerySpec(
                 name=name, type=target, coercer=coercer, required=required,
-                default=None if required else default)))
+                default=None if required else default,
+                checks=_query_checks(extras.get(name)))))
 
     if sum(1 for _, kind, _ in plan if kind in (_ParamKind.BODY, _ParamKind.DATACLASS)) > 1:
         raise TypeError(
@@ -871,13 +875,19 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                     kwargs[name] = payload.default
                 else:
                     try:
-                        kwargs[name] = (_coerce_declared_query(payload, raw)
-                                        if fast_query else payload.coercer(raw))
+                        value = (_coerce_declared_query(payload, raw)
+                                 if fast_query else payload.coercer(raw))
                     except (ValueError, TypeError) as exc:
                         shown = unquote_plus(raw.decode('latin-1')) if isinstance(raw, bytes) else raw
                         detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
+                    if payload.checks:
+                        message = _violation(payload.checks, value)
+                        if message is not None:
+                            raise _Unbound(f'query parameter {name!r}: {message}',
+                                           ValidationError({name: message}))
+                    kwargs[name] = value
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
                 if isinstance(payload, type) and not isinstance(raw, payload):

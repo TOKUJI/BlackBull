@@ -17,7 +17,7 @@ from annotated_types import (
     Predicate,
 )
 
-from blackbull import BlackBull, ValidationError
+from blackbull import QUERY, BlackBull, UnprocessableQuery, ValidationError
 from tests.harness import served
 
 
@@ -100,6 +100,15 @@ def make_app():
             return {"errors": exc.errors, "values": exc.values}
         return {"name": data.name, "age": data.age, "newsletter": data.newsletter,
                 "nickname": data.nickname, "consent": data.consent}
+
+    @app.route(path="/items")
+    async def items(page: Annotated[int, Gt(0)] = 1, limit: Annotated[int, Le(100)] | None = None,
+                    q: Annotated[str, MaxLen(3)] = ""):
+        return {"page": page, "limit": limit, "q": q}
+
+    @app.route(path="/search", methods=[QUERY], accept_query=["text/plain"])
+    async def search(body: bytes):
+        raise UnprocessableQuery("unknown field")
 
     @app.route(methods="POST", path="/form-unhandled")
     async def unhandled(conn):
@@ -253,3 +262,19 @@ async def test_form_error_keeps_values_and_field_errors(client):
 async def test_unhandled_form_error_answers_422(client):
     assert await errors(await client.post("/form-unhandled", data={"name": "ann", "age": "x"})) == {
         "age": "must be an integer"}
+
+
+@pytest.mark.asyncio
+async def test_query_parameters_carry_constraints(client):
+    assert (await client.get("/items?page=2&limit=100&q=abc")).json() == {"page": 2, "limit": 100, "q": "abc"}
+    assert (await client.get("/items")).json() == {"page": 1, "limit": None, "q": ""}
+    assert await errors(await client.get("/items?page=0")) == {"page": "must be greater than 0"}
+    assert await errors(await client.get("/items?limit=101")) == {"limit": "must be at most 100"}
+    assert await errors(await client.get("/items?q=abcd")) == {"q": "length must be at most 3"}
+    assert (await client.get("/items?page=abc")).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_unprocessable_query_uses_the_validation_format(client):
+    r = await client.request("QUERY", "/search", content=b"x", headers={"content-type": "text/plain"})
+    assert await errors(r) == {"": "unknown field"}

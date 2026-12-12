@@ -40,8 +40,9 @@ metadata; reinstall an editable checkout after changing that version.
   blackbull-session 0.3.0 for sessions and CSRF protection. Install its
   dependencies with the `examples` extra (BLA-719, BLA-721, BLA-737).
 - `await conn.form(Model)` builds a dataclass from an HTML form under the same
-  rules as a dataclass JSON body. Fields can carry annotated-types constraints
-  (`Annotated[int, Gt(0)]`), which are enforced on both and emitted in OpenAPI.
+  rules as a dataclass JSON body. Fields and declared query parameters can carry
+  annotated-types constraints (`Annotated[int, Gt(0)]`), which are enforced and
+  emitted in OpenAPI.
   `ValidationError` carries the per-field `errors` and the submitted `values`;
   `examples/restock.py` shows one rule behind a form and a JSON API (BLA-720).
 
@@ -55,6 +56,8 @@ metadata; reinstall an editable checkout after changing that version.
   fit the dataclass is answered `422 {"errors": {...}}` with every failing
   field instead of `400`; malformed JSON is still `400`. `annotated-types` is
   a new runtime dependency (BLA-720).
+- `UnprocessableQuery` is a `ValidationError`, so it is answered
+  `422 {"errors": {"": detail}}` instead of plain text (BLA-720).
 
 ### Fixed
 

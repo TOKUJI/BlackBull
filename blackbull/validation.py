@@ -96,6 +96,23 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
             yield rule, getattr(m, rule[0])
 
 
+def _violation(checks: tuple, value) -> str | None:
+    """The message of the first check *value* fails, or ``None``."""
+    for (_attr, holds, message, _keyword), bound in checks:
+        if not holds(value, bound):
+            return f'{message} {bound}'
+    return None
+
+
+def _query_checks(ann: Any) -> tuple:
+    """Constraints of a query parameter, with ``| None`` outside or inside ``Annotated``."""
+    if get_origin(ann) in (Union, types.UnionType):
+        non_none = [a for a in get_args(ann) if a is not type(None)]
+        if len(non_none) == 1:
+            ann = non_none[0]
+    return tuple(_constraints(get_args(ann)[1:])) if get_origin(ann) is Annotated else ()
+
+
 def _exact(kind: type):
     def convert(value, path, errors):
         if type(value) is kind:
@@ -163,11 +180,11 @@ def _converter(ann: Any, form: bool):
             value = convert(value, path, errors)
             if value is _INVALID or value is None:
                 return value
-            for (_attr, holds, message, _keyword), bound in checks:
-                if not holds(value, bound):
-                    errors[path] = f'{message} {bound}'
-                    return _INVALID
-            return value
+            message = _violation(checks, value)
+            if message is None:
+                return value
+            errors[path] = message
+            return _INVALID
         return checked
 
     scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable
