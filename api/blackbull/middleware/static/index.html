@@ -6049,9 +6049,7 @@ request continues down the chain, and without one it is answered 404.</p>
 <p>Only <code>GET</code> and <code>HEAD</code> are served.  A resolved path outside the root is
 a 400, checked after symlinks are followed, so a link pointing out of the
 tree does not escape it.  Under <code>BLACKBULL_ENV=production</code> nothing is
-served at all — a production deployment is expected to have a proxy or CDN
-in front, and two things serving the same files is the problem being
-avoided.</p>
+served unless <code>production=True</code>.</p>
 <p>What a hit produces depends on the request and on what is on disk.  ETag
 and Last-Modified are emitted unless <code>conditional</code> is off, and a matching
 <code>If-None-Match</code> / <code>If-Modified-Since</code> gets a 304 without the body being
@@ -6090,7 +6088,7 @@ opt-in cache in particular, and why it is off by default.</p>
 
 
 <h4 id="blackbull.middleware.static.StaticFiles.__init__" class="doc doc-heading">
-            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">url_prefix</span><span class="o">=</span><span class="s1">''</span><span class="p">,</span> <span class="n">root_dir</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">conditional</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">url_prefix</span><span class="o">=</span><span class="s1">''</span><span class="p">,</span> <span class="n">root_dir</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">conditional</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">production</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
 
 <a href="#blackbull.middleware.static.StaticFiles.__init__" class="headerlink" title="Permanent link">&para;</a></h4>
 
@@ -6100,7 +6098,8 @@ opt-in cache in particular, and why it is off by default.</p>
         <p>Serve directory or root_dir; at least one must be supplied.</p>
 <p>index=None disables directory indexes. cache=True holds small bodies in a
 bounded per-worker cache; its validation TTL can delay on-disk edits.
-conditional=False disables validators and 304 responses. See
+conditional=False disables validators and 304 responses. production=True
+serves under BLACKBULL_ENV=production as well. See
 docs/guide/static-files.md for cache, traversal and production-mode limits.</p>
 
 

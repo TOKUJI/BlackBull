@@ -6283,7 +6283,7 @@ behaviour:</p>
 <tbody>
 <tr>
 <td><code>production</code> (default)</td>
-<td>Always return 404 — static files are never served</td>
+<td>Return 404 unless the mount passes <code>production=True</code></td>
 </tr>
 <tr>
 <td><code>development</code></td>
@@ -6299,10 +6299,11 @@ behaviour:</p>
 <span class="nv">BLACKBULL_ENV</span><span class="o">=</span>development<span class="w"> </span>python<span class="w"> </span>app.py<span class="w">  </span><span class="c1"># static files served</span>
 </code></pre></div>
 <p><code>blackbull serve</code> runs as <code>development</code> unless <code>BLACKBULL_ENV</code> is set.</p>
-<p>The production-mode passthrough exists because production
-deployments typically front BlackBull with nginx or a CDN that
-serves static assets directly, and you don't want the framework
-double-serving the same files.</p>
+<p>A deployment with no proxy or CDN in front serves a mount in
+production by opting that mount in; error detail and everything else
+<code>BLACKBULL_ENV</code> controls stay at their production settings:</p>
+<div class="highlight"><pre><span></span><code><span class="n">app</span><span class="o">.</span><span class="n">static</span><span class="p">(</span><span class="s1">'/assets'</span><span class="p">,</span> <span class="s1">'static'</span><span class="p">,</span> <span class="n">production</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
 <h2 id="how-it-serves-files">How it serves files<a class="headerlink" href="#how-it-serves-files" title="Permanent link">&para;</a></h2>
 <h3 id="in-memory-cache-opt-in">In-memory cache (opt-in)<a class="headerlink" href="#in-memory-cache-opt-in" title="Permanent link">&para;</a></h3>
 <p>The body cache is off by default. Enable it only if retaining file bodies

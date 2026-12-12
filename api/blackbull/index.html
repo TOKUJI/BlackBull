@@ -9621,7 +9621,7 @@ embedded event-loop use requires ASGIServer. See the Configuration guide.</p>
 
 
 <h4 id="blackbull.BlackBull.static" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">static</span><span class="p">(</span><span class="n">url_prefix</span><span class="p">,</span> <span class="n">root_dir</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">conditional</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">static</span><span class="p">(</span><span class="n">url_prefix</span><span class="p">,</span> <span class="n">root_dir</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">cache</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">conditional</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">production</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
 
 <a href="#blackbull.BlackBull.static" class="headerlink" title="Permanent link">&para;</a></h4>
 
@@ -9631,7 +9631,8 @@ embedded event-loop use requires ASGIServer. See the Configuration guide.</p>
         <p>Mount static GET/HEAD routes under url_prefix.</p>
 <p>cache=True retains file bodies in memory. index names a directory index;
 None disables it. conditional=False disables ETag/Last-Modified and 304
-responses. See docs/guide/static-files.md for cache and traversal limits.</p>
+responses. production=True serves under BLACKBULL_ENV=production too. See
+docs/guide/static-files.md for cache and traversal limits.</p>
 
 
     </div>
