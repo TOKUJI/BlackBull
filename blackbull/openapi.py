@@ -15,7 +15,7 @@ from http import HTTPMethod
 from typing import Any
 
 from .extension import Extension
-from .router import _AnyScheme
+from .router import _AnyScheme, _parameter_constraints
 from .validation import _constraints
 
 logger = logging.getLogger(__name__)
@@ -72,47 +72,36 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _path_parameters(param_specs: dict[str, str]) -> list[dict]:
-    """Build the OpenAPI ``parameters`` list for a route's path placeholders."""
-    out = []
-    for name, spec in param_specs.items():
-        schema = _CONVERTER_SCHEMAS.get(spec, {'type': 'string'})
-        out.append({
-            'name': name,
-            'in': 'path',
-            'required': True,
-            'schema': schema,
-        })
-    return out
+def _parameters(handler, param_specs: dict[str, str]) -> list[dict]:
+    """``in: path`` then ``in: query`` entries for a route.
 
-
-def _query_parameters(handler, param_specs: dict[str, str]) -> list[dict]:
-    """Build ``in: query`` parameter entries for a simplified handler.
-
-    Minimal tier: name, schema from the annotation's scalar type,
-    ``required`` from default-presence.  Reuses the router's registration-time
-    classifier so this walk can never disagree with what the wrapper actually
-    resolves; ``Depends`` params are not request inputs and carry no entry.
-    Full-ASGI handlers (and anything the classifier rejects) emit nothing.
+    Reuses the router's registration-time classifier so the spec cannot
+    disagree with what the binder resolves.  A placeholder captured as text
+    takes the scalar type the binder coerces it to.  ``Depends`` params, and
+    every param of a full-ASGI handler or one the classifier rejects, carry
+    no entry.
     """
     from .router import _is_simplified_handler, _param_plan, _ParamKind
 
-    if not _is_simplified_handler(handler):
-        return []
-    try:
-        plan = _param_plan(handler, set(param_specs))
-    except (TypeError, ValueError):
-        return []
+    plan: tuple = ()
+    if _is_simplified_handler(handler):
+        try:
+            plan = _param_plan(handler, set(param_specs))
+        except (TypeError, ValueError):
+            pass  # registration refuses such a handler
+    coerced = {name: _PRIMITIVE_SCHEMAS[payload] for name, kind, payload in plan
+               if kind is _ParamKind.PATH and isinstance(payload, type)
+               and payload in _PRIMITIVE_SCHEMAS}
     out = []
+    for name, spec in param_specs.items():
+        schema = _CONVERTER_SCHEMAS.get(spec, {'type': 'string'})
+        if schema == {'type': 'string'} and name in coerced:
+            schema = coerced[name]
+        out.append({'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)})
     for name, kind, payload in plan:
-        if kind is not _ParamKind.QUERY:
-            continue
-        out.append({
-            'name': name,
-            'in': 'query',
-            'required': payload.required,
-            'schema': _type_to_schema(payload.type),
-        })
+        if kind is _ParamKind.QUERY:
+            out.append({'name': name, 'in': 'query', 'required': payload.required,
+                        'schema': _type_to_schema(payload.type)})
     return out
 
 
@@ -139,6 +128,21 @@ _PRIMITIVE_SCHEMAS: dict[type, dict] = {
 }
 
 
+def _constrained(schema: dict, checks: tuple) -> dict:
+    """*schema* with each ``(rule, bound)`` from ``validation._constraints`` applied."""
+    for sub in schema.get('anyOf', [schema]):
+        if sub.get('type') == 'null':
+            continue
+        for (_attr, _holds, _message, keyword), bound in checks:
+            if keyword in ('min', 'max'):
+                keyword += {'array': 'Items', 'object': 'Properties'}.get(sub.get('type'), 'Length')
+            if keyword in sub:  # every bound holds, so intersect rather than overwrite
+                sub.setdefault('allOf', []).append({keyword: bound})
+            else:
+                sub[keyword] = bound
+    return schema
+
+
 def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
     """Convert a Python annotation to an OpenAPI 3.1 / JSON-schema dict.
 
@@ -150,19 +154,7 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
 
     if typing.get_origin(tp) is typing.Annotated:
         args = typing.get_args(tp)
-        schema = _type_to_schema(args[0], _seen)
-        for sub in schema.get('anyOf', [schema]):
-            if sub.get('type') == 'null':
-                continue
-            for (_attr, _holds, _message, keyword), bound in _constraints(args[1:]):
-                if keyword in ('min', 'max'):
-                    noun = {'array': 'Items', 'object': 'Properties'}.get(sub.get('type'), 'Length')
-                    keyword += noun
-                if keyword in sub:  # every bound holds, so intersect rather than overwrite
-                    sub.setdefault('allOf', []).append({keyword: bound})
-                else:
-                    sub[keyword] = bound
-        return schema
+        return _constrained(_type_to_schema(args[0], _seen), tuple(_constraints(args[1:])))
 
     primitive = _PRIMITIVE_SCHEMAS.get(tp) if isinstance(tp, type) else None  # generics may be unhashable
     if primitive is not None:
@@ -336,7 +328,14 @@ def _operation(handler, param_specs: dict[str, str],
     if description:
         op['description'] = description
 
-    params = _path_parameters(param_specs) + _query_parameters(handler, param_specs)
+    params = _parameters(handler, param_specs)
+    try:
+        constraints = _parameter_constraints(handler, [p['name'] for p in params])
+    except TypeError:
+        constraints = {}  # registration already refused this handler
+    for p in params:
+        if p['name'] in constraints:
+            p['schema'] = _constrained(p['schema'], constraints[p['name']])
     if params:
         op['parameters'] = params
 
@@ -362,6 +361,8 @@ def _operation(handler, param_specs: dict[str, str],
         op['responses'] = {'200': {'description': 'OK'}}
     if method in _BODY_METHODS and body_type is not None:
         op['responses']['400'] = {'description': 'Malformed JSON'}
+        op['responses']['422'] = _VALIDATION_RESPONSE
+    if constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op

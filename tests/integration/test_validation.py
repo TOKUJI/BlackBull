@@ -17,7 +17,7 @@ from annotated_types import (
     Predicate,
 )
 
-from blackbull import BlackBull, ValidationError
+from blackbull import QUERY, BlackBull, UnprocessableQuery, ValidationError
 from tests.harness import served
 
 
@@ -100,6 +100,24 @@ def make_app():
             return {"errors": exc.errors, "values": exc.values}
         return {"name": data.name, "age": data.age, "newsletter": data.newsletter,
                 "nickname": data.nickname, "consent": data.consent}
+
+    @app.route(path="/items")
+    async def items(page: Annotated[int, Gt(0)] = 1,
+                    limit: Annotated[Annotated[int, Gt(0)] | None, Le(100)] = None,
+                    q: Annotated[str, MaxLen(3)] = ""):
+        return {"page": page, "limit": limit, "q": q}
+
+    @app.route(path="/items/{item_id:int}")
+    async def item(item_id: Annotated[int, Gt(0)]):
+        return {"id": item_id}
+
+    @app.route(path="/optional/{item_id}")
+    async def optional_item(item_id: Annotated[int | None, Gt(0)]):
+        return {"id": item_id}
+
+    @app.route(path="/search", methods=[QUERY], accept_query=["text/plain"])
+    async def search(body: bytes):
+        raise UnprocessableQuery("unknown field")
 
     @app.route(methods="POST", path="/form-unhandled")
     async def unhandled(conn):
@@ -211,6 +229,45 @@ async def test_post_init_bug_is_a_server_error(client):
     assert (await client.post("/buggy", json={"n": 1})).status_code == 500
 
 
+def test_a_default_breaking_its_constraint_fails_at_registration():
+    app = BlackBull()
+    with pytest.raises(TypeError, match="must be greater than 0"):
+        @app.route(path="/bad")
+        async def bad(page: Annotated[int, Gt(0)] = 0):
+            return "ok"
+
+
+PositiveId = Annotated[int, Gt(0)]
+
+
+@pytest.mark.asyncio
+async def test_constraints_survive_an_unresolvable_annotation():
+    app = BlackBull()
+
+    @app.route(path="/a/{item_id:int}")
+    async def resolved(conn: "Undefined", item_id: Annotated[int, Gt(0)]):  # noqa: F821
+        return "ok"
+
+    @app.route(path="/alias/{item_id:int}")
+    async def aliased(conn: "Undefined", item_id: "PositiveId"):  # noqa: F821
+        return "ok"
+
+    @app.route(path="/bare/{item_id}")
+    async def bare(conn: "Undefined", item_id: "PositiveId"):  # noqa: F821
+        return "ok"
+
+    async with served(app) as server, httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{server.server.port}") as c:
+        assert (await c.get("/a/0")).status_code == 422
+        assert (await c.get("/alias/0")).status_code == 422
+        assert (await c.get("/bare/1")).status_code == 200
+        assert (await c.get("/bare/0")).status_code == 422
+    with pytest.raises(TypeError, match="item_id"):
+        @BlackBull().route(path="/b/{item_id:int}")
+        async def unresolved(conn: "Undefined", item_id: "Annotated[int, Missing(0)]"):  # noqa: F821
+            return "ok"
+
+
 def test_unsupported_constraint_fails_at_registration():
     @dataclass
     class Odd:
@@ -253,3 +310,26 @@ async def test_form_error_keeps_values_and_field_errors(client):
 async def test_unhandled_form_error_answers_422(client):
     assert await errors(await client.post("/form-unhandled", data={"name": "ann", "age": "x"})) == {
         "age": "must be an integer"}
+
+
+@pytest.mark.asyncio
+async def test_query_parameters_carry_constraints(client):
+    assert (await client.get("/items?page=2&limit=100&q=abc")).json() == {"page": 2, "limit": 100, "q": "abc"}
+    assert (await client.get("/items")).json() == {"page": 1, "limit": None, "q": ""}
+    assert await errors(await client.get("/items?page=0")) == {"page": "must be greater than 0"}
+    assert await errors(await client.get("/items?limit=101")) == {"limit": "must be at most 100"}
+    assert await errors(await client.get("/items?limit=0")) == {"limit": "must be greater than 0"}
+    assert await errors(await client.get("/items?q=abcd")) == {"q": "length must be at most 3"}
+    assert await errors(await client.get("/items?page=0&q=abcd")) == {
+        "page": "must be greater than 0", "q": "length must be at most 3"}
+    assert (await client.get("/items?page=abc")).status_code == 400
+    assert (await client.get("/items/3")).json() == {"id": 3}
+    assert await errors(await client.get("/items/0")) == {"item_id": "must be greater than 0"}
+    assert (await client.get("/optional/1")).json() == {"id": 1}
+    assert await errors(await client.get("/optional/0")) == {"item_id": "must be greater than 0"}
+
+
+@pytest.mark.asyncio
+async def test_unprocessable_query_uses_the_validation_format(client):
+    r = await client.request("QUERY", "/search", content=b"x", headers={"content-type": "text/plain"})
+    assert await errors(r) == {"": "unknown field"}

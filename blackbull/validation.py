@@ -96,6 +96,43 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
             yield rule, getattr(m, rule[0])
 
 
+def _tests(checks: tuple) -> tuple:
+    """``(holds, bound, message)`` for each ``(rule, bound)`` of *checks*."""
+    return tuple((holds, bound, f'{message} {bound}')
+                 for (_attr, holds, message, _keyword), bound in checks)
+
+
+def _checker(checks: tuple) -> Callable[[Any], str | None]:
+    """``check(value)``: the message of the first of *checks* that fails, or ``None``."""
+    tests = _tests(checks)
+
+    def check(value):
+        for holds, bound, message in tests:
+            if not holds(value, bound):
+                return message
+        return None
+    return check
+
+
+def _unwrap_optional(ann: Any) -> Any:
+    """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
+    origin = get_origin(ann)
+    if origin is Union or origin is types.UnionType:
+        non_none = [a for a in get_args(ann) if a is not type(None)]
+        if len(non_none) == 1:
+            return non_none[0]
+    return ann
+
+
+def _param_constraints(ann: Any) -> tuple:
+    """Constraints of a query or path parameter, through ``| None`` and nested ``Annotated``."""
+    ann = _unwrap_optional(ann)
+    if get_origin(ann) is Annotated:
+        base, *metadata = get_args(ann)
+        return _param_constraints(base) + tuple(_constraints(metadata))
+    return ()
+
+
 def _exact(kind: type):
     def convert(value, path, errors):
         if type(value) is kind:
@@ -158,16 +195,17 @@ def _converter(ann: Any, form: bool):
         checks = tuple(_constraints(metadata))
         if not checks:
             return convert
+        violation = _checker(checks)
 
         def checked(value, path, errors):
             value = convert(value, path, errors)
             if value is _INVALID or value is None:
                 return value
-            for (_attr, holds, message, _keyword), bound in checks:
-                if not holds(value, bound):
-                    errors[path] = f'{message} {bound}'
-                    return _INVALID
-            return value
+            message = violation(value)
+            if message is None:
+                return value
+            errors[path] = message
+            return _INVALID
         return checked
 
     scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable

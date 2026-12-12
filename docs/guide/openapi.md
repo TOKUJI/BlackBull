@@ -33,7 +33,7 @@ and the docs page.
 | Source | Mapped to |
 |---|---|
 | Route template (`/items/{item_id:int}`) | OpenAPI path (`/items/{item_id}`) with a `parameters` entry |
-| Path-param converter (`int` / `str` / `uuid` / `path`) | Path-parameter `schema` (see [Typed routes](routing.md#typed-routes)) |
+| Path-param converter (`int` / `str` / `uuid` / `path`) | Path-parameter `schema` (see [Typed routes](routing.md#typed-routes)); a text placeholder takes the handler's scalar annotation, e.g. `item_id: int` → `integer` |
 | HTTP methods on the route | Operation objects under the path |
 | Handler docstring — first line | Operation `summary` |
 | Handler docstring — rest | Operation `description` |
@@ -261,7 +261,8 @@ both ends of the wire.
   tag-based grouping in Swagger UI requires manual annotation
   today.
 - **Status-code variants.**  Every operation emits `200: OK`, plus
-  `400` and `422` when it takes a dataclass body.  Distinguishing `201 Created` for POST,
+  `400` and `422` when it takes a dataclass body and `422` when a query
+  or path parameter carries a constraint.  Distinguishing `201 Created` for POST,
   `204 No Content` for DELETE, etc. needs more cues than the
   return annotation alone.
 
