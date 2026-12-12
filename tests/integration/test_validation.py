@@ -111,6 +111,10 @@ def make_app():
     async def item(item_id: Annotated[int, Gt(0)]):
         return {"id": item_id}
 
+    @app.route(path="/optional/{item_id}")
+    async def optional_item(item_id: Annotated[int | None, Gt(0)]):
+        return {"id": item_id}
+
     @app.route(path="/search", methods=[QUERY], accept_query=["text/plain"])
     async def search(body: bytes):
         raise UnprocessableQuery("unknown field")
@@ -321,6 +325,8 @@ async def test_query_parameters_carry_constraints(client):
     assert (await client.get("/items?page=abc")).status_code == 400
     assert (await client.get("/items/3")).json() == {"id": 3}
     assert await errors(await client.get("/items/0")) == {"item_id": "must be greater than 0"}
+    assert (await client.get("/optional/1")).json() == {"id": 1}
+    assert await errors(await client.get("/optional/0")) == {"item_id": "must be greater than 0"}
 
 
 @pytest.mark.asyncio

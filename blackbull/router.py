@@ -10,7 +10,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 import typing
-from typing import Any, Callable, NamedTuple, Tuple, Type, Optional, Union, get_args, get_origin
+from typing import Any, Callable, NamedTuple, Tuple, Type, Optional
 from functools import wraps, partial
 from http import HTTPStatus, HTTPMethod
 import json
@@ -23,8 +23,8 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _tests, _plan,
-                         _param_constraints)
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _param_constraints,
+                         _plan, _tests, _unwrap_optional)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -546,16 +546,6 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
 # Simplified-handler parameter classification
 # ---------------------------------------------------------------------------
 
-def _unwrap_optional(ann: Any) -> Any:
-    """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
-    origin = get_origin(ann)
-    if origin is Union or origin is types.UnionType:
-        non_none = [a for a in get_args(ann) if a is not type(None)]
-        if len(non_none) == 1:
-            return non_none[0]
-    return ann
-
-
 class _QuerySpec(NamedTuple):
     """Registration-time plan for one query parameter."""
     name: str
@@ -716,7 +706,7 @@ def _annotations(fn, include_extras: bool = False) -> dict:
         try:
             out[n] = typing.get_type_hints(one, include_extras=include_extras)[n]
         except Exception:
-            pass
+            pass  # unresolvable: keep it as written for the caller to judge
     return out
 
 
@@ -783,7 +773,8 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"{what} {fn.__name__!r}: parameter {name!r} is reserved for "
                     f"{owner} and cannot carry a Depends default — rename the "
                     f"parameter.")
-            plan.append((name, kind, None if bare else ann))
+            plan.append((name, kind, None if bare else
+                         _unwrap_optional(ann) if kind is _ParamKind.PATH else ann))
         elif is_dep:
             plan.append((name, _ParamKind.DEPENDS, default))
         elif not websocket and (ann is _Conn or (name == 'request' and bare)):

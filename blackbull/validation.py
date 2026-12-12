@@ -114,13 +114,20 @@ def _checker(checks: tuple) -> Callable[[Any], str | None]:
     return check
 
 
-def _param_constraints(ann: Any) -> tuple:
-    """Constraints of a query or path parameter, through ``| None`` and nested ``Annotated``."""
+def _unwrap_optional(ann: Any) -> Any:
+    """``T | None`` / ``Optional[T]`` → ``T``; anything else unchanged."""
     origin = get_origin(ann)
     if origin is Union or origin is types.UnionType:
         non_none = [a for a in get_args(ann) if a is not type(None)]
-        return _param_constraints(non_none[0]) if len(non_none) == 1 else ()
-    if origin is Annotated:
+        if len(non_none) == 1:
+            return non_none[0]
+    return ann
+
+
+def _param_constraints(ann: Any) -> tuple:
+    """Constraints of a query or path parameter, through ``| None`` and nested ``Annotated``."""
+    ann = _unwrap_optional(ann)
+    if get_origin(ann) is Annotated:
         base, *metadata = get_args(ann)
         return _param_constraints(base) + tuple(_constraints(metadata))
     return ()
