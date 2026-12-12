@@ -895,6 +895,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../html-task-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTML task manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../dependency-injection/" class="md-nav__link">
         
   
@@ -6617,7 +6645,7 @@ package, following the <a href="../extensions/"><code>init_app(app)</code></a> e
 convention.  The in-tree <code>blackbull.middleware.Session</code> was
 deprecated in 0.38 and <strong>removed in 0.54.0</strong>.</p>
 <p>Migration is a one-line swap:</p>
-<div class="highlight"><pre><span></span><code><span class="c1"># pip install blackbull-session</span>
+<div class="highlight"><pre><span></span><code><span class="c1"># pip install "blackbull-session&gt;=0.3.0"</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackbull_session</span><span class="w"> </span><span class="kn">import</span> <span class="n">SessionExtension</span>
 
 <span class="n">SessionExtension</span><span class="p">(</span><span class="n">app</span><span class="p">)</span>                        <span class="c1"># reads BB_SESSION_SECRET</span>
