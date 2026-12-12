@@ -852,6 +852,7 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
     if fast_query:
         query_by_raw = {name.encode('ascii'): name for name, _ in query_specs}
         query_names = frozenset(name for name, _ in query_specs)
+    query_checks = {name: spec.checks for name, spec in query_specs if spec.checks}
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
@@ -875,19 +876,18 @@ def _binder(plan: tuple, has_query: bool, fn_name: str):
                     kwargs[name] = payload.default
                 else:
                     try:
-                        value = (_coerce_declared_query(payload, raw)
-                                 if fast_query else payload.coercer(raw))
+                        kwargs[name] = (_coerce_declared_query(payload, raw)
+                                        if fast_query else payload.coercer(raw))
                     except (ValueError, TypeError) as exc:
                         shown = unquote_plus(raw.decode('latin-1')) if isinstance(raw, bytes) else raw
                         detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
-                    if payload.checks:
-                        message = _violation(payload.checks, value)
+                    if query_checks and name in query_checks:
+                        message = _violation(query_checks[name], kwargs[name])
                         if message is not None:
                             raise _Unbound(f'query parameter {name!r}: {message}',
                                            ValidationError({name: message}))
-                    kwargs[name] = value
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
                 if isinstance(payload, type) and not isinstance(raw, payload):
