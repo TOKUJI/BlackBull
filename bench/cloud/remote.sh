@@ -22,10 +22,11 @@
 # Setup that starts while cloud-init still configures the instance can lose
 # its connection; a failed ssh here is retried until CLOUD_READY_SECONDS.
 remote_ready() {
-    local host="$1" deadline=$((SECONDS + CLOUD_READY_SECONDS)) out
+    local host="$1" deadline=$((SECONDS + CLOUD_READY_SECONDS)) out left
     while :; do
-        if out="$(ssh -n "${SSH_OPTS[@]}" "$host" \
-                ": remote-ready; if command -v cloud-init > /dev/null; then timeout $CLOUD_READY_SECONDS cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
+        left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || left=1
+        if out="$(timeout --foreground "$((left + 30))" ssh -n "${SSH_OPTS[@]}" "$host" \
+                ": remote-ready; if command -v cloud-init > /dev/null; then timeout $left cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
             # cloud-init exits 2 for a finished boot with recoverable errors.
             case "$out" in
                 0|2|absent) ;;

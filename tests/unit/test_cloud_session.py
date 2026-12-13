@@ -381,3 +381,14 @@ def test_cloud_init_still_running_at_the_limit_ends_the_session_before_setup(clo
     assert done.returncode != 0
     assert 'install DEPLOY_GIT=0' not in _calls(cloud)
     assert _calls(cloud)[-1] == 'down'
+
+
+def test_the_cloud_init_wait_gets_only_what_is_left_of_the_readiness_budget(cloud):
+    (cloud[2] / 'ready-failures').write_text('2')
+    done = _session(cloud, CLOUD_READY_SECONDS='100', CLOUD_READY_RETRY='2')
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    ready = [c for c in (cloud[2] / 'ssh.log').read_text().splitlines() if ': remote-ready' in c]
+    budget = int(ready[-1].split('timeout ')[1].split()[0])
+    # Four seconds passed; the slack absorbs a wall-clock step back.
+    assert budget <= 98, ready
