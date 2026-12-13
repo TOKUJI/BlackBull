@@ -30,7 +30,6 @@ profiles BlackBull's runtime supports today:
 | Profile         | Endpoint               | Status |
 |-----------------|------------------------|--------|
 | baseline        | GET/POST `/baseline11` | ✓ (declared `a`/`b` ints; a non-integer value is 400) |
-| pipelined       | GET/POST `/baseline11` | ✓ (same endpoint, pipeline-driven workload) |
 | limited-conn    | GET/POST `/baseline11` | ✓ |
 | json            | GET `/json/{count}`    | ✓ |
 | json-tls        | GET `/json/{count}` on :8081 | ✓ |
@@ -99,6 +98,7 @@ To actually drive the validation + benchmark scripts:
 ```bash
 # One-time: clone HttpArena somewhere outside the BlackBull repo.
 git clone https://github.com/MDA2AV/HttpArena.git ~/work/HttpArena
+git -C ~/work/HttpArena checkout "$(cat bench/httparena/harness.ref)"  # the commit EC2 runs
 
 # Vendor this directory under HttpArena's frameworks/ tree:
 mkdir -p ~/work/HttpArena/frameworks/blackbull

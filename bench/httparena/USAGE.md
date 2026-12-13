@@ -116,6 +116,7 @@ docker build -f bench/httparena/Dockerfile.dev -t blackbull-httparena:dev bench/
 
 ```bash
 git clone https://github.com/MDA2AV/HttpArena.git ~/work/HttpArena
+git -C ~/work/HttpArena checkout "$(cat bench/httparena/harness.ref)"  # EC2 と同じコミット
 
 mkdir -p ~/work/HttpArena/frameworks/blackbull
 cp -r bench/httparena/* ~/work/HttpArena/frameworks/blackbull/
@@ -157,8 +158,8 @@ bash bench/httparena/validate_local.sh HEAD
 #    → 実行ディレクトリ（bench/lib/results.sh）の verdict.txt（PASS / FAIL / …）
 ```
 
-`validate_local.sh` は初回に `MDA2AV/HttpArena` を `~/HttpArena` へ clone し、
-`patch_httparena.py` / `patch_cpuset.sh` を適用、フレームワーク staging・
+`validate_local.sh` は `MDA2AV/HttpArena` の固定コミット（`harness.ref`）を `~/HttpArena` へ取得し、
+`patch_cpuset.sh` を適用、フレームワーク staging・
 イメージ pre-build（validate.sh の 300 秒 watchdog 対策）・
 `VALIDATE_WALL` バウンド付きで `validate.sh` を実行します。
 
