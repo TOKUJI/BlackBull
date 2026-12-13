@@ -82,9 +82,12 @@ cleanup_failed_provision() {
     local rc=$?
     trap - EXIT HUP INT TERM
     if [ "$rc" -ne 0 ] && [ -f "$STATE_FILE" ]; then
-        # Evidence is best-effort: nothing in it may stop the teardown below.
+        # Evidence is best-effort: neither a failing EC2 query nor an interrupt
+        # during one (they take up to minutes) may stop the teardown below.
+        trap '' HUP INT TERM
         # shellcheck source=diag.sh
         [ -z "${DIAG_DIR:-}" ] || (set +e; source "$(dirname "$0")/diag.sh"; diag_aws) || true
+        trap - HUP INT TERM
         echo "bench/cloud: provisioning failed; cleaning recorded resources" >&2
         if ! STATE_FILE="$STATE_FILE" bash "$(dirname "$0")/down.sh"; then
             rc=1
