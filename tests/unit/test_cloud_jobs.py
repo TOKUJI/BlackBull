@@ -126,7 +126,8 @@ def test_the_httparena_runner_pulls_back_only_the_results(tmp_path):
     assert done.returncode == 0, done.stderr
 
     pulled = sorted(str(p.relative_to(run)) for p in run.rglob('*') if p.is_file())
-    assert pulled == ['httparena-tree/results/baseline/512/blackbull.json']
+    assert pulled == ['httparena-tree/frameworks/blackbull/meta.json',
+                      'httparena-tree/results/baseline/512/blackbull.json']
 
 
 def _httparena(script: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -176,22 +177,33 @@ def test_the_pinned_commit_is_recorded_and_a_run_may_override_it():
     assert 'httparena_ref=abc123' in _httparena(show, HTTPARENA_REF='abc123').stdout.split()
 
 
-def _collect(tmp_path, results: list[str]) -> subprocess.CompletedProcess[str]:
+def _collect(tmp_path, results: list[str], metas: dict[str, list[str]] | None = None,
+             allowlist: list[str] | None = None,
+             manifest: str | None = None) -> subprocess.CompletedProcess[str]:
     run = tmp_path / 'run'
+    tree = run / 'httparena-tree'
     (run / 'logs').mkdir(parents=True)
-    (run / 'logs/benchmark-a-baseline.log').write_text('x')
-    (run / 'manifest.json').write_text(json.dumps(
+    (run / 'manifest.json').write_text(manifest if manifest is not None else json.dumps(
         {'settings': {'frameworks': 'blackbull-a blackbull-b', 'profiles': 'baseline limited-conn'}}))
+    for fw, tests in (metas or {}).items():
+        (tree / 'frameworks' / fw).mkdir(parents=True)
+        (tree / 'frameworks' / fw / 'meta.json').write_text(json.dumps({'tests': tests}))
+    if allowlist is not None:
+        (tree / 'scripts').mkdir(parents=True)
+        (tree / 'scripts/connections-5m-allowlist.json').write_text(json.dumps({'frameworks': allowlist}))
     for rel in results:
-        path = run / 'httparena-tree/results' / rel
+        path = tree / 'results' / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'rps': 1, 'framework': path.stem}))
     return _httparena('job_collect', LOCAL_RUN=str(run))
 
 
+_EVERY = [f'{p}/{c}/{fw}.json' for p, c in (('baseline', 512), ('limited-conn', 4096))
+          for fw in ('blackbull-a', 'blackbull-b')]
+
+
 def test_a_run_with_every_result_is_complete(tmp_path):
-    done = _collect(tmp_path, [f'{p}/{c}/{fw}.json' for p, c in (('baseline', 512), ('limited-conn', 4096))
-                               for fw in ('blackbull-a', 'blackbull-b')])
+    done = _collect(tmp_path, _EVERY)
     assert done.returncode == 0, done.stdout + done.stderr
 
 
@@ -205,3 +217,31 @@ def test_a_run_missing_any_framework_or_profile_result_is_not_complete(tmp_path)
 def test_a_run_without_any_result_is_not_complete(tmp_path):
     done = _collect(tmp_path, [])
     assert done.returncode != 0
+
+
+def test_a_profile_the_framework_does_not_subscribe_to_needs_no_result(tmp_path):
+    """HttpArena skips it and writes nothing, as it does for a peer's missing profiles."""
+    metas = {'blackbull-a': ['baseline', 'limited-conn'], 'blackbull-b': ['baseline']}
+    done = _collect(tmp_path, _EVERY[:3], metas=metas)
+    assert done.returncode == 0, done.stdout + done.stderr
+    done = _collect(tmp_path / 'again', _EVERY[:2], metas=metas)
+    assert done.returncode != 0
+    assert 'blackbull-a / limited-conn' in done.stderr
+
+
+def test_connections_5m_needs_a_result_only_from_an_allowlisted_framework(tmp_path):
+    manifest = json.dumps({'settings': {'frameworks': 'blackbull-a blackbull-b',
+                                        'profiles': 'connections-5m'}})
+    metas = {'blackbull-a': ['connections-5m'], 'blackbull-b': ['connections-5m']}
+    done = _collect(tmp_path, ['connections-5m/5000000/blackbull-a.json'], metas=metas,
+                    allowlist=['blackbull-a'], manifest=manifest)
+    assert done.returncode == 0, done.stdout + done.stderr
+    done = _collect(tmp_path / 'again', [], metas=metas, allowlist=['blackbull-a'], manifest=manifest)
+    assert done.returncode != 0
+    assert 'blackbull-a / connections-5m' in done.stderr
+
+
+def test_a_run_whose_manifest_cannot_name_the_requested_runs_is_not_complete(tmp_path):
+    for i, manifest in enumerate(('not json', '{"settings": {}}')):
+        done = _collect(tmp_path / str(i), _EVERY, manifest=manifest)
+        assert done.returncode != 0, manifest

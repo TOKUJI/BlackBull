@@ -243,6 +243,14 @@ job_runner() {
     # also carries the upstream site's published logs, hundreds of MB.
     printf 'mkdir -p %q/httparena-tree && rsync -a ~/HttpArena/results/ %q/httparena-tree/results/\n' \
         "$REMOTE_RUN" "$REMOTE_RUN"
+    # What each framework subscribes to, so job_collect knows which results to expect.
+    local fw
+    for fw in $FRAMEWORKS; do
+        printf 'mkdir -p %q && cp ~/HttpArena/frameworks/%q/meta.json %q/\n' \
+            "$REMOTE_RUN/httparena-tree/frameworks/$fw" "$fw" "$REMOTE_RUN/httparena-tree/frameworks/$fw"
+    done
+    printf '[ ! -f ~/HttpArena/scripts/connections-5m-allowlist.json ] || { mkdir -p %q && cp ~/HttpArena/scripts/connections-5m-allowlist.json %q/; }\n' \
+        "$REMOTE_RUN/httparena-tree/scripts" "$REMOTE_RUN/httparena-tree/scripts"
     echo 'exit $rc'
 }
 
@@ -259,14 +267,30 @@ job_on_poll() {
     fi
 }
 
-# Complete means a result for every requested framework and profile; a
-# refused or crashed benchmark still leaves its log behind.
+# Complete means a result for every requested framework and profile that
+# HttpArena runs: it skips, writing nothing, a profile missing from a
+# framework's meta.json tests and connections-5m off its allowlist.
+_httparena_expects() {  # FRAMEWORK PROFILE; true unless provably skipped
+    local tree="$LOCAL_RUN/httparena-tree" meta="$LOCAL_RUN/httparena-tree/frameworks/$1/meta.json"
+    if [ "$2" = connections-5m ] && [ -f "$tree/scripts/connections-5m-allowlist.json" ]; then
+        jq -e --arg fw "$1" '.frameworks // [] | index($fw)' \
+            "$tree/scripts/connections-5m-allowlist.json" > /dev/null || return 1
+    fi
+    [ -f "$meta" ] || return 0
+    jq -e --arg p "$2" '(.tests // []) as $t | ($t | length) == 0 or ($t | index($p))' "$meta" > /dev/null
+}
+
 job_collect() {
-    local fw prof missing=0
+    local fw prof fws profs missing=0
     python3 bench/httparena/compare_table.py "$LOCAL_RUN" \
         || echo "    (comparison table skipped)"
-    for fw in $(jq -r .settings.frameworks "$LOCAL_RUN/manifest.json"); do
-        for prof in $(jq -r .settings.profiles "$LOCAL_RUN/manifest.json"); do
+    fws="$(jq -er '.settings.frameworks | strings' "$LOCAL_RUN/manifest.json")" \
+        && profs="$(jq -er '.settings.profiles | strings' "$LOCAL_RUN/manifest.json")" \
+        && [ -n "${fws// }" ] && [ -n "${profs// }" ] \
+        || { echo "httparena: manifest.json names no frameworks or profiles" >&2; return 1; }
+    for fw in $fws; do
+        for prof in $profs; do
+            _httparena_expects "$fw" "$prof" || continue
             compgen -G "$LOCAL_RUN/httparena-tree/results/$prof/*/$fw.json" > /dev/null && continue
             echo "httparena: no result for $fw / $prof" >&2
             missing=1
