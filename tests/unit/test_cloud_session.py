@@ -66,6 +66,7 @@ echo "$cmd" >> "$FAKE_SSH_LOG"
 [[ "$cmd" == *shutdown* ]] && exit 0
 [[ "$cmd" == *diag-heartbeat* && "${FAKE_HEARTBEAT_FAILS:-0}" = 1 ]] && { echo 'debug1: fake verbose' >&2; exit 255; }
 [[ "$cmd" == *journalctl* ]] && { echo journal-line; exec -a "fake-journal-$FAKE_TAG" sleep 30; }
+[[ "$cmd" == *": remote-ready"* && "${FAKE_CLOUD_INIT_TIMEOUT:-0}" = 1 ]] && { echo 124; exit 0; }
 if [[ "$cmd" == *": remote-ready"* && -f "$FAKE_READY_FAILURES" ]]; then
     n=$(cat "$FAKE_READY_FAILURES")
     if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_READY_FAILURES"; exit 255; fi
@@ -286,6 +287,8 @@ def test_a_session_records_reachability_and_the_journal_and_leaves_no_watcher(cl
     probes = (diag / 'probe-server.log').read_text().splitlines()
     assert any(' ssh=ok uptime=' in line and 'cloud-init=' in line for line in probes), probes
     assert 'journal-line' in (diag / 'journal-server.log').read_text()
+    first = next(c for c in (cloud[2] / 'ssh.log').read_text().splitlines() if 'journalctl' in c)
+    assert '-b' in first.split() and '--no-tail' in first.split(), first
     assert _leftovers(cloud) == []
 
 
@@ -357,3 +360,11 @@ def test_watchers_end_when_the_session_is_killed_without_its_trap(cloud):
         assert _leftovers(cloud) == []
     finally:
         session.kill()
+
+
+def test_cloud_init_still_running_at_the_limit_ends_the_session_before_setup(cloud):
+    done = _session(cloud, FAKE_CLOUD_INIT_TIMEOUT='1')
+
+    assert done.returncode != 0
+    assert 'install DEPLOY_GIT=0' not in _calls(cloud)
+    assert _calls(cloud)[-1] == 'down'

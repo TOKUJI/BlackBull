@@ -92,7 +92,7 @@ _diag_watch() {
 }
 
 _diag_journal() {
-    local dir="$1" role="$2" host="$3" since=-b rc
+    local dir="$1" role="$2" host="$3" since='-b --no-tail' rc
     while :; do
         ssh -n "${SSH_OPTS[@]}" "$host" "sudo journalctl -f -o short-iso $since" \
             >> "$dir/journal-$role.log" 2>&1

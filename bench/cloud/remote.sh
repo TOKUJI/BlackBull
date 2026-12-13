@@ -29,7 +29,8 @@ remote_ready() {
             # cloud-init exits 2 for a finished boot with recoverable errors.
             case "$out" in
                 0|2|absent) ;;
-                124) echo "WARNING: cloud-init on $host still running after ${CLOUD_READY_SECONDS} s; continuing" >&2 ;;
+                124) echo "remote_ready: cloud-init on $host still running after ${CLOUD_READY_SECONDS} s" >&2
+                     return 1 ;;
                 *) echo "WARNING: cloud-init on $host finished with status $out" >&2 ;;
             esac
             return 0

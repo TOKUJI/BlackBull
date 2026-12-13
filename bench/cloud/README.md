@@ -31,8 +31,9 @@ is a complete A/B (method: [AB-HIGH-PRECISION.md](../ab/AB-HIGH-PRECISION.md)).
   (`bash bench/cloud/session.sh <job> finish`) and the time the instance
   terminates itself.  An interrupted session keeps it too.
 - **Setup starts on a settled instance.**  After provisioning the session waits
-  for cloud-init to finish, retrying a failed ssh for `CLOUD_READY_SECONDS`
-  (600); every ssh, scp and rsync retries a failed connect three times.
+  for cloud-init to finish, retrying a failed ssh, for at most
+  `CLOUD_READY_SECONDS` (600), and fails if it is still running then; every
+  ssh, scp and rsync retries a failed connect three times.
 - **A lost instance leaves evidence.**  `diag/` in the run directory holds,
   per instance, an ssh heartbeat log every 30 s (`probe-*.log`; while it
   fails, every 5 s with whether port 22 still accepts, plus the verbose client
