@@ -66,15 +66,6 @@ else
 fi
 
 # --- 3. patch the harness ---------------------------------------------------
-# patch_httparena.py asserts exactly-one match per substitution, so it is NOT
-# idempotent: apply only when the framework.sh WEB_WORKERS injection is absent.
-if grep -q 'WEB_WORKERS' "$HARENA_DIR/scripts/lib/framework.sh"; then
-    echo "harness already patched (WEB_WORKERS injection present)"
-else
-    echo ">>> applying patch_httparena.py ..."
-    python3 "$REPO_ROOT/bench/httparena/patch_httparena.py" "$HARENA_DIR"
-fi
-
 # patch_cpuset.sh remaps the reference host's cpusets onto this box's vCPUs
 # (redis 0,64 / gcannon 32-63,96-127 do not exist here).  It hardcodes
 # `cd ~/HttpArena` internally, so HARENA_DIR must be ~/HttpArena for it.

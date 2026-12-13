@@ -2,7 +2,7 @@
 #
 # Sanic supports HTTP/1.1 + WebSocket only (no HTTP/2, no gRPC).
 # Profiles: baseline, json, json-tls, static, json-comp, upload,
-# echo-ws, echo-ws-pipeline, pipelined, limited-conn, crud, async-db,
+# echo-ws, echo-ws-pipeline, limited-conn, crud, async-db,
 # api-4, api-16.
 
 FROM python:3.13-slim
