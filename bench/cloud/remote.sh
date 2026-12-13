@@ -25,7 +25,7 @@ remote_ready() {
     local host="$1" deadline=$((SECONDS + CLOUD_READY_SECONDS)) out
     while :; do
         if out="$(ssh -n "${SSH_OPTS[@]}" "$host" \
-                ": remote-ready; if command -v cloud-init > /dev/null; then cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
+                ": remote-ready; if command -v cloud-init > /dev/null; then timeout $CLOUD_READY_SECONDS cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
             # cloud-init exits 2 for a finished boot with recoverable errors.
             case "$out" in
                 0|2|absent) ;;
@@ -70,7 +70,8 @@ remote_wait() {
     REMOTE_STATUS=
     while :; do
         polls=$((polls + 1))
-        if state="$(ssh -n "${SSH_OPTS[@]}" "$host" "$probe" 2>/dev/null)"; then
+        # This loop counts its own failures; one connect attempt per poll.
+        if state="$(ssh -n -o ConnectionAttempts=1 "${SSH_OPTS[@]}" "$host" "$probe" 2>/dev/null)"; then
             failures=0
             case "$state" in
                 'done '*) REMOTE_STATUS="${state#done }"; [ "$REMOTE_STATUS" = 0 ]; return $? ;;

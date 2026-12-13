@@ -121,6 +121,7 @@ if [ "$MODE" = finish ]; then
     _bench_aws_load_state || exit 1
     WAIT_SECONDS="${CLOUD_WAIT_SECONDS:-$WAIT_SECONDS}"
     HOST="$(host_of "$JOB_HOST")"
+    export DIAG_DIR="$LOCAL_RUN/diag"
     LAUNCHED=1
     exec > >(tee -a "$LOCAL_RUN/session.log") 2>&1
     trap on_exit EXIT
@@ -145,6 +146,7 @@ bench_run_dir "cloud_$JOB" instance_type="$INSTANCE_TYPE" topo="${TOPO:-single}"
 LOCAL_RUN="$BENCH_RUN_DIR"
 RUN_REL="${LOCAL_RUN#"$REPO_ROOT"/}"
 REMOTE_RUN="$REMOTE_REPO/$RUN_REL"
+export DIAG_DIR="$LOCAL_RUN/diag"
 exec > >(tee -a "$LOCAL_RUN/session.log") 2>&1
 echo "=== cloud session: $JOB -> $LOCAL_RUN"
 echo "  wait limit ${WAIT_SECONDS} s, fail-safe shutdown in ${FAILSAFE_MINUTES} min"

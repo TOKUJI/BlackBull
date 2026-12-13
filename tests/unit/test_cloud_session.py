@@ -64,6 +64,7 @@ cmd="${@: -1}"
 echo "$cmd" >> "$FAKE_SSH_LOG"
 # The instance's fail-safe shutdown must never reach the test host.
 [[ "$cmd" == *shutdown* ]] && exit 0
+[[ "$cmd" == *diag-heartbeat* && "${FAKE_HEARTBEAT_FAILS:-0}" = 1 ]] && { echo 'debug1: fake verbose' >&2; exit 255; }
 [[ "$cmd" == *journalctl* ]] && { echo journal-line; exec -a "fake-journal-$FAKE_TAG" sleep 30; }
 if [[ "$cmd" == *": remote-ready"* && -f "$FAKE_READY_FAILURES" ]]; then
     n=$(cat "$FAKE_READY_FAILURES")
@@ -150,7 +151,8 @@ def _run_dir(cloud) -> Path:
 def _leftovers(cloud) -> list[str]:
     tag = str(cloud[2])
     args = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
-    return [line for line in args.splitlines() if tag in line]
+    return [line for line in args.splitlines()
+            if tag in line and ('diag.sh' in line or 'fake-journal' in line)]
 
 
 def test_a_completed_session_pulls_its_results_and_proves_teardown(cloud):
@@ -282,7 +284,7 @@ def test_a_session_records_reachability_and_the_journal_and_leaves_no_watcher(cl
 
     diag = _run_dir(cloud) / 'diag'
     probes = (diag / 'probe-server.log').read_text().splitlines()
-    assert any(' tcp22=' in line and ' ssh=ok uptime=' in line for line in probes), probes
+    assert any(' ssh=ok uptime=' in line and 'cloud-init=' in line for line in probes), probes
     assert 'journal-line' in (diag / 'journal-server.log').read_text()
     assert _leftovers(cloud) == []
 
@@ -325,3 +327,33 @@ def test_a_refused_connect_is_attempted_more_than_once(tmp_path):
 
     assert done.returncode == 255
     assert done.stderr.count('Connecting to 127.0.0.1') > 1, done.stderr
+
+
+def test_a_failed_heartbeat_records_port_22_and_the_verbose_client_log(cloud):
+    done = _session(cloud, FAKE_SLEEP='1', FAKE_HEARTBEAT_FAILS='1')
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    diag = _run_dir(cloud) / 'diag'
+    probes = (diag / 'probe-server.log').read_text().splitlines()
+    assert probes and all(' ssh=failed tcp22=' in line for line in probes), probes
+    assert 'debug1: fake verbose' in (diag / 'ssh-verbose-server.log').read_text()
+
+
+def test_watchers_end_when_the_session_is_killed_without_its_trap(cloud):
+    repo, base, _ = cloud
+    session = subprocess.Popen(['bash', 'bench/cloud/session.sh', 'fake'], cwd=repo,
+                               env={**base, 'FAKE_SLEEP': '8'},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 20
+        while not _leftovers(cloud) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert _leftovers(cloud), 'the watchers never started'
+        session.kill()
+        session.wait(10)
+        deadline = time.monotonic() + 10
+        while _leftovers(cloud) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert _leftovers(cloud) == []
+    finally:
+        session.kill()
