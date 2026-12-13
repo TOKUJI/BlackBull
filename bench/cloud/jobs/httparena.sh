@@ -1,7 +1,7 @@
 # bench/cloud/jobs/httparena.sh — HttpArena's own validate + benchmark on EC2
 # (`just httparena-bench`).
 #
-# Prepares the instance itself (Docker, gcannon, wrk, h2load, ghz, a fresh
+# Prepares the instance itself (Docker, gcannon, wrk, h2load, ghz, the pinned
 # MDA2AV/HttpArena clone), vendors bench/httparena/ as one framework directory
 # per BlackBull variant, then runs bench/httparena/run_httparena.sh detached.
 # AMD by default: no SMT, so HttpArena's half-split cpusets isolate the server
@@ -26,13 +26,15 @@
 #   WEB_WORKERS(=framework default) WEB_NOFILE(=65536) WRK_CPUS WRK_NOFILE(=65536)
 #   DATABASE_MAX_CONN  Postgres connection pool for the whole cluster
 #   WATCHDOG_RECOVER(=1)  restart a hung Docker daemon between polls
+#   HTTPARENA_REF(=bench/httparena/harness.ref)  the upstream commit to run
 
 : "${INSTANCE_TYPE:=c7a.2xlarge}"
 TOPO=single
+: "${HTTPARENA_REF:=$(< "$(dirname "${BASH_SOURCE[0]}")/../../httparena/harness.ref")}"
 
 HTTPARENA_KNOBS=(PROFILES FRAMEWORKS INSTANCE_TYPE BLACKBULL_VERSION PYTHON_IMAGE LOCAL_BB_WHEEL
                  BB_UVLOOP BB_ACCESS_LOG BB_PHASE_TRACE SKIP_VALIDATE STAGE_PEERS WEB_WORKERS
-                 WEB_NOFILE WRK_CPUS WRK_NOFILE DATABASE_MAX_CONN BB_WHEELS BB_APPS)
+                 WEB_NOFILE WRK_CPUS WRK_NOFILE DATABASE_MAX_CONN BB_WHEELS BB_APPS HTTPARENA_REF)
 
 job_preflight() {
     [ -n "${PROFILES:-}" ] || { echo "httparena: set PROFILES (e.g. 'baseline json static')" >&2; return 1; }
@@ -98,9 +100,10 @@ _install_tooling() {
 }
 
 _clone_httparena() {
-    echo ">>> cloning MDA2AV/HttpArena ..."
-    _ssh 'set -euo pipefail; cd ~; sudo rm -rf HttpArena
-        git clone --depth 1 https://github.com/MDA2AV/HttpArena.git' || return 1
+    echo ">>> fetching MDA2AV/HttpArena at $HTTPARENA_REF ..."
+    _ssh "set -euo pipefail; cd ~; sudo rm -rf HttpArena; git init -q HttpArena; cd HttpArena
+        git fetch -q --depth 1 https://github.com/MDA2AV/HttpArena.git $HTTPARENA_REF
+        git checkout -q FETCH_HEAD" || return 1
     # Upstream pins Redis and the load generator to CPUs a small instance lacks.
     scp "${SSH_OPTS[@]}" bench/httparena/patch_cpuset.sh "$HA_HOST:build/patch_cpuset.sh" >/dev/null \
         && _ssh 'bash ~/build/patch_cpuset.sh' || return 1
@@ -256,8 +259,18 @@ job_on_poll() {
     fi
 }
 
+# Complete means a result for every requested framework and profile; a
+# refused or crashed benchmark still leaves its log behind.
 job_collect() {
+    local fw prof missing=0
     python3 bench/httparena/compare_table.py "$LOCAL_RUN" \
         || echo "    (comparison table skipped)"
-    compgen -G "$LOCAL_RUN/logs/benchmark-*.log" > /dev/null
+    for fw in $(jq -r .settings.frameworks "$LOCAL_RUN/manifest.json"); do
+        for prof in $(jq -r .settings.profiles "$LOCAL_RUN/manifest.json"); do
+            compgen -G "$LOCAL_RUN/httparena-tree/results/$prof/*/$fw.json" > /dev/null && continue
+            echo "httparena: no result for $fw / $prof" >&2
+            missing=1
+        done
+    done
+    [ "$missing" = 0 ]
 }

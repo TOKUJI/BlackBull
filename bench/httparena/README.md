@@ -99,6 +99,7 @@ To actually drive the validation + benchmark scripts:
 ```bash
 # One-time: clone HttpArena somewhere outside the BlackBull repo.
 git clone https://github.com/MDA2AV/HttpArena.git ~/work/HttpArena
+git -C ~/work/HttpArena checkout "$(cat bench/httparena/harness.ref)"  # the commit EC2 runs
 
 # Vendor this directory under HttpArena's frameworks/ tree:
 mkdir -p ~/work/HttpArena/frameworks/blackbull

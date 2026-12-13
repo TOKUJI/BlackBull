@@ -116,6 +116,7 @@ docker build -f bench/httparena/Dockerfile.dev -t blackbull-httparena:dev bench/
 
 ```bash
 git clone https://github.com/MDA2AV/HttpArena.git ~/work/HttpArena
+git -C ~/work/HttpArena checkout "$(cat bench/httparena/harness.ref)"  # EC2 と同じコミット
 
 mkdir -p ~/work/HttpArena/frameworks/blackbull
 cp -r bench/httparena/* ~/work/HttpArena/frameworks/blackbull/

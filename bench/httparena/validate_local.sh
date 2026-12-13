@@ -18,6 +18,7 @@
 #
 # Env:
 #   HARENA_DIR     harness clone root (default ~/HttpArena)
+#   HTTPARENA_REF  upstream commit (default bench/httparena/harness.ref, as on EC2)
 #   VALIDATE_WALL  wall-clock bound on validate.sh, incl. teardown hang
 #                  (default 720; upstream validate.sh can hang forever in
 #                  cleanup after printing its verdict)
@@ -31,6 +32,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HARENA_DIR="${HARENA_DIR:-$HOME/HttpArena}"
 VALIDATE_WALL="${VALIDATE_WALL:-720}"
 HARENA_REPO="https://github.com/MDA2AV/HttpArena.git"
+HARENA_REF="${HTTPARENA_REF:-$(< "$REPO_ROOT/bench/httparena/harness.ref")}"
 
 # --- 1. resolve the wheel ---------------------------------------------------
 ARG="${1:-HEAD}"
@@ -51,17 +53,13 @@ WHEEL_SHA="$(awk '{print $1}' "$WHEEL.sha256" 2>/dev/null || sha256sum "$WHEEL" 
 echo "    sha256: $WHEEL_SHA"
 
 # --- 2. harness clone -------------------------------------------------------
-if [ ! -d "$HARENA_DIR/.git" ]; then
-    echo ">>> cloning harness to $HARENA_DIR ..."
-    git clone --depth 1 "$HARENA_REPO" "$HARENA_DIR"
-elif [ "${HARENA_REFRESH:-1}" = "1" ]; then
-    # EC2 clones fresh on every run; this one persisted and did not, so the
-    # two drifted until a profile the entry subscribes to existed on one side
-    # and not the other -- and upstream force-pushes, so a fetch is not enough.
-    # The local patches below are re-applied every run, so a hard reset costs
-    # nothing.  HARENA_REFRESH=0 pins the clone when that is what you want.
-    echo ">>> refreshing harness at $HARENA_DIR ..."
-    git -C "$HARENA_DIR" fetch --depth 1 origin main
+if [ ! -d "$HARENA_DIR/.git" ] || [ "${HARENA_REFRESH:-1}" = "1" ]; then
+    # The same upstream commit as the EC2 job.  The local patches below are
+    # re-applied every run, so a hard reset costs nothing.  HARENA_REFRESH=0
+    # keeps an existing clone as it is.
+    echo ">>> fetching harness $HARENA_REF into $HARENA_DIR ..."
+    [ -d "$HARENA_DIR/.git" ] || git init -q "$HARENA_DIR"
+    git -C "$HARENA_DIR" fetch --depth 1 "$HARENA_REPO" "$HARENA_REF"
     git -C "$HARENA_DIR" reset --hard FETCH_HEAD
 else
     echo "harness present at $HARENA_DIR"
@@ -186,6 +184,7 @@ echo "$VERDICT" > "$RESULT_DIR/verdict.txt"
     # that has to be right for an A/B arm to mean anything.
     echo "wheel ref   : $WHEEL_REF"
     echo "harness ref : $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+    echo "upstream    : $(git -C "$HARENA_DIR" rev-parse HEAD)"
     echo "rc    : $RC"
     echo "verdict: $VERDICT"
 } > "$RESULT_DIR/provenance.txt"

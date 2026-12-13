@@ -1,6 +1,7 @@
 """The cloud jobs' local decisions: what they refuse, what they deploy, how long they wait."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -155,3 +156,52 @@ def test_the_httparena_job_refuses_a_missing_app(tmp_path):
     done = _httparena('job_preflight', BB_APPS=f'blackbull={tmp_path / "none.py"}')
     assert done.returncode != 0
     assert 'BB_APPS' in done.stderr
+
+
+def _pinned() -> str:
+    return (ROOT / 'bench/httparena/harness.ref').read_text().strip()
+
+
+def test_the_httparena_clone_fetches_exactly_the_pinned_commit():
+    stubs = '_ssh() { printf "%s\\n" "$1"; }; scp() { :; }; HA_HOST=h; '
+    done = _httparena(f'{stubs} _clone_httparena')
+    assert done.returncode == 0, done.stderr
+    assert f'fetch -q --depth 1 https://github.com/MDA2AV/HttpArena.git {_pinned()}' in done.stdout
+    assert 'git clone' not in done.stdout
+
+
+def test_the_pinned_commit_is_recorded_and_a_run_may_override_it():
+    show = 'job_preflight > /dev/null && printf "%s\\n" "${JOB_SETTINGS[@]}"'
+    assert f'httparena_ref={_pinned()}' in _httparena(show).stdout.split()
+    assert 'httparena_ref=abc123' in _httparena(show, HTTPARENA_REF='abc123').stdout.split()
+
+
+def _collect(tmp_path, results: list[str]) -> subprocess.CompletedProcess[str]:
+    run = tmp_path / 'run'
+    (run / 'logs').mkdir(parents=True)
+    (run / 'logs/benchmark-a-baseline.log').write_text('x')
+    (run / 'manifest.json').write_text(json.dumps(
+        {'settings': {'frameworks': 'blackbull-a blackbull-b', 'profiles': 'baseline limited-conn'}}))
+    for rel in results:
+        path = run / 'httparena-tree/results' / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'rps': 1, 'framework': path.stem}))
+    return _httparena('job_collect', LOCAL_RUN=str(run))
+
+
+def test_a_run_with_every_result_is_complete(tmp_path):
+    done = _collect(tmp_path, [f'{p}/{c}/{fw}.json' for p, c in (('baseline', 512), ('limited-conn', 4096))
+                               for fw in ('blackbull-a', 'blackbull-b')])
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_run_missing_any_framework_or_profile_result_is_not_complete(tmp_path):
+    done = _collect(tmp_path, ['baseline/512/blackbull-a.json', 'baseline/512/blackbull-b.json',
+                               'limited-conn/4096/blackbull-a.json'])
+    assert done.returncode != 0
+    assert 'blackbull-b / limited-conn' in done.stderr
+
+
+def test_a_run_without_any_result_is_not_complete(tmp_path):
+    done = _collect(tmp_path, [])
+    assert done.returncode != 0
