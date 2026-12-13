@@ -47,6 +47,8 @@ source "$CLOUD_DIR/jobs/$JOB.sh"
 source "$CLOUD_DIR/config.sh"
 # shellcheck source=remote.sh
 source "$CLOUD_DIR/remote.sh"
+# shellcheck source=diag.sh
+source "$CLOUD_DIR/diag.sh"
 export INSTANCE_TYPE TOPO
 _bench_aws_check_env || exit 1
 SESSION_FILE="$STATE_DIR/session"
@@ -59,6 +61,8 @@ KEEP=0
 on_exit() {
     local rc=$?
     trap - EXIT
+    diag_stop
+    case "$rc" in 0|2) ;; *) diag_aws ;; esac
     if [ "$LAUNCHED" = 1 ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then KEEP=1; fi
     if [ "$KEEP" = 0 ] && [ -f "$STATE_FILE" ]; then
         if bash "$CLOUD_DIR/down.sh"; then
@@ -98,6 +102,8 @@ finish() {
             ;;
     esac
     KEEP=1  # this function tears down itself, so the trap must not repeat it
+    diag_stop
+    [ "$ok" = 1 ] || diag_aws
     bash "$CLOUD_DIR/down.sh" || die "teardown failed; $STATE_FILE is retained — rerun bash bench/cloud/down.sh"
     [ ! -e "$STATE_FILE" ] && [ -f "$STATE_FILE.clean" ] || die "teardown is not verified"
     rm -f "$SESSION_FILE"
@@ -115,10 +121,12 @@ if [ "$MODE" = finish ]; then
     _bench_aws_load_state || exit 1
     WAIT_SECONDS="${CLOUD_WAIT_SECONDS:-$WAIT_SECONDS}"
     HOST="$(host_of "$JOB_HOST")"
+    export DIAG_DIR="$LOCAL_RUN/diag"
     LAUNCHED=1
     exec > >(tee -a "$LOCAL_RUN/session.log") 2>&1
     trap on_exit EXIT
     trap 'exit 130' HUP INT TERM
+    diag_start
     finish
     exit 0
 fi
@@ -138,6 +146,7 @@ bench_run_dir "cloud_$JOB" instance_type="$INSTANCE_TYPE" topo="${TOPO:-single}"
 LOCAL_RUN="$BENCH_RUN_DIR"
 RUN_REL="${LOCAL_RUN#"$REPO_ROOT"/}"
 REMOTE_RUN="$REMOTE_REPO/$RUN_REL"
+export DIAG_DIR="$LOCAL_RUN/diag"
 exec > >(tee -a "$LOCAL_RUN/session.log") 2>&1
 echo "=== cloud session: $JOB -> $LOCAL_RUN"
 echo "  wait limit ${WAIT_SECONDS} s, fail-safe shutdown in ${FAILSAFE_MINUTES} min"
@@ -147,6 +156,7 @@ trap 'exit 130' HUP INT TERM
 bash "$CLOUD_DIR/up.sh" || exit 1
 _bench_aws_load_state || exit 1
 HOST="$(host_of "$JOB_HOST")"
+diag_start
 mkdir -p "$STATE_DIR"
 printf 'SESSION_JOB=%q\nLOCAL_RUN=%q\nRUN_REL=%q\nREMOTE_RUN=%q\nWAIT_SECONDS=%q\nFAILSAFE_AT=%q\nJOB_HOST=%q\n' \
     "$JOB" "$LOCAL_RUN" "$RUN_REL" "$REMOTE_RUN" "$WAIT_SECONDS" "$FAILSAFE_AT" "$JOB_HOST" \
@@ -157,6 +167,9 @@ for ip in "$SERVER_PUBLIC_IP" "${LOADGEN_PUBLIC_IP:-}"; do
     ssh -n "${SSH_OPTS[@]}" "$SSH_USER@$ip" \
         "sudo shutdown -h +$FAILSAFE_MINUTES </dev/null >/dev/null 2>&1" \
         || die "could not arm the fail-safe shutdown on $ip"
+done
+for ip in "$SERVER_PUBLIC_IP" "${LOADGEN_PUBLIC_IP:-}"; do
+    [ -z "$ip" ] || remote_ready "$SSH_USER@$ip" || exit 1
 done
 if [ "$JOB_INSTALL" = 1 ]; then
     DEPLOY_GIT="$JOB_DEPLOY_GIT" bash "$CLOUD_DIR/install.sh" || exit 1

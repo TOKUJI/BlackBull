@@ -475,3 +475,60 @@ esac
     assert "authorize-security-group-ingress" not in calls
     assert "delete-security-group" not in calls
     assert "run-instances" not in calls
+
+
+import pytest
+
+
+@pytest.mark.parametrize("ec2_queries_fail", [False, True])
+def test_up_failure_keeps_the_ec2_console_before_cleanup(tmp_path: Path, ec2_queries_fail: bool) -> None:
+    aws_dir = tmp_path / "bench" / "cloud"
+    bin_dir = tmp_path / "bin"
+    aws_dir.mkdir(parents=True)
+    bin_dir.mkdir()
+    for name in ("up.sh", "diag.sh"):
+        shutil.copy2(ROOT / "bench/cloud" / name, aws_dir / name)
+    (aws_dir / "config.sh").write_text(mock_config())
+    write_executable(
+        aws_dir / "down.sh",
+        "#!/usr/bin/env bash\nprintf 'cleanup\\n' >> \"$MOCK_LOG\"\nrm -f \"$STATE_FILE\"\n",
+    )
+    write_executable(bin_dir / "curl", "#!/usr/bin/env bash\nprintf '203.0.113.1\\n'\n")
+    write_executable(bin_dir / "ssh", "#!/usr/bin/env bash\nexit 0\n")
+    write_executable(
+        bin_dir / "aws",
+        r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_LOG"
+case "$*" in
+    *describe-images*) printf 'ami-test\n' ;;
+    *'describe-key-pairs --key-names'*) exit 1 ;;
+    *create-key-pair*) printf 'mock-key-material\n' ;;
+    *'describe-security-groups --filters'*) printf 'None\n' ;;
+    *create-security-group*) printf 'sg-test\n' ;;
+    *run-instances*) printf 'i-server\n' ;;
+    *'wait instance-running'*) exit 9 ;;
+    *get-console-output*) [ "$EC2_QUERIES_FAIL" = 0 ] || exit 254; printf '{"Output": "boot-log"}\n' ;;
+    *describe-instance-status*) [ "$EC2_QUERIES_FAIL" = 0 ] || exit 254 ;;
+    *) : ;;
+esac
+''',
+    )
+    diag = tmp_path / "diag"
+    log = tmp_path / "calls.log"
+    env = os.environ | {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "STATE_FILE": str(aws_dir / "mock-state"),
+        "MOCK_LOG": str(log),
+        "DIAG_DIR": str(diag),
+        "EC2_QUERIES_FAIL": str(int(ec2_queries_fail)),
+    }
+
+    result = run(aws_dir / "up.sh", env=env)
+
+    assert result.returncode != 0
+    calls = log.read_text().splitlines()
+    console = next(i for i, c in enumerate(calls) if "get-console-output" in c)
+    assert "i-server" in calls[console]
+    assert console < calls.index("cleanup")
+    if not ec2_queries_fail:
+        assert (diag / "console-server.txt").read_text() == "boot-log\n"

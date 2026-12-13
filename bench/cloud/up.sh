@@ -82,6 +82,12 @@ cleanup_failed_provision() {
     local rc=$?
     trap - EXIT HUP INT TERM
     if [ "$rc" -ne 0 ] && [ -f "$STATE_FILE" ]; then
+        # Evidence is best-effort: neither a failing EC2 query nor an interrupt
+        # during one (they take up to minutes) may stop the teardown below.
+        trap '' HUP INT TERM
+        # shellcheck source=diag.sh
+        [ -z "${DIAG_DIR:-}" ] || (set +e; source "$(dirname "$0")/diag.sh"; diag_aws) || true
+        trap - HUP INT TERM
         echo "bench/cloud: provisioning failed; cleaning recorded resources" >&2
         if ! STATE_FILE="$STATE_FILE" bash "$(dirname "$0")/down.sh"; then
             rc=1
@@ -278,7 +284,7 @@ wait_for_ssh() {
     local deadline
     deadline=$(( $(date +%s) + 180 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        if ssh "${SSH_OPTS[@]}" "$SSH_USER@$ip" 'echo ok' >/dev/null 2>&1; then
+        if ssh -o ConnectionAttempts=1 "${SSH_OPTS[@]}" "$SSH_USER@$ip" 'echo ok' >/dev/null 2>&1; then
             echo "  SSH ready ($role)."
             return 0
         fi
