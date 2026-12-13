@@ -62,6 +62,7 @@ SSH_OPTS=(
     -o StrictHostKeyChecking=accept-new
     -o UserKnownHostsFile="$KNOWN_HOSTS_FILE"
     -o ConnectTimeout=10
+    -o ConnectionAttempts=3
     -o ServerAliveInterval=30
 )
 

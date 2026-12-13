@@ -27,13 +27,14 @@ SSH_USER=tester
 SSH_OPTS=()
 : "${REMOTE_REPO:?}"
 INSTANCE_TYPE=test.large
+AWS_BASE=(aws)
 _bench_aws_check_env() { return 0; }
 _bench_aws_load_state() { source "$STATE_FILE"; }
 '''
 
 UP = '''#!/usr/bin/env bash
 echo up >> "$CALLS"; mkdir -p "$(dirname "$STATE_FILE")"
-printf 'SERVER_PUBLIC_IP=fake\\nTOPO=single\\n' > "$STATE_FILE"
+printf 'SERVER_PUBLIC_IP=fake\\nSERVER_INSTANCE_ID=i-fake\\nTOPO=single\\n' > "$STATE_FILE"
 '''
 INSTALL = ('#!/usr/bin/env bash\necho "install DEPLOY_GIT=${DEPLOY_GIT:-0}" >> "$CALLS"\n'
            '[ "${FAKE_INSTALL_FAILS:-0}" = 0 ]\n')
@@ -63,11 +64,23 @@ cmd="${@: -1}"
 echo "$cmd" >> "$FAKE_SSH_LOG"
 # The instance's fail-safe shutdown must never reach the test host.
 [[ "$cmd" == *shutdown* ]] && exit 0
+[[ "$cmd" == *journalctl* ]] && { echo journal-line; exec -a "fake-journal-$FAKE_TAG" sleep 30; }
+if [[ "$cmd" == *": remote-ready"* && -f "$FAKE_READY_FAILURES" ]]; then
+    n=$(cat "$FAKE_READY_FAILURES")
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_READY_FAILURES"; exit 255; fi
+fi
 if [[ "$cmd" == *": remote-state"* && -f "$FAKE_SSH_FAILURES" ]]; then
     n=$(cat "$FAKE_SSH_FAILURES")
     if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_SSH_FAILURES"; exit 255; fi
 fi
 exec bash -c "$cmd"
+'''
+AWS = r'''#!/usr/bin/env bash
+for a; do case "$a" in get-console-output|describe-instance-status) echo "aws $a" >> "$CALLS" ;; esac; done
+case "$*" in
+    *get-console-output*) echo '{"Output": "console-boot-log"}' ;;
+    *) echo '{"InstanceStatuses": []}' ;;
+esac
 '''
 SCP = r'''#!/usr/bin/env bash
 src="${@: -2:1}"; dest="${@: -1}"
@@ -104,13 +117,16 @@ def cloud(tmp_path: Path):
     _exe(bindir / 'ssh', SSH)
     _exe(bindir / 'scp', SCP)
     _exe(bindir / 'rsync', RSYNC)
+    _exe(bindir / 'aws', AWS)
     subprocess.run(['git', 'init', '-q', str(repo)], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('BENCH_')}
     env.update({
         'PATH': f'{bindir}:{env["PATH"]}', 'REMOTE_REPO': str(remote),
         'CALLS': str(tmp_path / 'calls'), 'FAKE_SSH_LOG': str(tmp_path / 'ssh.log'),
         'FAKE_SSH_FAILURES': str(tmp_path / 'ssh-failures'),
-        'CLOUD_POLL_INTERVAL': '0.2', 'FAKE_SLEEP': '0', 'FAKE_RC': '0',
+        'FAKE_READY_FAILURES': str(tmp_path / 'ready-failures'), 'FAKE_TAG': str(tmp_path),
+        'CLOUD_POLL_INTERVAL': '0.2', 'CLOUD_DIAG_INTERVAL': '0.1', 'CLOUD_READY_RETRY': '0.1',
+        'FAKE_SLEEP': '0', 'FAKE_RC': '0',
     })
     return repo, env, tmp_path
 
@@ -129,6 +145,12 @@ def _calls(cloud) -> list[str]:
 def _run_dir(cloud) -> Path:
     run, = (cloud[0] / 'bench/results/cloud_fake').iterdir()
     return run
+
+
+def _leftovers(cloud) -> list[str]:
+    tag = str(cloud[2])
+    args = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
+    return [line for line in args.splitlines() if tag in line]
 
 
 def test_a_completed_session_pulls_its_results_and_proves_teardown(cloud):
@@ -242,3 +264,64 @@ def test_a_session_failing_before_launch_tears_down_and_leaves_no_session(cloud)
     assert _calls(cloud)[-1] == 'down'
     assert not (cloud[0] / 'bench/.state/aws').exists()
     assert not (cloud[0] / 'bench/.state/session').exists()
+
+
+def test_a_session_failing_after_launch_keeps_the_console_and_status_before_teardown(cloud):
+    done = _session(cloud, FAKE_INSTALL_FAILS='1')
+
+    assert done.returncode != 0
+    assert _calls(cloud)[-3:] == ['aws get-console-output', 'aws describe-instance-status', 'down']
+    diag = _run_dir(cloud) / 'diag'
+    assert (diag / 'console-server.txt').read_text() == 'console-boot-log\n'
+    assert json.loads((diag / 'instance-status.json').read_text()) == {'InstanceStatuses': []}
+
+
+def test_a_session_records_reachability_and_the_journal_and_leaves_no_watcher(cloud):
+    done = _session(cloud, FAKE_SLEEP='1')
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    diag = _run_dir(cloud) / 'diag'
+    probes = (diag / 'probe-server.log').read_text().splitlines()
+    assert any(' tcp22=' in line and ' ssh=ok uptime=' in line for line in probes), probes
+    assert 'journal-line' in (diag / 'journal-server.log').read_text()
+    assert _leftovers(cloud) == []
+
+
+def test_a_failed_session_leaves_no_watcher(cloud):
+    done = _session(cloud, FAKE_INSTALL_FAILS='1')
+
+    assert done.returncode != 0
+    assert _leftovers(cloud) == []
+
+
+def test_setup_waits_for_first_boot_and_survives_transient_ssh_failures(cloud):
+    (cloud[2] / 'ready-failures').write_text('2')
+    done = _session(cloud)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    ready = [c for c in (cloud[2] / 'ssh.log').read_text().splitlines() if ': remote-ready' in c]
+    assert len(ready) == 3
+    assert 'cloud-init status --wait' in ready[0]
+
+
+def test_an_instance_that_never_becomes_ready_ends_the_session_with_teardown(cloud):
+    (cloud[2] / 'ready-failures').write_text('1000')
+    done = _session(cloud, CLOUD_READY_SECONDS='1')
+
+    assert done.returncode != 0
+    assert 'install DEPLOY_GIT=0' not in _calls(cloud)
+    assert _calls(cloud)[-1] == 'down'
+
+
+def test_a_refused_connect_is_attempted_more_than_once(tmp_path):
+    import socket
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    script = (f'source {ROOT}/bench/cloud/config.sh; '
+              f'ssh "${{SSH_OPTS[@]}}" -v -p {port} tester@127.0.0.1 true')
+    done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, 'KNOWN_HOSTS_FILE': str(tmp_path / 'kh')})
+
+    assert done.returncode == 255
+    assert done.stderr.count('Connecting to 127.0.0.1') > 1, done.stderr

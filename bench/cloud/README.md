@@ -30,6 +30,14 @@ is a complete A/B (method: [AB-HIGH-PRECISION.md](../ab/AB-HIGH-PRECISION.md)).
   answering, is *kept*: the session prints the resume command
   (`bash bench/cloud/session.sh <job> finish`) and the time the instance
   terminates itself.  An interrupted session keeps it too.
+- **Setup starts on a settled instance.**  After provisioning the session waits
+  for cloud-init to finish, retrying a failed ssh for `CLOUD_READY_SECONDS`
+  (600); every ssh, scp and rsync retries a failed connect three times.
+- **A lost instance leaves evidence.**  `diag/` in the run directory holds,
+  per instance, a port-22 and ssh heartbeat log (`probe-*.log`, with the
+  verbose client log of each failed heartbeat), the instance journal from boot
+  (`journal-*.log`), and — for a session that failed or lost its instance —
+  the EC2 console output and instance status, fetched before teardown.
 - **Complete means verified.**  `complete.json` appears in the run directory
   only after the job's results check passes *and* `down.sh` proved that no
   tagged resource remains.

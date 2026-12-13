@@ -10,10 +10,37 @@
 #   remote_wait   HOST RUN LIMIT       poll until it finishes or LIMIT seconds pass
 #   remote_pull   HOST RUN DIR         copy the run directory back
 #   remote_deploy_git HOST             send the local git history; works from a worktree
+#   remote_ready  HOST                 wait until first-boot provisioning (cloud-init) is over
 
 : "${CLOUD_POLL_INTERVAL:=15}"
 #: Consecutive failed polls before the instance counts as unreachable.
 : "${CLOUD_SSH_FAILURES:=40}"
+#: Seconds remote_ready keeps retrying a failed ssh, and the pause between tries.
+: "${CLOUD_READY_SECONDS:=600}"
+: "${CLOUD_READY_RETRY:=5}"
+
+# Setup that starts while cloud-init still configures the instance can lose
+# its connection; a failed ssh here is retried until CLOUD_READY_SECONDS.
+remote_ready() {
+    local host="$1" deadline=$((SECONDS + CLOUD_READY_SECONDS)) out
+    while :; do
+        if out="$(ssh -n "${SSH_OPTS[@]}" "$host" \
+                ": remote-ready; if command -v cloud-init > /dev/null; then cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
+            # cloud-init exits 2 for a finished boot with recoverable errors.
+            case "$out" in
+                0|2|absent) ;;
+                *) echo "WARNING: cloud-init on $host finished with status $out" >&2 ;;
+            esac
+            return 0
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "remote_ready: $host did not answer ssh within ${CLOUD_READY_SECONDS} s" >&2
+            return 1
+        fi
+        echo "  ssh to $host failed; retrying"
+        sleep "$CLOUD_READY_RETRY"
+    done
+}
 
 remote_launch() {
     local host="$1" runner="$2" run="$REMOTE_REPO/$3"
