@@ -7,6 +7,7 @@
 #                          CLOUD_DIAG_RETRY s with whether port 22 still accepts
 #   ssh-verbose-ROLE.log   the verbose ssh client log of each failed heartbeat
 #   journal-ROLE.log       the instance journal, from boot, streamed over ssh
+#                          (journal-ROLE.err: the ssh errors of that stream)
 #   console-ROLE.txt, instance-status.json
 #                          from EC2, needing no ssh: written by diag_aws
 #
@@ -92,13 +93,17 @@ _diag_watch() {
 }
 
 _diag_journal() {
-    local dir="$1" role="$2" host="$3" since='-b --no-tail' rc
+    local dir="$1" role="$2" host="$3" log since='-b --no-tail' rc
+    log="$dir/journal-$role.log"
+    : >> "$log"
     while :; do
+        # Only journal lines go to the log, so a growing log means history arrived.
+        local before; before="$(stat -c %s "$log")"
         ssh -n "${SSH_OPTS[@]}" "$host" "sudo journalctl -f -o short-iso $since" \
-            >> "$dir/journal-$role.log" 2>&1
+            >> "$log" 2>> "$dir/journal-$role.err"
         rc=$?
-        echo "--- journal stream ended $(date -u +%FT%TZ) (ssh status $rc)" >> "$dir/journal-$role.log"
-        since='-n 100'
+        [ "$(stat -c %s "$log")" -eq "$before" ] || since='-n 100'
+        echo "--- journal stream ended $(date -u +%FT%TZ) (ssh status $rc)" >> "$log"
         sleep "$CLOUD_DIAG_RETRY"
     done
 }
