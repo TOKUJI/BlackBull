@@ -67,10 +67,13 @@ echo "$cmd" >> "$FAKE_SSH_LOG"
 [[ "$cmd" == *diag-heartbeat* && "${FAKE_HEARTBEAT_FAILS:-0}" = 1 ]] && { echo 'debug1: fake verbose' >&2; exit 255; }
 [[ "$cmd" == *journalctl* && "${FAKE_JOURNAL_FAILS:-0}" = 1 ]] && exit 255
 [[ "$cmd" == *journalctl* ]] && { echo journal-line; exec -a "fake-journal-$FAKE_TAG" sleep 30; }
-[[ "$cmd" == *": remote-ready"* && "${FAKE_CLOUD_INIT_TIMEOUT:-0}" = 1 ]] && { echo 124; exit 0; }
-if [[ "$cmd" == *": remote-ready"* && -f "$FAKE_READY_FAILURES" ]]; then
-    n=$(cat "$FAKE_READY_FAILURES")
-    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_READY_FAILURES"; exit 255; fi
+if [[ "$cmd" == *": remote-ready"* ]]; then
+    if [ -f "$FAKE_READY_FAILURES" ]; then
+        n=$(cat "$FAKE_READY_FAILURES")
+        if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_READY_FAILURES"; exit 255; fi
+    fi
+    # Never the test host's own cloud-init.
+    echo "${FAKE_CLOUD_INIT_STATUS:-0}"; exit 0
 fi
 if [[ "$cmd" == *": remote-state"* && -f "$FAKE_SSH_FAILURES" ]]; then
     n=$(cat "$FAKE_SSH_FAILURES")
@@ -373,7 +376,7 @@ def test_watchers_end_when_the_session_is_killed_without_its_trap(cloud):
 
 
 def test_cloud_init_still_running_at_the_limit_ends_the_session_before_setup(cloud):
-    done = _session(cloud, FAKE_CLOUD_INIT_TIMEOUT='1')
+    done = _session(cloud, FAKE_CLOUD_INIT_STATUS='124')
 
     assert done.returncode != 0
     assert 'install DEPLOY_GIT=0' not in _calls(cloud)
