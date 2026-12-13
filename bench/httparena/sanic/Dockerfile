@@ -1,9 +1,7 @@
 # Sanic-on-HttpArena container.
 #
 # Sanic supports HTTP/1.1 + WebSocket only (no HTTP/2, no gRPC).
-# Profiles: baseline, json, json-tls, static, json-comp, upload,
-# echo-ws, echo-ws-pipeline, limited-conn, crud, async-db,
-# api-4, api-16.
+# Profiles: the tests in meta.json.
 
 FROM python:3.13-slim
 

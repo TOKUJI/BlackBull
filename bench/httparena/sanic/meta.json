@@ -13,14 +13,9 @@
     "json",
     "json-comp",
     "json-tls",
-    "upload",
-    "static",
     "echo-ws",
     "echo-ws-pipeline",
-    "crud",
-    "async-db",
-    "api-4",
-    "api-16"
+    "async-db"
   ],
   "maintainers": [
     "TOKUJI"
