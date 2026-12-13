@@ -249,8 +249,6 @@ job_runner() {
         printf 'mkdir -p %q && cp ~/HttpArena/frameworks/%q/meta.json %q/\n' \
             "$REMOTE_RUN/httparena-tree/frameworks/$fw" "$fw" "$REMOTE_RUN/httparena-tree/frameworks/$fw"
     done
-    printf '[ ! -f ~/HttpArena/scripts/connections-5m-allowlist.json ] || { mkdir -p %q && cp ~/HttpArena/scripts/connections-5m-allowlist.json %q/; }\n' \
-        "$REMOTE_RUN/httparena-tree/scripts" "$REMOTE_RUN/httparena-tree/scripts"
     echo 'exit $rc'
 }
 
@@ -269,13 +267,9 @@ job_on_poll() {
 
 # Complete means a result for every requested framework and profile that
 # HttpArena runs: it skips, writing nothing, a profile missing from a
-# framework's meta.json tests and connections-5m off its allowlist.
+# framework's non-empty meta.json tests.
 _httparena_expects() {  # FRAMEWORK PROFILE; true unless provably skipped
-    local tree="$LOCAL_RUN/httparena-tree" meta="$LOCAL_RUN/httparena-tree/frameworks/$1/meta.json"
-    if [ "$2" = connections-5m ] && [ -f "$tree/scripts/connections-5m-allowlist.json" ]; then
-        jq -e --arg fw "$1" '.frameworks // [] | index($fw)' \
-            "$tree/scripts/connections-5m-allowlist.json" > /dev/null || return 1
-    fi
+    local meta="$LOCAL_RUN/httparena-tree/frameworks/$1/meta.json"
     [ -f "$meta" ] || return 0
     jq -e --arg p "$2" '(.tests // []) as $t | ($t | length) == 0 or ($t | index($p))' "$meta" > /dev/null
 }

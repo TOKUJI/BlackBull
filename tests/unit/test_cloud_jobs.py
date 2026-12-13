@@ -178,7 +178,6 @@ def test_the_pinned_commit_is_recorded_and_a_run_may_override_it():
 
 
 def _collect(tmp_path, results: list[str], metas: dict[str, list[str]] | None = None,
-             allowlist: list[str] | None = None,
              manifest: str | None = None) -> subprocess.CompletedProcess[str]:
     run = tmp_path / 'run'
     tree = run / 'httparena-tree'
@@ -188,9 +187,6 @@ def _collect(tmp_path, results: list[str], metas: dict[str, list[str]] | None = 
     for fw, tests in (metas or {}).items():
         (tree / 'frameworks' / fw).mkdir(parents=True)
         (tree / 'frameworks' / fw / 'meta.json').write_text(json.dumps({'tests': tests}))
-    if allowlist is not None:
-        (tree / 'scripts').mkdir(parents=True)
-        (tree / 'scripts/connections-5m-allowlist.json').write_text(json.dumps({'frameworks': allowlist}))
     for rel in results:
         path = tree / 'results' / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -227,18 +223,6 @@ def test_a_profile_the_framework_does_not_subscribe_to_needs_no_result(tmp_path)
     done = _collect(tmp_path / 'again', _EVERY[:2], metas=metas)
     assert done.returncode != 0
     assert 'blackbull-a / limited-conn' in done.stderr
-
-
-def test_connections_5m_needs_a_result_only_from_an_allowlisted_framework(tmp_path):
-    manifest = json.dumps({'settings': {'frameworks': 'blackbull-a blackbull-b',
-                                        'profiles': 'connections-5m'}})
-    metas = {'blackbull-a': ['connections-5m'], 'blackbull-b': ['connections-5m']}
-    done = _collect(tmp_path, ['connections-5m/5000000/blackbull-a.json'], metas=metas,
-                    allowlist=['blackbull-a'], manifest=manifest)
-    assert done.returncode == 0, done.stdout + done.stderr
-    done = _collect(tmp_path / 'again', [], metas=metas, allowlist=['blackbull-a'], manifest=manifest)
-    assert done.returncode != 0
-    assert 'blackbull-a / connections-5m' in done.stderr
 
 
 def test_a_run_whose_manifest_cannot_name_the_requested_runs_is_not_complete(tmp_path):
