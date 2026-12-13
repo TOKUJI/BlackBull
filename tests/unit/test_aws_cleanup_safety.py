@@ -477,7 +477,11 @@ esac
     assert "run-instances" not in calls
 
 
-def test_up_failure_keeps_the_ec2_console_before_cleanup(tmp_path: Path) -> None:
+import pytest
+
+
+@pytest.mark.parametrize("ec2_queries_fail", [False, True])
+def test_up_failure_keeps_the_ec2_console_before_cleanup(tmp_path: Path, ec2_queries_fail: bool) -> None:
     aws_dir = tmp_path / "bench" / "cloud"
     bin_dir = tmp_path / "bin"
     aws_dir.mkdir(parents=True)
@@ -503,7 +507,8 @@ case "$*" in
     *create-security-group*) printf 'sg-test\n' ;;
     *run-instances*) printf 'i-server\n' ;;
     *'wait instance-running'*) exit 9 ;;
-    *get-console-output*) printf '{"Output": "boot-log"}\n' ;;
+    *get-console-output*) [ "$EC2_QUERIES_FAIL" = 0 ] || exit 254; printf '{"Output": "boot-log"}\n' ;;
+    *describe-instance-status*) [ "$EC2_QUERIES_FAIL" = 0 ] || exit 254 ;;
     *) : ;;
 esac
 ''',
@@ -515,6 +520,7 @@ esac
         "STATE_FILE": str(aws_dir / "mock-state"),
         "MOCK_LOG": str(log),
         "DIAG_DIR": str(diag),
+        "EC2_QUERIES_FAIL": str(int(ec2_queries_fail)),
     }
 
     result = run(aws_dir / "up.sh", env=env)
@@ -524,4 +530,5 @@ esac
     console = next(i for i, c in enumerate(calls) if "get-console-output" in c)
     assert "i-server" in calls[console]
     assert console < calls.index("cleanup")
-    assert (diag / "console-server.txt").read_text() == "boot-log\n"
+    if not ec2_queries_fail:
+        assert (diag / "console-server.txt").read_text() == "boot-log\n"

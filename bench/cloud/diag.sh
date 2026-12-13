@@ -58,8 +58,11 @@ diag_aws() {
             printf '%s\n' "$out" > "$DIAG_DIR/console-$role.txt"
         fi
     done
-    [ "${#ids[@]}" -eq 0 ] || timeout 60 "${AWS_BASE[@]}" ec2 describe-instance-status \
-        --include-all-instances --instance-ids "${ids[@]}" > "$DIAG_DIR/instance-status.json" 2>&1
+    if [ "${#ids[@]}" -gt 0 ]; then
+        timeout 60 "${AWS_BASE[@]}" ec2 describe-instance-status --include-all-instances \
+            --instance-ids "${ids[@]}" > "$DIAG_DIR/instance-status.json" 2>&1 \
+            || echo "WARNING: describe-instance-status failed; see $DIAG_DIR/instance-status.json" >&2
+    fi
     echo "diagnostics: $DIAG_DIR"
 }
 

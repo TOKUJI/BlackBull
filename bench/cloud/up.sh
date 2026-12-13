@@ -82,10 +82,9 @@ cleanup_failed_provision() {
     local rc=$?
     trap - EXIT HUP INT TERM
     if [ "$rc" -ne 0 ] && [ -f "$STATE_FILE" ]; then
-        if [ -n "${DIAG_DIR:-}" ]; then
-            # shellcheck source=diag.sh
-            source "$(dirname "$0")/diag.sh" && diag_aws
-        fi
+        # Evidence is best-effort: nothing in it may stop the teardown below.
+        # shellcheck source=diag.sh
+        [ -z "${DIAG_DIR:-}" ] || (set +e; source "$(dirname "$0")/diag.sh"; diag_aws) || true
         echo "bench/cloud: provisioning failed; cleaning recorded resources" >&2
         if ! STATE_FILE="$STATE_FILE" bash "$(dirname "$0")/down.sh"; then
             rc=1
