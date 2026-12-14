@@ -6439,7 +6439,8 @@ registry, and <code>blackbull.grpc</code> works fully without the package instal
     <span class="k">assert</span> <span class="n">reply</span><span class="o">.</span><span class="n">status</span> <span class="ow">is</span> <span class="n">GrpcStatus</span><span class="o">.</span><span class="n">OK</span>
     <span class="k">assert</span> <span class="n">reply</span><span class="o">.</span><span class="n">message</span> <span class="o">==</span> <span class="sa">b</span><span class="s1">'hi world'</span>
 </code></pre></div>
-<p><code>GrpcTestServer</code> serves your app on an ephemeral h2c port and drives it over
+<p><code>GrpcTestServer</code> waits for application startup before returning and drains
+active calls before application shutdown. It serves your app on an ephemeral h2c port and drives it over
 a real socket, so the whole dispatch path runs — the gRPC analogue of
 <a href="../testing/"><code>NativeTestServer</code></a>.  The length-prefixed framing is applied for
 you: pass the message bytes your servicer expects, not an encoded frame.</p>

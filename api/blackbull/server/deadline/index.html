@@ -6099,7 +6099,7 @@
 
         <p>Loop-scoped shared deadline scanner.</p>
 <p>Enforcement can lag by one BB_DEADLINE_TICK_MS interval. The registry must
-quiesce when empty and resume on the next arm; each worker owns its scanner.</p>
+quiesce when empty and resume on the next arm; each loop owns its scanner.</p>
 
 
 
@@ -6232,7 +6232,7 @@ the tick the deadline fires is still a timeout, as with <code>asyncio.timeout</c
 
     <div class="doc doc-contents ">
             <p class="doc doc-class-bases">
-              Bases: <code><span title="blackbull.server.deadline._Armed">_Armed</span></code></p>
+              Bases: <code><a class="autorefs autorefs-internal" title="Guard (blackbull.server.deadline.Guard)" href="#blackbull.server.deadline.Guard">Guard</a></code></p>
 
 
 
