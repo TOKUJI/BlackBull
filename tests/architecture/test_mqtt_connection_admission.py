@@ -225,21 +225,21 @@ async def test_pipelined_stateless_reply_follows_admission(accepted):
 
 async def test_empty_tap_skips_admission_until_registered():
     requested = []
+    handlers = []
 
     class RejectingBroker(BrokerActor):
         async def send(self, message):
+            if not isinstance(message, ClientPublish):
+                return
             requested.append(message.admitted is not None)
+            if len(requested) == 1:
+                handlers.append(('#', self.send))
             if message.admitted is not None:
                 message.admitted.set_result(False)
 
-    broker = RejectingBroker()
-    handlers = []
-    tap = TapActor(handlers)
-    conn = MQTT5Actor(Writer(), broker, context(), tap=tap)
+    conn = MQTT5Actor(Writer(), RejectingBroker(), context(), tap=TapActor(handlers))
     packet = MQTTPublish(topic='sentinel', payload=b'v')
-    await conn._forward(packet)
-    handlers.append(('#', broker.send))
-    await conn._forward(packet)
+    await conn.read_loop(Reader(connect(), packet, packet, MQTTDisconnect()))
     assert requested == [False, True]
 
 

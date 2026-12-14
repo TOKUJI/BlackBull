@@ -98,10 +98,11 @@ def _constraints(metadata, annotation) -> Iterable[tuple[tuple, Any]]:
             yield rule, bound
 
 
-def _validate_constraint(annotation, kind, bound):
+def _validate_constraint(annotation, kind, bound) -> None:
     origin = get_origin(annotation)
     if origin is Annotated:
-        return _validate_constraint(get_args(annotation)[0], kind, bound)
+        _validate_constraint(get_args(annotation)[0], kind, bound)
+        return
     if origin in (Union, types.UnionType):
         for branch in get_args(annotation):
             if branch is not type(None):

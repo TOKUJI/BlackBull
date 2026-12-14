@@ -309,12 +309,11 @@ def _operation(handler, param_specs: dict[str, str],
         op['description'] = description
 
     params = _parameters(handler, param_specs)
-    constraints = {}
     if params:
         try:
             constraints = _parameter_constraints(handler, [p['name'] for p in params])
         except TypeError:
-            pass
+            constraints = {}  # Registration rejects invalid constraints.
         for p in params:
             if p['name'] in constraints:
                 p['schema'] = _constrained(p['schema'], constraints[p['name']])
@@ -350,7 +349,7 @@ def _operation(handler, param_specs: dict[str, str],
     if method in _BODY_METHODS and body_type is not None:
         op['responses']['400'] = {'description': 'Malformed JSON'}
         op['responses']['422'] = _VALIDATION_RESPONSE
-    if constraints:
+    if params and constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op
