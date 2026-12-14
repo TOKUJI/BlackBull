@@ -441,9 +441,10 @@ class MultiWorkerServer:
         primary = None
         try:
             self._install_signal_handlers()
-            if self._generation_channel is not None:
+            if self._reload:
                 self._worker_readiness = WorkerReadiness(
                     self._mp_ctx, self._num_workers,
+                    initial=self._generation_channel is None,
                     deferred=bool(self._single_owner) or self._exclusive_http,
                     exclusive_http=self._exclusive_http,
                 )
@@ -451,16 +452,17 @@ class MultiWorkerServer:
             if self._generation_channel is not None:
                 self._worker_readiness.publish(
                     self._generation_channel, self._processes, lambda: self._stopped)
-                self._worker_readiness = None
+            elif self._reload:
+                # Fork before starting the watcher thread, accept only after its first scan.
+                self._start_watcher()
+                self._worker_readiness.phase.value = 1
+            self._worker_readiness = None
 
             logger.info(
                 'Master (PID %d) running %d worker(s)%s',
                 os.getpid(), self._num_workers,
                 ' [auto-reload]' if self._reload else '',
             )
-
-            if self._reload and self._generation_channel is None:
-                self._start_watcher()
 
             tick = _RELOAD_TICK if self._reload else _MONITOR_INTERVAL
             elapsed_since_reap = 0.0

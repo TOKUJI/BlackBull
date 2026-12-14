@@ -426,12 +426,6 @@ def test_auto_reload_picks_up_new_code(tmp_path: Path, child_env, entry):
                        lambda: _occurrences(log_path, _WATCHER_ARMED) > 0,
                        f'{_WATCHER_ARMED!r} in the subprocess log')
 
-        # Even an armed polling watcher races its own first scan: the
-        # baseline snapshot has to complete before a write can be seen as a
-        # change.  The wait matches the real dev-time path (save happens
-        # seconds after start), and stage 3's retry covers the rest.
-        time.sleep(1.5)
-
         # Baselines taken *after* arming: only occurrences caused by our
         # rewrite count, so a stray earlier event cannot satisfy a stage.
         seen_before = _occurrences(log_path, _CHANGE_SEEN)
@@ -489,7 +483,9 @@ def test_auto_reload_picks_up_new_code(tmp_path: Path, child_env, entry):
         def change_seen() -> bool:
             return _occurrences(log_path, _CHANGE_SEEN) > seen_before
 
-        if not stages.run('change seen', change_seen):
+        if entry == 'module':
+            stages.require('change seen', change_seen, 'first edit after startup')
+        elif not stages.run('change seen', change_seen):
             # A user who saves and sees nothing saves again.  If the second
             # write lands, the defect is event delivery, not the reload
             # machinery — a distinction the old single deadline could not
