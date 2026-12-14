@@ -48,6 +48,7 @@ class EventDispatcher:
         self._blocking_observers: defaultdict[str, list[EventHandler]] = defaultdict(list)
         self._interceptors: defaultdict[str, list[EventHandler]] = defaultdict(list)
         self._pending_tasks: set[asyncio.Task] = set()
+        self._cancelling: set[asyncio.Future] = set()
         self._shutdown_timeout = shutdown_timeout
         self._registered: set[str] = set()
 
@@ -124,16 +125,26 @@ class EventDispatcher:
         try:
             done, _pending = await asyncio.wait({task}, timeout=timeout)
         except asyncio.CancelledError:
-            task.cancel()
+            self._cancel_handler(task)
             raise
         if not done:
-            task.cancel()
+            self._cancel_handler(task)
             logger.warning(
                 'Event %r: handler %s cancelled after its %.1fs dispatch budget',
                 event.name, who, timeout)
             return False
         task.result()
         return True
+
+    def _cancel_handler(self, task: asyncio.Future) -> None:
+        self._cancelling.add(task)
+        task.add_done_callback(self._handler_stopped)
+        task.cancel()
+
+    def _handler_stopped(self, task: asyncio.Future) -> None:
+        self._cancelling.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error('Event handler failed during cancellation', exc_info=error)
 
     async def _safe_observe(self, handler: EventHandler, event: Event) -> None:
         try:
@@ -178,7 +189,8 @@ class EventDispatcher:
                 )
                 task.cancel()
 
-            await asyncio.gather(*still_pending, return_exceptions=True)
+            # The budget is spent. Deliver cancellation and keep tracking cleanup.
+            await asyncio.sleep(0)
 
 
 class EventHooks:

@@ -490,8 +490,10 @@ class BlackBull(EventHooks):
         if _DEBUG:
             self._logger.debug('lifespan shutdown')
         try:
-            await self._dispatcher.emit(Event('app_shutdown'))
-            await self._dispatcher.aclose()
+            try:
+                await self._dispatcher.emit(Event('app_shutdown'))
+            finally:
+                await self._dispatcher.aclose()
         except (Exception, asyncio.CancelledError):
             self._logger.error('app_shutdown hook failed:\n%s', traceback.format_exc())
             await self._rollback_mounted_lifespans()

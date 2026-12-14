@@ -16,6 +16,8 @@ own servicer without reconstructing it.
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from blackbull import BlackBull
@@ -32,6 +34,29 @@ def _app_with(handler, method: str = '/demo.Greeter/SayHello'):
 
 @pytest.mark.asyncio
 class TestTheSeamDrivesAServicer:
+    async def test_shutdown_follows_the_last_rpc(self):
+        order = []
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def echo(request, context):
+            started.set()
+            await release.wait()
+            order.append('rpc')
+            return request
+
+        app = _app_with(echo)
+
+        @app.on_shutdown
+        async def shutdown():
+            order.append('shutdown')
+
+        async with GrpcTestServer(app) as server:
+            call = asyncio.create_task(server.unary('/demo.Greeter/SayHello', b'ok'))
+            await asyncio.wait_for(started.wait(), 2)
+            asyncio.get_running_loop().call_later(0.05, release.set)
+        assert (await call).message == b'ok'
+        assert order == ['rpc', 'shutdown']
+
     async def test_a_unary_handler_answers(self):
         async def _hello(request, context):
             return b'hi ' + request

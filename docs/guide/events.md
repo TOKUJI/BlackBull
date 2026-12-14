@@ -395,19 +395,12 @@ block.
 ## Observer task lifecycle at shutdown
 
 Observers run as detached `asyncio.Task`s, so in-flight observers
-can outlive the request that triggered them.  At `app_shutdown`,
+can outlive the request that triggered them. Even if an `app_shutdown` hook fails,
 BlackBull waits up to `observer_shutdown_timeout` seconds (default
 5, configurable via `BlackBull(observer_shutdown_timeout=...)`)
-for still-running observer tasks to finish.  Tasks still running
-after the timeout are cancelled and a `WARNING` is logged on the
-`blackbull` logger naming the unfinished coroutine.
-
-Like `drain_events()`, the shutdown drain waits for *quiescence*
-rather than for one snapshot of the pending set: an observer that
-itself emits — close the session, then emit an audit record — has
-whatever it spawned waited for too.  The timeout is still the
-ceiling, so a chain that never settles costs at most
-`observer_shutdown_timeout`; it cannot hold shutdown open.
+for observers and any observers they spawn. At expiry the dispatcher
+logs a warning, requests cancellation and returns without waiting for
+cleanup to finish. The event loop may still wait for those tasks at exit.
 
 Observers therefore have a *conditional* fire-and-forget
 guarantee: during normal request processing they do not block the

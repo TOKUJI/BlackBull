@@ -203,6 +203,7 @@ class _PendingResponse:
     #: connection, ``__aexit__`` — inherits the disarm by going through
     #: ``_drop_pending`` as it already does.
     deadline: Deadline | None = None
+    timeout: float = 0.0
     #: Which phase [`deadline`][] is timing, so a handover re-stamps
     #: [`opened_at`][] and a re-arm within one phase does not.
     phase: _Phase | None = None
@@ -381,7 +382,16 @@ class HTTP2Client(HTTP2Connection):
             return
         assert self._raw_writer is not None and self._writer is not None
 
-        # HTTP/2 connection preface (RFC 7540 §3.5).
+        try:
+            await self._send_preface()
+            self._receive_task = asyncio.create_task(self._receive_loop())
+        except BaseException:
+            self._closed = True
+            await self._release()
+            raise
+
+    async def _send_preface(self) -> None:
+        # Both writes must surface errors before the caller owns the connection.
         await self._writer.write(_HTTP2_PREFACE)
 
         # The only SETTINGS this client sends, hence the only place a
@@ -395,12 +405,10 @@ class HTTP2Client(HTTP2Connection):
         if not self._push_permitted:
             enable_push = 0
             self._no_push_generation = self._settings_sent
-        await self._control_sender(self.factory.settings(
+        settings = self.factory.settings(
             enable_push=enable_push,
-            max_header_list_size=self._advertised_header_list_size,
-        ))
-
-        self._receive_task = asyncio.create_task(self._receive_loop())
+            max_header_list_size=self._advertised_header_list_size)
+        await self._writer.write(settings.save())
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         # Before anything is torn down, so a door opened while this method
@@ -1112,22 +1120,17 @@ class HTTP2Client(HTTP2Connection):
         pending = self._responses.get(stream_id)
         if pending is None:
             return
-        loop = asyncio.get_running_loop()
         if pending.phase is not phase:
             pending.phase = phase
-            pending.opened_at = loop.time()
-        # Unconditional, and before the ``timeout <= 0`` test: the timer a
-        # handover replaces belongs to the phase that just ended, so a body
-        # phase with its cap disabled must still stop the head phase's clock
-        # rather than let it refuse a peer that is answering.
-        pending.disarm()
-        # The cap's name is its ``Settings`` field; ``_Phase`` says why.
-        timeout = float(getattr(get_settings(), phase.value))
-        if timeout <= 0:
+            pending.opened_at = asyncio.get_running_loop().time()
+        pending.timeout = float(getattr(get_settings(), phase.value))
+        if pending.timeout <= 0:
+            pending.disarm()
             return
-        pending.deadline = Deadline(
-            lambda: self._on_stream_stalled(stream_id, timeout))
-        pending.deadline.arm(timeout)
+        if pending.deadline is None:
+            pending.deadline = Deadline(
+                lambda: self._on_stream_stalled(stream_id, pending.timeout))
+        pending.deadline.arm(pending.timeout)
 
     def _on_stream_stalled(self, stream_id: int, timeout: float) -> None:
         """Schedule deadline refusal; re-check stream liveness in _refuse_stream.

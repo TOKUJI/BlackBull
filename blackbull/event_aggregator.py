@@ -36,13 +36,15 @@ async def emit_scope_end(dispatcher, conn, exception, *, completed: bool,
                          disconnected: bool = False) -> None:
     """End an HTTP request with ``request_disconnected`` when the peer left
     first, else ``request_completed`` when *completed*; then ``scope_completed``."""
-    if disconnected:
-        if dispatcher.has_listeners('request_disconnected'):
-            await dispatcher.emit(request_disconnected_event(conn))
-    elif completed and dispatcher.has_listeners('request_completed'):
-        await dispatcher.emit(request_completed_event(conn))
-    if dispatcher.has_listeners('scope_completed'):
-        await dispatcher.emit(scope_completed_event(conn, exception))
+    try:
+        if disconnected:
+            if dispatcher.has_listeners('request_disconnected'):
+                await dispatcher.emit(request_disconnected_event(conn))
+        elif completed and dispatcher.has_listeners('request_completed'):
+            await dispatcher.emit(request_completed_event(conn))
+    finally:
+        if dispatcher.has_listeners('scope_completed'):
+            await dispatcher.emit(scope_completed_event(conn, exception))
 
 
 def request_disconnected_event(conn) -> Event:

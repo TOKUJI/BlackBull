@@ -438,10 +438,12 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
             exc = e
             raise
         finally:
-            if called and dispatcher.has_listeners('after_handler'):
-                await dispatcher.emit(handler_event('after_handler', conn, app, exc))
-            await emit_scope_end(dispatcher, conn, exc, completed=True,
-                                 disconnected=disconnected(conn))
+            try:
+                if called and dispatcher.has_listeners('after_handler'):
+                    await dispatcher.emit(handler_event('after_handler', conn, app, exc))
+            finally:
+                await emit_scope_end(dispatcher, conn, exc, completed=True,
+                                     disconnected=disconnected(conn))
 
 
 class _MountedASGIApp(ASGIApp):
