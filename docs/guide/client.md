@@ -63,7 +63,8 @@ They share `request()` and a `ClientResponse`, and diverge past that:
 - **`WebSocketClient` (RFC 6455) and `WebSocketH2Client` (RFC 8441) are separate
   front doors.** WebSocket is deliberately outside ALPN dispatch: it is an
   HTTP/1.1 upgrade or an Extended CONNECT, not something a handshake picks for
-  you.
+  you. `WebSocketH2Client` uses prior knowledge on plaintext connections and
+  requires ALPN `h2` over TLS.
 
 ## A client is one connection
 
