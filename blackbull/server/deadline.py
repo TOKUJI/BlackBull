@@ -107,9 +107,9 @@ class Guard(_Armed):
 
     __slots__ = ('_task', '_seconds', '_fired')
 
-    def __init__(self, seconds: float = 0.0) -> None:
+    def __init__(self, seconds: float = 0.0, *, _bind_task: bool = True) -> None:
         super().__init__()
-        self._task = asyncio.current_task()
+        self._task = asyncio.current_task() if _bind_task else None
         self._seconds = seconds
         self._fired = False
 
@@ -155,10 +155,7 @@ class SharedGuard(Guard):
 
     def __init__(self, seconds: float) -> None:
         # No task yet: a writer may be built outside the loop.
-        _Armed.__init__(self)
-        self._task = None
-        self._seconds = seconds
-        self._fired = False
+        super().__init__(seconds, _bind_task=False)
 
     def __enter__(self) -> 'SharedGuard':
         if self._task is None and self._seconds > 0:
