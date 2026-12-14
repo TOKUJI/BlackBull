@@ -693,12 +693,12 @@ _QUERY, _CONN, _PATH, _BODY, _DATACLASS, _WS = (
 _WS_PARAM_NAMES = frozenset({'ws', 'websocket'})
 
 
-def _annotations(fn, include_extras: bool = False) -> dict:
+def _annotations(fn, params, include_extras: bool = False) -> dict:
     """*fn*'s parameter annotations, each resolved on its own so one that
     does not resolve (left as written) leaves the others usable."""
     globalns = getattr(inspect.unwrap(fn), '__globals__', {})
     out = {}
-    for n, p in inspect.signature(fn).parameters.items():
+    for n, p in params.items():
         out[n] = p.annotation
         if p.annotation is inspect.Parameter.empty:
             continue
@@ -726,7 +726,7 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
 
     what = 'WebSocket handler' if websocket else 'Simplified handler'
     params = inspect.signature(fn).parameters
-    annotations = _annotations(fn)
+    annotations = _annotations(fn, params)
 
     plan: list[tuple] = []
     for name, p in params.items():
@@ -842,7 +842,7 @@ def _parameter_constraints(fn, names) -> dict[str, tuple]:
     bound value without knowing which were sent.
     """
     params = inspect.signature(fn).parameters
-    hints = _annotations(fn, include_extras=True)
+    hints = _annotations(fn, params, include_extras=True)
     out = {}
     for name in names:
         ann = hints.get(name)
@@ -850,7 +850,10 @@ def _parameter_constraints(fn, names) -> dict[str, tuple]:
             raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
                             f"of parameter {name!r}, so its constraints would go "
                             f"unenforced")
-        constraints = _param_constraints(ann)
+        try:
+            constraints = _param_constraints(ann)
+        except TypeError as exc:
+            raise TypeError(f'parameter {name!r}: {exc}') from exc
         if not constraints:
             continue
         default = params[name].default if name in params else None

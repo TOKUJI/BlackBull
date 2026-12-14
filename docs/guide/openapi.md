@@ -168,7 +168,8 @@ Supported in field annotations and return types:
 | `list[T]`, `tuple[T, ...]` | `{"type": "array", "items": <T>}` |
 | `dict[str, V]` | `{"type": "object", "additionalProperties": <V>}` |
 | Nested `@dataclass` | recursive object schema |
-| Field default | `default:` attached when JSON-serializable |
+| Field default | JSON-serializable defaults and empty `list`, `dict` or `tuple` factories are shown. Other factories make the field optional without running them. |
+| `init=False` | Omitted from request bodies, included in response schemas. |
 | Field without default | added to `required:` |
 
 Anything not in this list (`TypedDict`, `NamedTuple`, generic

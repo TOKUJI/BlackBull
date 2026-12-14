@@ -293,6 +293,7 @@ async def search(q: str, page: int = 1, exact: bool = False):
 - **Constraints**: `page: Annotated[int, Gt(0)] = 1` takes the same
   [annotated-types markers](openapi.md#body-deserialization) as a dataclass
   field; a violation is answered `422 {"errors": {"page": "must be greater than 0"}}`.
+  Invalid marker/type pairs and nonpositive `MultipleOf` steps raise `TypeError` at registration.
 - **Repeated keys** (`?tag=a&tag=b`): the last occurrence wins.  For
   list-valued keys, parse the raw query string as shown below.
 - **Precedence**: a parameter that matches a `{placeholder}` in the path is
