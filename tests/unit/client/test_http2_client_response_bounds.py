@@ -624,11 +624,7 @@ class TestTheWaitForTheResponseToBegin:
 
     async def test_the_head_deadline_stops_at_the_head_with_the_body_cap_off(
             self, caps_log, monkeypatch):
-        """The handover disarms whatever was running *before* it asks whether
-        the next phase has a cap at all.  Ordered the other way, a
-        ``BB_CLIENT_BODY_TIMEOUT`` of ``0`` leaves the head's clock ticking
-        over a peer that is answering — and it refuses one that breached
-        nothing, under the other phase's name."""
+        """A disabled body timeout must still stop the head deadline."""
         monkeypatch.setenv('BB_CLIENT_HEAD_TIMEOUT', '0.3')
         monkeypatch.setenv('BB_CLIENT_BODY_TIMEOUT', '0')
         c = _client()
@@ -658,6 +654,7 @@ class TestTheWaitForTheResponseToBegin:
             await asyncio.wait_for(call, 2.0)
         record, = list(caps_log)
         assert record.cap == 'client_body_timeout'
+        assert record.limit == 0.2
         assert record.requested < 0.4, (
             f'the body record was charged the head phase as well: '
             f'requested={record.requested} against limit={record.limit}')

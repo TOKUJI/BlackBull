@@ -247,7 +247,8 @@ async def test_say_hello():
     assert reply.message == b'hi world'
 ```
 
-`GrpcTestServer` serves your app on an ephemeral h2c port and drives it over
+`GrpcTestServer` waits for application startup before returning and drains
+active calls before application shutdown. It serves your app on an ephemeral h2c port and drives it over
 a real socket, so the whole dispatch path runs — the gRPC analogue of
 [`NativeTestServer`](testing.md).  The length-prefixed framing is applied for
 you: pass the message bytes your servicer expects, not an encoded frame.

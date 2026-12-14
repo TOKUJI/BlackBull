@@ -158,7 +158,7 @@ async def test_write_timeout_arms_no_timer_per_write(monkeypatch):
     ``asyncio.wait_for`` arms one ``loop.call_at`` per call — at the
     default ``BB_WRITE_TIMEOUT=30`` that is exactly one timer per
     response, which the loop-touch instrument reads as ``call_at=1.00``
-    /req.  The timeout is now carried by the per-process deadline
+    /req.  The timeout is now carried by the per-loop deadline
     scanner, whose cost is one shared handle for the whole process
     regardless of how many writes happen.
     """
@@ -188,14 +188,12 @@ async def test_write_deadline_deregisters_when_not_draining():
     connection armed would make that walk proportional to open
     connections rather than to connections actually blocked in a drain.
     """
-    from blackbull.server import deadline as deadline_mod
-
     sw = _FakeStreamWriter(drain_behaviour='immediate')
     w = AsyncioWriter(sw, write_timeout=30.0)
     await w.write(b'ok')
 
     assert w._deadline is not None
-    assert w._deadline not in deadline_mod._Scanner._REGISTRY
+    assert w._deadline.when() == float('inf')
 
 
 @pytest.mark.asyncio

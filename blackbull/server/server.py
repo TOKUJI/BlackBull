@@ -695,11 +695,15 @@ class LifespanManager:
                 return self
             raise _StartupAbandoned(
                 'stop requested before the application answered lifespan.startup')
-        except BaseException:
+        except BaseException as exc:
             if not startup.done():
                 cleanup_error = await _cancel_tasks([startup], self._cleanup_budget)
                 if cleanup_error is not None:
                     logger.error('Lifespan startup rollback failed: %s', cleanup_error)
+            # Startup may have succeeded just as the caller cancelled entry.
+            if startup.done() and not startup.cancelled() and startup.exception() is None:
+                self._started = True
+                await self.__aexit__(type(exc), exc, exc.__traceback__)
             raise
 
     async def __aexit__(self, exc_type, exc, traceback):
@@ -715,6 +719,9 @@ class LifespanManager:
             shutdown.cancel()
             raise
         if done:
+            if shutdown.cancelled() and exc_type is not None:
+                logger.error('Lifespan shutdown cancelled during cleanup')
+                return False
             failure = shutdown.exception()
             error = None
             if failure is not None:

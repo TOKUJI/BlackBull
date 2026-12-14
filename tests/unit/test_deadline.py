@@ -172,8 +172,9 @@ def test_a_shared_guard_works_before_any_other_deadline_was_armed():
     """A client-only process drains through a writer before anything else arms."""
     code = ('import asyncio\n'
             'from blackbull.server.deadline import SharedGuard\n'
+            'guard = SharedGuard(1.0)\n'
             'async def main():\n'
-            '    with SharedGuard(1.0):\n'
+            '    with guard:\n'
             '        await asyncio.sleep(0)\n'
             'asyncio.run(main())\n')
     done = subprocess.run([sys.executable, '-c', code], capture_output=True,

@@ -10,14 +10,9 @@ from dataclasses import dataclass
 from operator import itemgetter
 from urllib.parse import unquote_to_bytes
 
-from .._cleanup import cancel_and_wait
 from ..grpc import GrpcDecodeError, GrpcStatus, decode_messages, encode_message
 from ..grpc.asgi import _is_grpc_content_type
-from ..server.server import ASGIServer
-
-#: Long enough for the accept loop to bind before the first call.  The
-#: framework's own gRPC integration tests use the same figure.
-_STARTUP_WAIT_S = 0.15
+from .native import NativeTestServer
 
 #: http-grpc-status-mapping.md, for a reply with no grpc-status; any other
 #: HTTP status maps to UNKNOWN.
@@ -69,23 +64,19 @@ class GrpcTestServer:
         self._app = app
         self.host = host
         self.port: int = 0
-        self._server: ASGIServer | None = None
-        self._task: asyncio.Task | None = None
+        self._server: NativeTestServer | None = None
 
     async def __aenter__(self) -> 'GrpcTestServer':
-        self._server = ASGIServer(self._app)
-        self._server.open_socket(port=0)
-        self._task = asyncio.create_task(self._server.run())
-        await asyncio.sleep(_STARTUP_WAIT_S)
-        self.port = self._server.port
+        server = NativeTestServer(self._app, host=self.host)
+        await server._start_server(http_client=False)
+        self._server = server
+        self.port = server.port
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        task, self._task, self._server = self._task, None, None
-        if task is not None:
-            # What the serve loop raises on its way down must not replace
-            # whatever the test was asserting.
-            await cancel_and_wait(task)
+        server, self._server = self._server, None
+        if server is not None:
+            await server.__aexit__(exc_type, exc, tb)
 
     async def unary(self, method: str, request: bytes = b'', *,
                     metadata: list[tuple[str, str]] | None = None,

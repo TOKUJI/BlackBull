@@ -398,6 +398,10 @@ class NativeTestServer:
     # -- async form ---------------------------------------------------------
 
     async def __aenter__(self) -> 'NativeTestServer':
+        await self._start_server(http_client=True)
+        return self
+
+    async def _start_server(self, *, http_client: bool) -> None:
         from ..server.server import LifespanManager, Server  # noqa: PLC0415
 
         self._bb_server = Server(self.app, **self._server_kwargs)
@@ -423,12 +427,12 @@ class NativeTestServer:
         try:
             self._bb_server._open_accepting([((_accept, None), self._sock)],
                                             self._backlog)
+            if http_client:
+                self._async_client = httpx.AsyncClient(base_url=self.url,
+                                                       timeout=self._timeout)
         except BaseException as exc:
             await self.__aexit__(type(exc), exc, exc.__traceback__)
             raise
-        self._async_client = httpx.AsyncClient(base_url=self.url,
-                                               timeout=self._timeout)
-        return self
 
     async def __aexit__(self, *exc_info) -> None:
         try:
@@ -439,11 +443,11 @@ class NativeTestServer:
                 self._async_client = None
         finally:
             try:
+                await self._close_socket()
+            finally:
                 if self._lifespan is not None:
                     await self._lifespan.__aexit__(*exc_info)
                     self._lifespan = None
-            finally:
-                await self._close_socket()
 
     async def _close_socket(self) -> None:
         if self._sock is None:
