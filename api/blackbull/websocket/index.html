@@ -7213,6 +7213,8 @@ is always a whole application message.</p>
     <div class="doc doc-contents ">
 
         <p>Await one message and parse it as JSON (text or binary).</p>
+<p>Raises <code>ValueError</code> for a message that is not UTF-8 or not JSON,
+including JSON nested too deeply to decode.</p>
 
 
     </div>

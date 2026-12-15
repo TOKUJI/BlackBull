@@ -6421,11 +6421,16 @@ markers and are enforced on input and emitted in the schema:</p>
 forms (<code>Interval</code>, <code>Len</code>) are supported; any other annotated-types marker
 raises <code>TypeError</code> (at registration for the body dataclass's own fields,
 otherwise on first use) rather than going unenforced.</p>
-<p>Malformed JSON is answered <code>400</code>.  JSON that does not fit the dataclass
-raises <a class="autorefs autorefs-internal" href="../../api/blackbull/#blackbull.ValidationError"><code>ValidationError</code></a>, answered <code>422</code> with
-every failing field keyed by its dotted path:</p>
+<p>Malformed JSON, including JSON nested too deeply to decode, is answered
+<code>400</code>.  JSON that does not fit the dataclass raises
+<a class="autorefs autorefs-internal" href="../../api/blackbull/#blackbull.ValidationError"><code>ValidationError</code></a>, answered <code>422</code> with every
+failing field keyed by its dotted path:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"errors"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"lines.1.qty"</span><span class="p">:</span><span class="w"> </span><span class="s2">"must be greater than 0"</span><span class="p">,</span><span class="w"> </span><span class="nt">"titel"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unknown field"</span><span class="p">}}</span>
 </code></pre></div>
+<p>A dataclass that can contain itself, or contains one that can, accepts at most
+<code>BB_JSON_MAX_NESTING</code> (default 128) levels of objects and arrays in the whole
+body, free-form fields included; deeper input is answered <code>422</code> with
+<code>{"errors": {"": "nested more than 128 levels"}}</code>.</p>
 <p>Raise <code>ValidationError({"field": "message"})</code> from <code>__post_init__</code> for a
 rule that a marker cannot express; any other exception there is a server
 error.  The same dataclass can bind an HTML form

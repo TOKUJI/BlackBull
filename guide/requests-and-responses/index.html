@@ -6643,7 +6643,7 @@ params and <code>body</code>:</p>
 </tr>
 <tr>
 <td><code>await conn.json()</code></td>
-<td>parsed JSON, or <code>None</code> on empty/invalid body</td>
+<td>parsed JSON, or <code>None</code> on an empty, invalid or too deeply nested body</td>
 </tr>
 <tr>
 <td><code>await conn.text(encoding='utf-8')</code></td>

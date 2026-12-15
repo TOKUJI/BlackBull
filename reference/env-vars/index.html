@@ -6552,6 +6552,11 @@ first-hit-then-summary rate-limit model.</p>
 <td>Total request-body bytes on HTTP/1.1 and HTTP/2. Declared over-cap lengths are refused before reading; undeclared totals are refused while accumulating. HTTP/1.1 sends 413 and closes. HTTP/2 sends 413 plus RST_STREAM(NO_ERROR) for a declared excess, or RST_STREAM(ENHANCE_YOUR_CALM) for a streaming excess; sibling streams survive. <code>0</code> disables.</td>
 </tr>
 <tr>
+<td><code>BB_JSON_MAX_NESTING</code></td>
+<td><code>128</code></td>
+<td>Maximum nesting of objects and arrays in a JSON body bound to a dataclass that can contain itself, or contains one that can; deeper input receives 422. Values above 128 need a higher Python recursion limit (sys.setrecursionlimit in every worker, about 4 per added level); keep it at most 256 for now. Other dataclasses are bounded by their types.</td>
+</tr>
+<tr>
 <td><code>BB_MIN_BODY_RATE</code></td>
 <td><code>240.0</code></td>
 <td>Minimum request-body bytes per second over a sliding grace-width window. Below the floor: HTTP/1.1 disconnects and closes; HTTP/2 resets the stream with ENHANCE_YOUR_CALM. A per-read timeout alone does not stop a trickle. <code>0</code> disables.</td>
