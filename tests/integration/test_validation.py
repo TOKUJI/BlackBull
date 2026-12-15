@@ -186,13 +186,10 @@ async def errors(response):
     return response.json()["errors"]
 
 
-_TOO_DEEP_TO_DECODE = b"[" * 100_000 + b"0" + b"]" * 100_000
-
-
 @pytest.mark.asyncio
-async def test_json_too_deep_to_decode_is_malformed(client):
-    assert (await client.post("/orders", content=_TOO_DEEP_TO_DECODE)).status_code == 400
-    r = await client.post("/json", content=_TOO_DEEP_TO_DECODE)
+async def test_json_too_deep_to_decode_is_malformed(client, too_deep_json):
+    assert (await client.post("/orders", content=too_deep_json)).status_code == 400
+    r = await client.post("/json", content=too_deep_json)
     assert r.status_code == 200 and r.json() == {"invalid": True}
 
 

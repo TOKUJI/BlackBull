@@ -153,8 +153,9 @@ def test_send_json_and_receive_json():
             assert ws.receive_json() == {'echo': {'a': 1}}
 
 
-@pytest.mark.parametrize('message', ['{"a": ', '[' * 100_000 + ']' * 100_000])
-def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(message):
+@pytest.mark.parametrize('too_deep', [False, True])
+def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(request, too_deep):
+    message = request.getfixturevalue('too_deep_json') if too_deep else '{"a": '
     app = _make_app()
     with TestClient(app) as client:
         with client.websocket_connect('/object-json-checked') as ws:
