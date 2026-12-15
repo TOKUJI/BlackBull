@@ -461,9 +461,7 @@ class TestRequestTimeoutPipelining:
         """Send a slow request immediately followed by a fast pipelined
         request on the same socket.  The server must close after the
         408, and the pipelined request must not receive a response."""
-        sock = socket.create_connection(
-            ('127.0.0.1', timeout_server.port), timeout=5.0)
-        try:
+        with socket.create_connection(('127.0.0.1', timeout_server.port), timeout=5.0) as sock:
             sock.sendall(
                 b'GET /sleep?s=3.0 HTTP/1.1\r\n'
                 b'Host: localhost\r\n'
@@ -472,27 +470,14 @@ class TestRequestTimeoutPipelining:
                 b'Host: localhost\r\n'
                 b'Connection: close\r\n\r\n'
             )
-            sock.settimeout(3.0)
-            raw = b''
-            try:
-                while True:
-                    buf = sock.recv(4096)
-                    if not buf:
-                        break
-                    raw += buf
-            except (socket.timeout, TimeoutError):
-                # Peer stopped writing within the recv deadline; treat
-                # whatever we collected so far as the full response.
-                # Drives the "server closed after 408" + "pipelined
-                # second request never answered" assertions below.
-                pass
-        finally:
-            sock.close()
+            # Require peer EOF. A quiet keep-alive socket is not a close.
+            with sock.makefile('rb') as response:
+                raw = response.read()
 
         # The first (slow) request should get 408.
         first_status = _extract_status(raw)
         assert first_status == 408, (
-            f'first request should be 408; got {first_status}')
+            f'first request should be 408; got {first_status}, raw={raw[:300]!r}')
 
         # The second (fast) request should NOT receive a 200 — the
         # connection is dead after 408.
