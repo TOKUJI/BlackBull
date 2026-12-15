@@ -237,11 +237,11 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
     if dataclasses.is_dataclass(ann) and not form:
         if ann in ancestors:
             plan.recursive = True
-            return partial(_bind, ann, form=False, plan=None)
+            return partial(_bind, ann, False, None)
         child = _plan(ann, False, ancestors)
         plan.recursive |= child.recursive
         plan.resolved &= child.resolved
-        return partial(_bind, ann, form=False, plan=child)
+        return partial(_bind, ann, False, child)
 
     origin = get_origin(ann)
     args = get_args(ann)
@@ -347,7 +347,7 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
     return plan
 
 
-def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool, plan: _Plan | None) -> Any:
+def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, errors: dict) -> Any:
     if plan is None:  # Recursive reference to a plan still under construction.
         plan = _plan(cls, form)
     if not isinstance(data, dict):
@@ -406,14 +406,17 @@ def _nesting_exceeds(data: Any, raw: bytes, limit: int) -> bool:
 def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
     """Build *cls* from parsed input or raise [`ValidationError`][] with every field's error."""
     form = raw is None
-    plan = _PLANS.get((cls, form)) or _plan(cls, form)
+    try:
+        plan = _PLANS[cls, form]
+    except KeyError:
+        plan = _plan(cls, form)
     if plan.recursive and raw is not None:
         limit = get_settings().json_max_nesting
         if _nesting_exceeds(data, raw, limit):
             raise ValidationError({'': f'nested more than {limit} levels'},
                                   data if isinstance(data, dict) else None)
     errors: dict[str, str] = {}
-    value = _bind(cls, data, '', errors, form=form, plan=plan)
+    value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
