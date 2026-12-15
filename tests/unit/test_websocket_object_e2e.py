@@ -1,7 +1,7 @@
 """The :class:`~blackbull.WebSocket` object over the real stack.
 
 ``test_websocket_object.py`` pins the wrapper against a scripted channel.
-This file drives it through :class:`~blackbull.testing.TestClient` — the
+This file drives it through :class:`~blackbull.testing.TestClient` or the real server — the
 router, the WebSocket actor, the recipient, the codec, and the sender — so
 the object's events are proven to be the ones the actor actually accepts.
 
@@ -9,11 +9,17 @@ The load-bearing pair is :func:`test_object_and_raw_forms_are_indistinguishable_
 and its neighbours: the whole premise of the feature is that this is a
 *handler-side* convenience with no protocol consequence.
 """
+import ssl
+
 import pytest
 
 from blackbull import BlackBull, WebSocket
+from blackbull.client import WebSocketClient, WebSocketH2Client
+from blackbull.env import reset_settings_cache
+from blackbull.server.ws_codec import WSOpcode
 from blackbull.testing import TestClient, WebSocketDisconnect
 from blackbull.utils import Scheme
+from tests.harness import served
 
 
 def _make_app() -> BlackBull:
@@ -153,14 +159,30 @@ def test_send_json_and_receive_json():
             assert ws.receive_json() == {'echo': {'a': 1}}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('h2', [False, True], ids=['h1', 'h2'])
 @pytest.mark.parametrize('too_deep', [False, True])
-def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(request, too_deep):
+async def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(request, monkeypatch, h2, too_deep):
     message = request.getfixturevalue('too_deep_json') if too_deep else '{"a": '
-    app = _make_app()
-    with TestClient(app) as client:
-        with client.websocket_connect('/object-json-checked') as ws:
-            ws.send_text(message)
-            assert ws.receive_text() == 'invalid'
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    reset_settings_cache()
+    try:
+        async with served(_make_app(), tls=h2) as server:
+            if h2:
+                tls = ssl.create_default_context()
+                tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE
+                tls.set_alpn_protocols(['h2'])
+                async with WebSocketH2Client('127.0.0.1', server.server.port, ssl=tls) as client:
+                    ws = await client.connect('/object-json-checked')
+                    await ws.send_text(message)
+                    assert await ws.receive() == (WSOpcode.TEXT, b'invalid')
+            else:
+                async with WebSocketClient('127.0.0.1', server.server.port) as client:
+                    ws = await client.connect('/object-json-checked')
+                    await ws.send_text(message)
+                    assert (await ws.receive())['text'] == 'invalid'
+    finally:
+        reset_settings_cache()
 
 
 def test_subprotocol_negotiation_through_the_object():
