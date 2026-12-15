@@ -391,17 +391,18 @@ def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
 
 def _nesting_exceeds(data: Any, limit: int) -> bool:
     """Whether objects and arrays in *data* nest deeper than *limit*, without recursing."""
-    pending = [(data, 1)]
-    while pending:
-        value, depth = pending.pop()
-        if isinstance(value, dict):
-            value = value.values()
-        elif not isinstance(value, list):
-            continue
-        if depth > limit:
-            return True
-        pending.extend((child, depth + 1) for child in value)
-    return False
+    level = [data]
+    for _ in range(limit):
+        children = []
+        for value in level:
+            if isinstance(value, dict):
+                children.extend(value.values())
+            elif isinstance(value, list):
+                children.extend(value)
+        if not children:
+            return False
+        level = children
+    return any(isinstance(value, (dict, list)) for value in level)
 
 
 def _bind_model(cls: type, data: Any, *, form: bool) -> Any:

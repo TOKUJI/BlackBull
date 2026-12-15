@@ -231,14 +231,16 @@ otherwise on first use) rather than going unenforced.
 Malformed JSON, including JSON nested too deeply to decode, is answered
 `400`.  JSON that does not fit the dataclass raises
 [`ValidationError`][blackbull.ValidationError], answered `422` with every
-failing field keyed by its dotted path.  A dataclass that can contain itself,
-or contains one that can, accepts at most `BB_JSON_MAX_NESTING` (128) levels of
-objects and arrays in the whole body, free-form fields included; deeper input
-is answered `422` with `{"": "nested more than 128 levels"}`:
+failing field keyed by its dotted path:
 
 ```json
 {"errors": {"lines.1.qty": "must be greater than 0", "titel": "unknown field"}}
 ```
+
+A dataclass that can contain itself, or contains one that can, accepts at most
+`BB_JSON_MAX_NESTING` (default 128) levels of objects and arrays in the whole
+body, free-form fields included; deeper input is answered `422` with
+`{"errors": {"": "nested more than 128 levels"}}`.
 
 Raise `ValidationError({"field": "message"})` from `__post_init__` for a
 rule that a marker cannot express; any other exception there is a server
