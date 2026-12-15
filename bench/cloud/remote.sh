@@ -19,12 +19,18 @@
 : "${CLOUD_READY_SECONDS:=600}"
 : "${CLOUD_READY_RETRY:=5}"
 
+# Whole seconds on a clock that never steps; bash's SECONDS follows the wall clock.
+_cloud_now() {
+    local up
+    if read -r up _ 2>/dev/null < /proc/uptime; then echo "${up%.*}"; else echo "$SECONDS"; fi
+}
+
 # Setup that starts while cloud-init still configures the instance can lose
 # its connection; a failed ssh here is retried until CLOUD_READY_SECONDS.
 remote_ready() {
-    local host="$1" deadline=$((SECONDS + CLOUD_READY_SECONDS)) out left
+    local host="$1" deadline=$(($(_cloud_now) + CLOUD_READY_SECONDS)) out left
     while :; do
-        left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || left=1
+        left=$((deadline - $(_cloud_now))); [ "$left" -gt 0 ] || left=1
         if out="$(timeout --foreground "$((left + 30))" ssh -n "${SSH_OPTS[@]}" "$host" \
                 ": remote-ready; if command -v cloud-init > /dev/null; then timeout $left cloud-init status --wait > /dev/null; echo \$?; else echo absent; fi")"; then
             # cloud-init exits 2 for a finished boot with recoverable errors.
@@ -36,7 +42,7 @@ remote_ready() {
             esac
             return 0
         fi
-        if [ "$SECONDS" -ge "$deadline" ]; then
+        if [ "$(_cloud_now)" -ge "$deadline" ]; then
             echo "remote_ready: $host did not answer ssh within ${CLOUD_READY_SECONDS} s" >&2
             return 1
         fi
@@ -62,7 +68,8 @@ remote_launch() {
 # LIMIT, 3 unreachable for CLOUD_SSH_FAILURES polls in a row.  Calls the job's
 # job_on_poll HOST, when defined, after every successful poll.
 remote_wait() {
-    local host="$1" run="$REMOTE_REPO/$2" limit="$3" start=$SECONDS failures=0 polls=0 state
+    local host="$1" run="$REMOTE_REPO/$2" limit="$3" start failures=0 polls=0 state
+    start=$(_cloud_now)
     # The status file is checked again after the liveness check: the runner's
     # wrapper writes it and only then exits.
     local probe=": remote-state; cd '$run' || exit 1
@@ -80,14 +87,14 @@ remote_wait() {
                 'done '*) REMOTE_STATUS="${state#done }"; [ "$REMOTE_STATUS" = 0 ]; return $? ;;
                 lost) REMOTE_STATUS=lost; return 1 ;;
             esac
-            [ $((polls % 20)) -ne 0 ] || echo "  still running after $((SECONDS - start)) s"
+            [ $((polls % 20)) -ne 0 ] || echo "  still running after $(($(_cloud_now) - start)) s"
             if declare -F job_on_poll > /dev/null; then job_on_poll "$host"; fi
         else
             failures=$((failures + 1))
             echo "  poll failed ($failures of $CLOUD_SSH_FAILURES in a row allowed)"
             [ "$failures" -lt "$CLOUD_SSH_FAILURES" ] || return 3
         fi
-        [ $((SECONDS - start)) -lt "$limit" ] || return 2
+        [ $(($(_cloud_now) - start)) -lt "$limit" ] || return 2
         sleep "$CLOUD_POLL_INTERVAL"
     done
 }

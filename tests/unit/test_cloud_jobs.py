@@ -229,3 +229,47 @@ def test_a_run_whose_manifest_cannot_name_the_requested_runs_is_not_complete(tmp
     for i, manifest in enumerate(('not json', '{"settings": {}}')):
         done = _collect(tmp_path / str(i), _EVERY, manifest=manifest)
         assert done.returncode != 0, manifest
+
+
+def _patch_cpuset(tmp_path, files: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+    arena = tmp_path / 'HttpArena'
+    for rel, text in files.items():
+        (arena / rel).parent.mkdir(parents=True, exist_ok=True)
+        (arena / rel).write_text(text)
+    done = subprocess.run(['bash', str(ROOT / 'bench/httparena/patch_cpuset.sh')],
+                          env={**os.environ, 'HOME': str(tmp_path)},
+                          capture_output=True, text=True, timeout=30)
+    return done, arena
+
+
+_REFERENCE_CPUSETS = {
+    'scripts/lib/redis.sh': 'REDIS_CPUSET="${REDIS_CPUSET:-0,64}"\n',
+    'scripts/lib/profiles.sh': '    [baseline]="1|0|0-31,64-95|4096|"\n'
+                               '    [json]="1|25|0-31,64-95|4096|json"\n',
+    'scripts/lib/common.sh': 'if [ -z "${GCANNON_CPUS:-}" ]; then\n    GCANNON_CPUS="32-63,96-127"\nfi\n',
+}
+
+
+def test_patch_cpuset_maps_every_reference_cpuset_onto_this_box(tmp_path):
+    done, arena = _patch_cpuset(tmp_path, _REFERENCE_CPUSETS)
+    assert done.returncode == 0, done.stderr
+    patched = {rel: (arena / rel).read_text() for rel in _REFERENCE_CPUSETS}
+    assert '0,64' not in patched['scripts/lib/redis.sh']
+    assert '0-31,64-95' not in patched['scripts/lib/profiles.sh']
+    loadgen = done.stderr.split('load-gen=')[1].split()[0]
+    gcannon = subprocess.run(['bash', '-c', f'source {arena}/scripts/lib/common.sh; echo "$GCANNON_CPUS"'],
+                             capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    assert gcannon == loadgen
+
+    again = subprocess.run(['bash', str(ROOT / 'bench/httparena/patch_cpuset.sh')],
+                           env={**os.environ, 'HOME': str(tmp_path)},
+                           capture_output=True, text=True, timeout=30)
+    assert again.returncode == 0, again.stderr
+    assert {rel: (arena / rel).read_text() for rel in _REFERENCE_CPUSETS} == patched
+
+
+def test_patch_cpuset_fails_when_upstream_no_longer_has_a_cpuset_it_maps(tmp_path):
+    done, _ = _patch_cpuset(tmp_path, {**_REFERENCE_CPUSETS,
+                                       'scripts/lib/profiles.sh': '    [baseline]="1|0|8|4096|"\n'})
+    assert done.returncode != 0
+    assert 'profiles.sh' in done.stderr
