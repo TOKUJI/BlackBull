@@ -6,6 +6,7 @@ import sys
 import types
 import typing
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from functools import partial
 from http import HTTPStatus
 from typing import Annotated, Any, Union, get_args, get_origin
@@ -58,6 +59,9 @@ _QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
 
 _INVALID = object()
 _MISSING = object()
+# While binding a body whose model can recurse: (union, id of an object or array)
+# -> (result, errors recorded), so trying another branch never binds a subtree twice.
+_UNION_RESULTS: ContextVar[dict | None] = ContextVar('_UNION_RESULTS', default=None)
 
 def _is_multiple(value, step) -> bool:
     if isinstance(value, int) and isinstance(step, int):
@@ -250,21 +254,37 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
                     sorted((a for a in args if a is not type(None)),
                            key=lambda a: not dataclasses.is_dataclass(a))]
         nullable = len(branches) < len(args)
-        if len(branches) == 1 and not nullable:
-            return branches[0]
+        if len(branches) == 1:
+            if not nullable:
+                return branches[0]
+            only = branches[0]
+
+            def optional(value, path, errors):
+                if value == '' if form else value is None:
+                    return None
+                return only(value, path, errors)
+            return optional
 
         def union(value, path, errors):
             if nullable and (value == '' if form else value is None):
                 return None
+            results = _UNION_RESULTS.get()
+            if results is not None and isinstance(value, (dict, list)):
+                key = (union, id(value))  # json.loads gives each object and array one position
+                found = results.get(key)
+                if found is None:
+                    recorded: dict = {}
+                    found = results[key] = (choose(value, path, recorded), recorded)
+                errors.update(found[1])
+                return found[0]
+            return choose(value, path, errors)
+
+        def choose(value, path, errors):
             for branch in branches:
-                trial: dict = {}
-                result = branch(value, path, trial)
+                result = branch(value, path, {})
                 if result is not _INVALID:
                     return result
-            if len(branches) == 1:
-                errors.update(trial)
-            else:
-                errors[path] = 'matches no allowed type'
+            errors[path] = 'matches no allowed type'
             return _INVALID
         return union
 
@@ -416,7 +436,14 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
             raise ValidationError({'': f'nested more than {limit} levels'},
                                   data if isinstance(data, dict) else None)
     errors: dict[str, str] = {}
-    value = _bind(cls, form, plan, data, '', errors)
+    if plan.recursive:
+        token = _UNION_RESULTS.set({})
+        try:
+            value = _bind(cls, form, plan, data, '', errors)
+        finally:
+            _UNION_RESULTS.reset(token)
+    else:
+        value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
