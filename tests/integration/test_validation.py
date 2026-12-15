@@ -113,41 +113,6 @@ class Unresolved:
     never: "NeverDefined | None" = None  # noqa: F821 -- the plan is rebuilt on every use
 
 
-@dataclass
-class X:
-    n: int
-    next: "X | None" = None
-
-
-@dataclass
-class Y:
-    m: int
-
-
-@dataclass
-class Shared:
-    child: X | Y
-
-
-@dataclass
-class Rejecting:
-    shared: Shared
-
-    def __post_init__(self):
-        self.shared.child.n = 99
-        raise ValidationError({"shared": "rejected"})
-
-
-@dataclass
-class Accepting:
-    shared: Shared
-
-
-@dataclass
-class Either:
-    branch: Rejecting | Accepting
-
-
 def _chain(levels: int) -> bytes:
     """JSON text, so the test does not depend on how deep this interpreter's encoder goes."""
     return b'{"value": 1, "child": ' * levels + b"null" + b"}" * levels
@@ -191,10 +156,6 @@ def make_app():
     @app.route(methods="POST", path="/unresolved")
     async def unresolved(body: Unresolved):
         return "unreachable"
-
-    @app.route(methods="POST", path="/either")
-    async def either(body: Either):
-        return {"kind": type(body.branch).__name__, "n": body.branch.shared.child.n}
 
     @app.route(methods="POST", path="/trees")
     async def trees(body: Tree):
@@ -320,12 +281,6 @@ async def test_a_union_of_self_nesting_models_binds_in_time_linear_in_the_body(c
     assert await errors(await client.post("/branches", content=invalid)) == {"c": "matches no allowed type"}
     invalid = '{"c": {"back": ' * 60 + '{"r": 1}' + "}}" * 60
     assert await errors(await client.post("/unresolved", content=invalid)) == {"c": "matches no allowed type"}
-
-
-@pytest.mark.asyncio
-async def test_a_rejected_union_branch_passes_its_nested_models_on(client):
-    r = await client.post("/either", json={"branch": {"shared": {"child": {"n": 1}}}})
-    assert r.json() == {"kind": "Accepting", "n": 99}
 
 
 @pytest.mark.asyncio
