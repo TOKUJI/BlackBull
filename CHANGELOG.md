@@ -27,6 +27,52 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- An annotated constraint that cannot be checked, such as `MultipleOf(0)` or
+  `MinLen` on an `int`, raises `TypeError` naming the parameter when the route
+  is registered. Before, registration succeeded and every request answered 500
+  (BLA-766).
+- OpenAPI no longer lists an `init=False` dataclass field as required request
+  input, and no longer calls a field's `default_factory` to build the spec; a
+  field with a factory is optional (BLA-771, BLA-772).
+- `WebSocketH2Client` without `ssl` connects with HTTP/2 prior knowledge, and
+  one whose TLS connection does not negotiate h2 closes it and raises
+  `HandshakeError`. Before, both raised `AttributeError` (BLA-770).
+- An MQTT tap that edits a message's `user_properties` no longer changes the
+  original PUBLISH or what later taps and handlers see (BLA-773).
+- `--reload` watches files before the workers accept requests, so an edit made
+  just after startup is applied (BLA-603).
+- Setup and shutdown that fail or are cancelled release what they acquired
+  (BLA-778):
+  - `scope_completed` cleanup runs when a `request_completed` handler raises
+    (BLA-764), and observers are still shut down when an `app_shutdown`
+    interceptor raises (BLA-780).
+  - Waiting for observers past `observer_shutdown_timeout` ends, and an
+    exception a handler raises after being cancelled is retrieved instead of
+    logged as never retrieved (BLA-765, BLA-781).
+  - A cancellation right after a successful lifespan startup still runs the
+    shutdown hooks (BLA-779).
+  - Two event loops in one process no longer expire each other's deadlines
+    (BLA-768).
+  - The HTTP/2 client releases its connection when a send fails or is
+    cancelled while connecting (BLA-769).
+  - `GrpcTestServer` leaves no server task behind when its startup is
+    cancelled, and lets active RPCs finish before the application shuts down
+    (BLA-774).
+
+### Internal
+
+- The cloud bench keeps console output, ssh reachability and the journal of an
+  instance that stops answering, waits for cloud-init before setup, and times
+  its waits on a clock that does not step (BLA-762, BLA-787).
+- The HttpArena job runs a pinned upstream commit and fails when a requested
+  result is missing; its CPU remap fails when upstream no longer has a cpuset
+  it maps (BLA-763, BLA-788).
+- Test fixes: the closure-factory architecture gate, read-only
+  `XDG_RUNTIME_DIR`, the no-events benchmark, the Unix admission refusal test
+  and the HTTP/1.1 pipeline timeout test (BLA-655, BLA-657, BLA-687).
+
 ## [0.84.0] — 2026-12-13
 
 ### Added
