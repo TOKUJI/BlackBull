@@ -19,6 +19,7 @@ from annotated_types import (
 )
 
 from blackbull import QUERY, BlackBull, UnprocessableQuery, ValidationError
+from blackbull.env import reset_settings_cache
 from tests.harness import served
 
 
@@ -71,6 +72,17 @@ class Node:
 @dataclass
 class Tree:
     root: Node
+
+
+@dataclass
+class Holder:
+    inner: "LateNode"
+
+
+@dataclass
+class LateNode:
+    child: "LateNode | None" = None
+    tag: "Late | None" = None  # resolvable only once the test defines Late
 
 
 def _chain(levels: int) -> dict:
@@ -196,6 +208,36 @@ async def test_a_self_nesting_model_binds_up_to_128_levels(client):
             "": "nested more than 128 levels"}
     assert await errors(await client.post("/trees", content=json.dumps({"root": _chain(500)}))) == {
         "": "nested more than 128 levels"}
+
+
+@pytest.mark.asyncio
+async def test_the_nesting_limit_is_configurable(client, monkeypatch):
+    monkeypatch.setenv("BB_JSON_MAX_NESTING", "4")
+    reset_settings_cache()
+    try:
+        assert (await client.post("/nodes", json=_chain(4))).json() == {"depth": 4}
+        assert await errors(await client.post("/nodes", json=_chain(5))) == {"": "nested more than 4 levels"}
+    finally:
+        monkeypatch.delenv("BB_JSON_MAX_NESTING")
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_self_nesting_model_resolved_after_registration_is_limited(monkeypatch):
+    app = BlackBull()
+
+    @app.route(methods="POST", path="/holders")
+    async def holders(body: Holder):
+        return "unreachable"
+
+    monkeypatch.setitem(globals(), "Late", Line)
+    async with served(app, tls=True) as server, httpx.AsyncClient(
+            base_url=f"https://127.0.0.1:{server.server.port}", verify=False) as c:
+        node = None
+        for _ in range(5_000):
+            node = {"child": node}
+        assert await errors(await c.post("/holders", content=json.dumps({"inner": node}))) == {
+            "": "nested more than 128 levels"}
 
 
 @pytest.mark.asyncio

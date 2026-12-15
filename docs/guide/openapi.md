@@ -232,8 +232,9 @@ Malformed JSON, including JSON nested too deeply to decode, is answered
 `400`.  JSON that does not fit the dataclass raises
 [`ValidationError`][blackbull.ValidationError], answered `422` with every
 failing field keyed by its dotted path.  A dataclass that can contain itself,
-directly or through other fields, accepts at most 128 levels of objects and
-arrays; deeper input is answered `422` with `{"": "nested more than 128 levels"}`:
+or contains one that can, accepts at most `BB_JSON_MAX_NESTING` (128) levels of
+objects and arrays in the whole body, free-form fields included; deeper input
+is answered `422` with `{"": "nested more than 128 levels"}`:
 
 ```json
 {"errors": {"lines.1.qty": "must be greater than 0", "titel": "unknown field"}}

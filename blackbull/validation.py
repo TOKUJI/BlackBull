@@ -10,6 +10,7 @@ from functools import partial
 from http import HTTPStatus
 from typing import Annotated, Any, NamedTuple, Union, get_args, get_origin
 
+from .env import get_settings
 from .errors import HTTPException
 
 
@@ -306,7 +307,9 @@ class _Plan(NamedTuple):
 _PLANS: dict[tuple[type, bool], _Plan] = {}
 # Dataclasses whose JSON binding recurses as deep as the input nests.
 _SELF_NESTING: set[type] = set()
-_MAX_SELF_NESTING = 128
+# Being planned around a nested dataclass whose annotations do not resolve yet;
+# caching such a plan would hide whether that dataclass nests itself.
+_UNRESOLVED: set[type] = set()
 
 
 def _input_fields(cls):
@@ -325,6 +328,7 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
         if form:
             raise
         hints, resolved = {}, False
+        _UNRESOLVED.update(ancestors)
     fields = []
     ancestors = ancestors | {cls}
     for f in _input_fields(cls):
@@ -338,16 +342,20 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
             raise TypeError(f'{cls.__name__}.{f.name}: {exc}') from exc
         fields.append((f.name, convert, required, absent))
     plan = _Plan(frozenset(f[0] for f in fields), tuple(fields))
-    if resolved:
+    if cls in _UNRESOLVED:
+        _UNRESOLVED.discard(cls)
+    elif resolved:
         _PLANS[(cls, form)] = plan
     return plan
 
 
 def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
     plan = _plan(cls, form)
-    if not path and cls in _SELF_NESTING and _nesting_exceeds(data, _MAX_SELF_NESTING):
-        errors[path] = f'nested more than {_MAX_SELF_NESTING} levels'
-        return _INVALID
+    if not path and cls in _SELF_NESTING:
+        limit = get_settings().json_max_nesting
+        if _nesting_exceeds(data, limit):
+            errors[path] = f'nested more than {limit} levels'
+            return _INVALID
     if not isinstance(data, dict):
         errors[path] = 'must be an object'
         return _INVALID

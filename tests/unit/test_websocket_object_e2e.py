@@ -50,6 +50,15 @@ def _make_app() -> BlackBull:
             await ws.send_text(f'msg-{i}')
         await ws.close()
 
+    @app.route(path='/object-json-checked', scheme=Scheme.websocket)
+    async def object_json_checked(ws: WebSocket):
+        await ws.accept()
+        try:
+            await ws.receive_json()
+        except ValueError:
+            await ws.send_text('invalid')
+        await ws.close()
+
     @app.route(path='/object-json', scheme=Scheme.websocket)
     async def object_json(ws: WebSocket):
         await ws.accept()
@@ -142,6 +151,15 @@ def test_send_json_and_receive_json():
         with client.websocket_connect('/object-json') as ws:
             ws.send_text('{"a": 1}')
             assert ws.receive_json() == {'echo': {'a': 1}}
+
+
+@pytest.mark.parametrize('message', ['{"a": ', '[' * 100_000 + ']' * 100_000])
+def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(message):
+    app = _make_app()
+    with TestClient(app) as client:
+        with client.websocket_connect('/object-json-checked') as ws:
+            ws.send_text(message)
+            assert ws.receive_text() == 'invalid'
 
 
 def test_subprotocol_negotiation_through_the_object():
