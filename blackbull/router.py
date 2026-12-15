@@ -468,7 +468,7 @@ def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
             HTTPStatus.BAD_REQUEST,
             f'malformed JSON body for handler {handler_name!r}: {exc}',
         ) from exc
-    return _bind_model(cls, data, form=False)
+    return _bind_model(cls, data, raw=raw)
 
 
 def _lookup_mro(handlers: dict, target_type: type):

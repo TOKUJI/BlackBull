@@ -220,6 +220,16 @@ async def test_the_nesting_limit_is_configurable(client, monkeypatch, limit):
 
 
 @pytest.mark.asyncio
+async def test_nesting_counts_containers_not_brackets_in_strings(client):
+    shallow = {"value": 1, "label": "[{" * 200}
+    assert await errors(await client.post("/nodes", json=shallow)) == {"label": "unknown field"}
+    deep = '{"value":' + '[' * 128 + '0' + ']' * 128 + '}'
+    for encoding in ("utf-8", "utf-16", "utf-32"):
+        assert await errors(await client.post("/nodes", content=deep.encode(encoding))) == {
+            "": "nested more than 128 levels"}
+
+
+@pytest.mark.asyncio
 async def test_a_self_nesting_model_resolved_after_registration_is_limited(monkeypatch):
     app = BlackBull()
 

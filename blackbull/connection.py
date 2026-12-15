@@ -502,4 +502,4 @@ class Connection:
                 self._form = {}
         if model is None:
             return self._form
-        return _bind_model(model, self._form, form=True)
+        return _bind_model(model, self._form, raw=None)
