@@ -6340,7 +6340,7 @@ captures one level and supplies a keyword argument.</p>
 
 
 
-        <p>Immutable published-message view for on_message taps.</p>
+        <p>Published message with tap-local properties.</p>
 
 
 
@@ -6540,7 +6540,7 @@ messages is preserved and tap latency never reaches the connection or broker.</p
 
     <div class="doc doc-contents ">
 
-        <p>Enqueue without blocking; drop newest on overflow and log the dropped count.</p>
+        <p>Queue a snapshot without blocking. Drop the newest message on overflow.</p>
 
 
     </div>
@@ -6681,13 +6681,7 @@ direct callers (tests, benchmarks) can keep the lightweight tuple form.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Invoke every tap whose filter matches <em>message</em> (sequential, isolated).</p>
-<p>Captured <code>{name}</code> segments are passed as keyword arguments; a handler
-without captures is simply called <code>callback(message)</code>.</p>
-<p>A handler exception is logged and isolated by default — taps are
-best-effort observers, and one raising handler must not stop the others
-(nor the broker).  <code>raise_exceptions=True</code> propagates the first one
-instead, so a failing tap fails a test rather than a log line.</p>
+        <p>Isolate tap failures unless a test requests the first exception.</p>
 
 
     </div>

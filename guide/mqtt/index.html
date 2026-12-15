@@ -6282,6 +6282,7 @@ params.</p>
 broker routing, never instead of it. The broker still delivers each PUBLISH to
 every subscribed MQTT client whether or not a handler matches. A handler that
 raises is isolated and logged — it never disturbs the broker or other handlers.</p>
+<p>Each tap receives its own copy of the message properties.</p>
 <p>By default taps are dispatched on a <strong>decoupled <code>TapActor</code></strong>: the connection
 hands each message off without waiting, so a slow tap can never back-pressure
 delivery or the broker. The <code>TapActor</code>'s inbox is bounded; if taps fall behind,

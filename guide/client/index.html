@@ -6329,7 +6329,8 @@ you HTTP/1.1 every time.</p>
 <li><strong><code>WebSocketClient</code> (RFC 6455) and <code>WebSocketH2Client</code> (RFC 8441) are separate
   front doors.</strong> WebSocket is deliberately outside ALPN dispatch: it is an
   HTTP/1.1 upgrade or an Extended CONNECT, not something a handshake picks for
-  you.</li>
+  you. <code>WebSocketH2Client</code> uses prior knowledge on plaintext connections and
+  requires ALPN <code>h2</code> over TLS.</li>
 </ul>
 <h2 id="a-client-is-one-connection">A client is one connection<a class="headerlink" href="#a-client-is-one-connection" title="Permanent link">&para;</a></h2>
 <p>Every client is an async context manager over exactly one transport. There is

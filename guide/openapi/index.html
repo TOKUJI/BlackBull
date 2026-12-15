@@ -6364,7 +6364,11 @@ and the spec gains a real response schema.  No extra dependency
 </tr>
 <tr>
 <td>Field default</td>
-<td><code>default:</code> attached when JSON-serializable</td>
+<td>JSON-serializable defaults and empty <code>list</code>, <code>dict</code> or <code>tuple</code> factories are shown. Other factories make the field optional without running them.</td>
+</tr>
+<tr>
+<td><code>init=False</code></td>
+<td>Omitted from request bodies, included in response schemas.</td>
 </tr>
 <tr>
 <td>Field without default</td>

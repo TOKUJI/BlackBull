@@ -6883,7 +6883,8 @@ string, coerced to its annotation:</p>
   errors never surface as 500s.</li>
 <li><strong>Constraints</strong>: <code>page: Annotated[int, Gt(0)] = 1</code> takes the same
   <a href="../openapi/#body-deserialization">annotated-types markers</a> as a dataclass
-  field; a violation is answered <code>422 {"errors": {"page": "must be greater than 0"}}</code>.</li>
+  field; a violation is answered <code>422 {"errors": {"page": "must be greater than 0"}}</code>.
+  Invalid marker/type pairs and nonpositive <code>MultipleOf</code> steps raise <code>TypeError</code> at registration.</li>
 <li><strong>Repeated keys</strong> (<code>?tag=a&amp;tag=b</code>): the last occurrence wins.  For
   list-valued keys, parse the raw query string as shown below.</li>
 <li><strong>Precedence</strong>: a parameter that matches a <code>{placeholder}</code> in the path is
