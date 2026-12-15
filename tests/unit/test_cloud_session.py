@@ -392,3 +392,40 @@ def test_the_cloud_init_wait_gets_only_what_is_left_of_the_readiness_budget(clou
     budget = int(ready[-1].split('timeout ')[1].split()[0])
     # Four seconds passed; the slack absorbs a wall-clock step back.
     assert budget <= 98, ready
+
+
+_CLOCK_SSH = r'''#!/usr/bin/env bash
+cmd="${@: -1}"
+echo "$cmd" >> "$SSH_LOG"
+n=$(cat "$SSH_FAILURES"); echo $((n - 1)) > "$SSH_FAILURES"
+[[ "$cmd" == *": remote-ready"* ]] && { [ "$n" -le 0 ] || exit 255; echo 0; exit 0; }
+[ "$n" -le 0 ] && echo 'done 0' || echo running
+'''
+
+
+def _with_clock_step(tmp_path, step: int, call: str, failures: int) -> tuple[int, list[str]]:
+    """Run CALL with every pause moving bash's wall-clock SECONDS by STEP."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'ssh').write_text(_CLOCK_SSH)
+    (bin_dir / 'ssh').chmod(0o755)
+    (tmp_path / 'failures').write_text(str(failures))
+    script = (f'SSH_OPTS=(); source {ROOT}/bench/cloud/remote.sh\n'
+              f'sleep() {{ SECONDS=$((SECONDS + {step})); }}\n{call}')
+    done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30, env={
+        **os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'REMOTE_REPO': '/r',
+        'SSH_LOG': str(tmp_path / 'ssh.log'), 'SSH_FAILURES': str(tmp_path / 'failures'),
+        'CLOUD_READY_SECONDS': '100', 'CLOUD_READY_RETRY': '0', 'CLOUD_POLL_INTERVAL': '0'})
+    return done.returncode, (tmp_path / 'ssh.log').read_text().splitlines()
+
+
+def test_a_wall_clock_step_back_does_not_extend_the_readiness_budget(tmp_path):
+    rc, calls = _with_clock_step(tmp_path, -30, 'remote_ready host', failures=2)
+    assert rc == 0
+    budgets = [int(c.split('timeout ')[1].split()[0]) for c in calls if ': remote-ready' in c]
+    assert len(budgets) == 3 and max(budgets) <= 100, budgets
+
+
+def test_a_wall_clock_step_forward_does_not_end_the_wait_early(tmp_path):
+    rc, calls = _with_clock_step(tmp_path, 1000, 'remote_wait host run 100', failures=2)
+    assert rc == 0, calls
