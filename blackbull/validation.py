@@ -60,8 +60,9 @@ _QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
 _INVALID = object()
 _MISSING = object()
 # While binding a body whose model can recurse: (union, id of an object or array)
-# -> (result, errors recorded), so trying another branch never binds a subtree twice.
-_UNION_RESULTS: ContextVar[dict | None] = ContextVar('_UNION_RESULTS', default=None)
+# -> (result, errors recorded), so trying another branch never binds a subtree twice;
+# and class -> the one plan used for it when its annotations do not resolve yet.
+_BINDING: ContextVar[dict | None] = ContextVar('_BINDING', default=None)
 
 def _is_multiple(value, step) -> bool:
     if isinstance(value, int) and isinstance(step, int):
@@ -268,7 +269,7 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
         def union(value, path, errors):
             if nullable and (value == '' if form else value is None):
                 return None
-            results = _UNION_RESULTS.get()
+            results = _BINDING.get()
             if results is not None and isinstance(value, (dict, list)):
                 key = (union, id(value))  # json.loads gives each object and array one position
                 found = results.get(key)
@@ -369,7 +370,14 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
 
 def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, errors: dict) -> Any:
     if plan is None:  # Recursive reference to a plan still under construction.
-        plan = _plan(cls, form)
+        plan = _PLANS.get((cls, form))
+        if plan is None:
+            plans = _BINDING.get()
+            plan = plans.get(cls) if plans is not None else None
+            if plan is None:
+                plan = _plan(cls, form)
+                if plans is not None:
+                    plans[cls] = plan
     if not isinstance(data, dict):
         errors[path] = 'must be an object'
         return _INVALID
@@ -437,11 +445,11 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
                                   data if isinstance(data, dict) else None)
     errors: dict[str, str] = {}
     if plan.recursive:
-        token = _UNION_RESULTS.set({})
+        token = _BINDING.set({cls: plan})
         try:
             value = _bind(cls, form, plan, data, '', errors)
         finally:
-            _UNION_RESULTS.reset(token)
+            _BINDING.reset(token)
     else:
         value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
