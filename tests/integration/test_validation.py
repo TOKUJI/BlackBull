@@ -18,6 +18,7 @@ from annotated_types import (
 )
 
 from blackbull import QUERY, BlackBull, UnprocessableQuery, ValidationError
+from blackbull.env import reset_settings_cache
 from tests.harness import served
 
 
@@ -56,7 +57,36 @@ class Buggy:
     n: int
 
     def __post_init__(self):
+        if self.n == 2:
+            raise RecursionError("application bug")
         self.n = None + self.n
+
+
+@dataclass
+class Node:
+    value: int
+    child: "Node | None" = None
+
+
+@dataclass
+class Tree:
+    root: Node
+
+
+@dataclass
+class Holder:
+    inner: "LateNode"
+
+
+@dataclass
+class LateNode:
+    child: "LateNode | None" = None
+    tag: "Late | None" = None  # noqa: F821 -- resolvable only once the test defines Late
+
+
+def _chain(levels: int) -> bytes:
+    """JSON text, so the test does not depend on how deep this interpreter's encoder goes."""
+    return b'{"value": 1, "child": ' * levels + b"null" + b"}" * levels
 
 
 @dataclass
@@ -79,6 +109,21 @@ def make_app():
     @app.route(methods="POST", path="/orders")
     async def order(body: Order):
         return {"skus": [line.sku for line in body.lines], "qty": [line.qty for line in body.lines]}
+
+    @app.route(methods="POST", path="/nodes")
+    async def nodes(body: Node):
+        depth = 0
+        while body is not None:
+            depth, body = depth + 1, body.child
+        return {"depth": depth}
+
+    @app.route(methods="POST", path="/trees")
+    async def trees(body: Tree):
+        return "unreachable"
+
+    @app.route(methods="POST", path="/json")
+    async def any_json(conn):
+        return {"invalid": await conn.json() is None}
 
     @app.route(methods="POST", path="/limits")
     async def limits(body: Limits):
@@ -139,6 +184,65 @@ async def errors(response):
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/json")
     return response.json()["errors"]
+
+
+@pytest.mark.asyncio
+async def test_json_too_deep_to_decode_is_malformed(client, too_deep_json):
+    assert (await client.post("/orders", content=too_deep_json)).status_code == 400
+    r = await client.post("/json", content=too_deep_json)
+    assert r.status_code == 200 and r.json() == {"invalid": True}
+
+
+@pytest.mark.asyncio
+async def test_a_self_nesting_model_binds_up_to_128_levels(client):
+    r = await client.post("/nodes", content=_chain(128))
+    assert r.status_code == 200 and r.json() == {"depth": 128}
+    # 600 levels decode on every supported Python but overflow unchecked binding.
+    for levels in (129, 600):
+        assert await errors(await client.post("/nodes", content=_chain(levels))) == {
+            "": "nested more than 128 levels"}
+    assert await errors(await client.post("/trees", content=b'{"root": ' + _chain(600) + b"}")) == {
+        "": "nested more than 128 levels"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [4, 256])
+async def test_the_nesting_limit_is_configurable(client, monkeypatch, limit):
+    monkeypatch.setenv("BB_JSON_MAX_NESTING", str(limit))
+    reset_settings_cache()
+    try:
+        assert (await client.post("/nodes", content=_chain(limit))).json() == {"depth": limit}
+        assert await errors(await client.post("/nodes", content=_chain(limit + 1))) == {
+            "": f"nested more than {limit} levels"}
+    finally:
+        monkeypatch.delenv("BB_JSON_MAX_NESTING")
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_nesting_counts_containers_not_brackets_in_strings(client):
+    shallow = {"value": 1, "label": "[{" * 200}
+    assert await errors(await client.post("/nodes", json=shallow)) == {"label": "unknown field"}
+    deep = '{"value":' + '[' * 128 + '0' + ']' * 128 + '}'
+    for encoding in ("utf-8", "utf-16", "utf-32"):
+        assert await errors(await client.post("/nodes", content=deep.encode(encoding))) == {
+            "": "nested more than 128 levels"}
+
+
+@pytest.mark.asyncio
+async def test_a_self_nesting_model_resolved_after_registration_is_limited(monkeypatch):
+    app = BlackBull()
+
+    @app.route(methods="POST", path="/holders")
+    async def holders(body: Holder):
+        return "unreachable"
+
+    monkeypatch.setitem(globals(), "Late", Line)
+    async with served(app, tls=True) as server, httpx.AsyncClient(
+            base_url=f"https://127.0.0.1:{server.server.port}", verify=False) as c:
+        inner = b'{"child": ' * 600 + b"null" + b"}" * 600
+        assert await errors(await c.post("/holders", content=b'{"inner": ' + inner + b"}")) == {
+            "": "nested more than 128 levels"}
 
 
 @pytest.mark.asyncio
@@ -225,8 +329,9 @@ async def test_malformed_json_stays_400(client):
 
 
 @pytest.mark.asyncio
-async def test_post_init_bug_is_a_server_error(client):
-    assert (await client.post("/buggy", json={"n": 1})).status_code == 500
+@pytest.mark.parametrize("n", [1, 2])
+async def test_post_init_bug_is_a_server_error(client, n):
+    assert (await client.post("/buggy", json={"n": n})).status_code == 500
 
 
 def test_a_default_breaking_its_constraint_fails_at_registration():

@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 import os
 import pathlib
@@ -179,3 +180,22 @@ def child_env(tmp_path_factory):
         return env
 
     return make
+
+
+@pytest.fixture
+def too_deep_json(monkeypatch):
+    """A JSON text that ``json.loads`` refuses as too deeply nested.
+
+    How deep a real text must be depends on the C stack, so a fixed depth
+    decodes on some hosts.
+    """
+    text = '[[0]]'
+    loads = json.loads
+
+    def refusing(s, *args, **kwargs):
+        if s in (text, text.encode()):
+            raise RecursionError('maximum recursion depth exceeded while decoding a JSON array')
+        return loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(json, 'loads', refusing)
+    return text

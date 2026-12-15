@@ -494,11 +494,18 @@ class WebSocket:
         return message
 
     async def receive_json(self) -> Any:
-        """Await one message and parse it as JSON (text or binary)."""
+        """Await one message and parse it as JSON (text or binary).
+
+        Raises ``ValueError`` for a message that is not UTF-8 or not JSON,
+        including JSON nested too deeply to decode.
+        """
         message = await self.receive()
         if isinstance(message, bytes):
             message = message.decode()
-        return json.loads(message)
+        try:
+            return json.loads(message)
+        except RecursionError:
+            raise ValueError('JSON message nested too deeply to decode') from None
 
     def __aiter__(self) -> AsyncIterator[str | bytes]:
         """Iterate messages until the peer disconnects.

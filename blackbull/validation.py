@@ -8,8 +8,9 @@ import typing
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from http import HTTPStatus
-from typing import Annotated, Any, NamedTuple, Union, get_args, get_origin
+from typing import Annotated, Any, Union, get_args, get_origin
 
+from .env import get_settings
 from .errors import HTTPException
 
 
@@ -205,7 +206,7 @@ _SCALARS = {
 }
 
 
-def _converter(ann: Any, form: bool, ancestors: frozenset):
+def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
     """``convert(value, path, errors)`` for *ann*: the converted value, or
     ``_INVALID`` after recording a message under *path* in *errors*.
 
@@ -213,7 +214,7 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
     """
     if get_origin(ann) is Annotated:
         base, *metadata = get_args(ann)
-        convert = _converter(base, form, ancestors)
+        convert = _converter(base, form, ancestors, plan)
         checks = tuple(_constraints(metadata, base))
         if not checks:
             return convert
@@ -234,14 +235,18 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
     if scalar is not None:
         return scalar
     if dataclasses.is_dataclass(ann) and not form:
-        if ann not in ancestors:
-            _plan(ann, False, ancestors)
-        return partial(_bind, ann, form=False)
+        if ann in ancestors:
+            plan.recursive = True
+            return partial(_bind, ann, False, None)
+        child = _plan(ann, False, ancestors)
+        plan.recursive |= child.recursive
+        plan.resolved &= child.resolved
+        return partial(_bind, ann, False, child)
 
     origin = get_origin(ann)
     args = get_args(ann)
     if origin is Union or origin is types.UnionType:
-        branches = [_converter(a, form, ancestors) for a in
+        branches = [_converter(a, form, ancestors, plan) for a in
                     sorted((a for a in args if a is not type(None)),
                            key=lambda a: not dataclasses.is_dataclass(a))]
         nullable = len(branches) < len(args)
@@ -265,7 +270,7 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
 
     if not form and (origin is list or origin is tuple):
         fixed = origin is tuple and args and args[-1] is not Ellipsis
-        items = [_converter(a, form, ancestors) for a in (args if fixed else args[:1])] or [_pass]
+        items = [_converter(a, form, ancestors, plan) for a in (args if fixed else args[:1])] or [_pass]
 
         def sequence(value, path, errors):
             if not isinstance(value, list):
@@ -280,7 +285,7 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
         return sequence
 
     if not form and origin is dict:
-        item = _converter(args[1], form, ancestors) if len(args) == 2 else _pass
+        item = _converter(args[1], form, ancestors, plan) if len(args) == 2 else _pass
 
         def mapping(value, path, errors):
             if not isinstance(value, dict):
@@ -295,10 +300,13 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
     return _pass
 
 
-class _Plan(NamedTuple):
-    names: frozenset
+@dataclasses.dataclass(slots=True)
+class _Plan:
+    names: frozenset = frozenset()
     # (name, convert, required, value when a form omits it)
-    fields: tuple
+    fields: tuple = ()
+    recursive: bool = False
+    resolved: bool = True
 
 
 _PLANS: dict[tuple[type, bool], _Plan] = {}
@@ -313,13 +321,13 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
     plan = _PLANS.get((cls, form))
     if plan is not None:
         return plan
+    plan = _Plan()
     try:
         hints = typing.get_type_hints(cls, include_extras=True)
-        resolved = True
     except Exception:
         if form:
             raise
-        hints, resolved = {}, False
+        hints, plan.resolved = {}, False
     fields = []
     ancestors = ancestors | {cls}
     for f in _input_fields(cls):
@@ -328,18 +336,20 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
         base = get_args(ann)[0] if get_origin(ann) is Annotated else ann
         absent = False if form and base is bool else _MISSING
         try:
-            convert = _converter(ann, form, ancestors)
+            convert = _converter(ann, form, ancestors, plan)
         except TypeError as exc:
             raise TypeError(f'{cls.__name__}.{f.name}: {exc}') from exc
         fields.append((f.name, convert, required, absent))
-    plan = _Plan(frozenset(f[0] for f in fields), tuple(fields))
-    if resolved:
+    plan.names = frozenset(f[0] for f in fields)
+    plan.fields = tuple(fields)
+    if plan.resolved:
         _PLANS[(cls, form)] = plan
     return plan
 
 
-def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
-    plan = _plan(cls, form)
+def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, errors: dict) -> Any:
+    if plan is None:  # Recursive reference to a plan still under construction.
+        plan = _plan(cls, form)
     if not isinstance(data, dict):
         errors[path] = 'must be an object'
         return _INVALID
@@ -373,10 +383,40 @@ def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
     return _INVALID
 
 
-def _bind_model(cls: type, data: Any, *, form: bool) -> Any:
+def _nesting_exceeds(data: Any, raw: bytes, limit: int) -> bool:
+    # Each level needs a pair of delimiters. Brackets in strings only overestimate depth.
+    if len(raw) < 2 * (limit + 1) or raw.count(b'{') + raw.count(b'[') <= limit:
+        return False
+    stack = [iter((data,))]
+    while stack:
+        for value in stack[-1]:
+            if isinstance(value, dict):
+                value = value.values()
+            elif not isinstance(value, list):
+                continue
+            if len(stack) > limit:
+                return True
+            stack.append(iter(value))
+            break
+        else:
+            stack.pop()
+    return False
+
+
+def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
     """Build *cls* from parsed input or raise [`ValidationError`][] with every field's error."""
+    form = raw is None
+    try:
+        plan = _PLANS[cls, form]
+    except KeyError:
+        plan = _plan(cls, form)
+    if plan.recursive and raw is not None:
+        limit = get_settings().json_max_nesting
+        if _nesting_exceeds(data, raw, limit):
+            raise ValidationError({'': f'nested more than {limit} levels'},
+                                  data if isinstance(data, dict) else None)
     errors: dict[str, str] = {}
-    value = _bind(cls, data, '', errors, form=form)
+    value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value

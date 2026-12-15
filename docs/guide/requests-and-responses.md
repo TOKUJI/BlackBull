@@ -36,7 +36,7 @@ Read-side surface:
 | `conn.headers` | case-insensitive [`Headers`](#reading-request-headers) view |
 | `conn.cookies` | `dict[str, str]`, parsed once (all protocols) |
 | `await conn.body()` | complete body as `bytes`, buffered once and cached |
-| `await conn.json()` | parsed JSON, or `None` on empty/invalid body |
+| `await conn.json()` | parsed JSON, or `None` on an empty, invalid or too deeply nested body |
 | `await conn.text(encoding='utf-8')` | body decoded as text (`errors='replace'`) |
 | `conn.as_scope()` | a freshly-derived ASGI scope dict (escape hatch) |
 

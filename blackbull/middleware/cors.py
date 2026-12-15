@@ -63,7 +63,7 @@ class CORS:
                 "allow_credentials=True cannot be combined with allow_origins=['*']. "
                 "List explicit origins instead."
             )
-        self._origins = set(allow_origins)
+        self._origins = {origin.encode() for origin in allow_origins}
         self._wildcard = '*' in allow_origins
         self._reflect_headers = allow_credentials and allow_headers == ['*']
         fields = []
@@ -86,7 +86,7 @@ class CORS:
             preflight.add(b'access-control-max-age', str(max_age).encode())
         self._preflight_fields = preflight
 
-    def _is_allowed(self, origin: str) -> bool:
+    def _is_allowed(self, origin: bytes) -> bool:
         return self._wildcard or origin in self._origins
 
     def _cors_headers(self, origin: bytes,
@@ -130,7 +130,7 @@ class CORS:
         headers = conn.headers
 
         origin = headers.get(b'origin', b'')
-        if not origin or not self._is_allowed(origin.decode()):
+        if not origin or not self._is_allowed(origin):
             await call_next(conn, receive, send)
             return
 
