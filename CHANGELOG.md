@@ -27,6 +27,61 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- A constraint marker must fit its type: `Gt`, `Ge`, `Lt`, `Le` and
+  `MultipleOf` apply to `int` and `float` with an `int` or finite `float` bound
+  (`MultipleOf` above 0); `MinLen` and `MaxLen` apply to `str`, `bytes`,
+  `list`, `tuple` and `dict` with a non-negative `int`. Any other pair raises
+  `TypeError` naming the parameter or `Class.field`: at route registration, or
+  for `conn.form(Model)` when the form is read. In 0.84.0 such pairs were
+  accepted, and `MultipleOf(0)` or `MinLen` on an `int` answered 500 to a
+  request carrying the value (BLA-766).
+
+### Fixed
+
+- An `init=False` dataclass field is no longer in OpenAPI request schemas
+  (response schemas keep it), and building the spec no longer calls a field's
+  `default_factory`; a field with one is optional (BLA-771, BLA-772).
+- `WebSocketH2Client` without `ssl` uses HTTP/2 prior knowledge, and one whose
+  TLS connection does not negotiate h2 closes it and raises `HandshakeError`
+  on entry. Before, both got an HTTP/1.1 connection and `connect()` raised
+  `AttributeError` (BLA-770).
+- An MQTT tap that edits a message's `user_properties` no longer changes the
+  original PUBLISH or what later taps and handlers see (BLA-773).
+- `--reload` watches files before the workers accept requests, so an edit made
+  just after startup is applied (BLA-603).
+- Setup and shutdown that fail or are cancelled release what they acquired
+  (BLA-778):
+  - `scope_completed` cleanup runs when a `request_completed` handler raises
+    (BLA-764), and observers are still shut down when an `app_shutdown`
+    interceptor raises (BLA-780).
+  - Waiting for observers past `observer_shutdown_timeout` ends, and an
+    exception a handler raises after being cancelled is retrieved instead of
+    logged as never retrieved (BLA-765, BLA-781).
+  - A cancellation right after a successful lifespan startup still runs the
+    shutdown hooks (BLA-779).
+  - Two event loops in one process no longer disable each other's deadlines
+    (BLA-768).
+  - The HTTP/2 client releases its connection when a send fails or is
+    cancelled while connecting (BLA-769).
+  - `NativeTestServer` and `GrpcTestServer` stop the server and let active
+    requests finish before the application's lifespan shutdown runs, and
+    `GrpcTestServer` leaves no server task behind when its startup is
+    cancelled (BLA-774).
+
+### Internal
+
+- The cloud bench keeps console output, ssh reachability and the journal of an
+  instance that stops answering, waits for cloud-init before setup, and times
+  its waits on a clock that does not step (BLA-762, BLA-787).
+- The HttpArena job runs a pinned upstream commit and fails when a requested
+  result is missing; its CPU remap fails when upstream no longer has a cpuset
+  it maps (BLA-763, BLA-788).
+- Test fixes: the closure-factory architecture gate, read-only
+  `XDG_RUNTIME_DIR`, the no-events benchmark, the Unix admission refusal test
+  and the HTTP/1.1 pipeline timeout test (BLA-655, BLA-657, BLA-687).
+
 ## [0.84.0] — 2026-12-13
 
 ### Added
