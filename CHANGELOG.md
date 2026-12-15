@@ -27,18 +27,26 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- A constraint marker must fit its type: `Gt`, `Ge`, `Lt`, `Le` and
+  `MultipleOf` apply to `int` and `float` with an `int` or finite `float` bound
+  (`MultipleOf` above 0); `MinLen` and `MaxLen` apply to `str`, `bytes`,
+  `list`, `tuple` and `dict` with a non-negative `int`. Any other pair raises
+  `TypeError` naming the parameter or `Class.field`: at route registration, or
+  for `conn.form(Model)` when the form is read. In 0.84.0 such pairs were
+  accepted, and `MultipleOf(0)` or `MinLen` on an `int` answered 500 to a
+  request carrying the value (BLA-766).
+
 ### Fixed
 
-- An annotated constraint that cannot be checked, such as `MultipleOf(0)` or
-  `MinLen` on an `int`, raises `TypeError` naming the parameter when the route
-  is registered. Before, registration succeeded and every request answered 500
-  (BLA-766).
-- OpenAPI no longer lists an `init=False` dataclass field as required request
-  input, and no longer calls a field's `default_factory` to build the spec; a
-  field with a factory is optional (BLA-771, BLA-772).
-- `WebSocketH2Client` without `ssl` connects with HTTP/2 prior knowledge, and
-  one whose TLS connection does not negotiate h2 closes it and raises
-  `HandshakeError`. Before, both raised `AttributeError` (BLA-770).
+- An `init=False` dataclass field is no longer in OpenAPI request schemas
+  (response schemas keep it), and building the spec no longer calls a field's
+  `default_factory`; a field with one is optional (BLA-771, BLA-772).
+- `WebSocketH2Client` without `ssl` uses HTTP/2 prior knowledge, and one whose
+  TLS connection does not negotiate h2 closes it and raises `HandshakeError`
+  on entry. Before, both got an HTTP/1.1 connection and `connect()` raised
+  `AttributeError` (BLA-770).
 - An MQTT tap that edits a message's `user_properties` no longer changes the
   original PUBLISH or what later taps and handlers see (BLA-773).
 - `--reload` watches files before the workers accept requests, so an edit made
@@ -53,13 +61,14 @@ metadata; reinstall an editable checkout after changing that version.
     logged as never retrieved (BLA-765, BLA-781).
   - A cancellation right after a successful lifespan startup still runs the
     shutdown hooks (BLA-779).
-  - Two event loops in one process no longer expire each other's deadlines
+  - Two event loops in one process no longer disable each other's deadlines
     (BLA-768).
   - The HTTP/2 client releases its connection when a send fails or is
     cancelled while connecting (BLA-769).
-  - `GrpcTestServer` leaves no server task behind when its startup is
-    cancelled, and lets active RPCs finish before the application shuts down
-    (BLA-774).
+  - `NativeTestServer` and `GrpcTestServer` stop the server and let active
+    requests finish before the application's lifespan shutdown runs, and
+    `GrpcTestServer` leaves no server task behind when its startup is
+    cancelled (BLA-774).
 
 ### Internal
 
