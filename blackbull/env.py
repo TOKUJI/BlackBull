@@ -511,7 +511,6 @@ def apply_event_loop_policy(cfg: Settings | None = None) -> None:
     kept; the server still starts.
     """
     import asyncio  # noqa: PLC0415
-    import logging  # noqa: PLC0415
 
     if cfg is None:
         cfg = get_settings()
@@ -521,9 +520,9 @@ def apply_event_loop_policy(cfg: Settings | None = None) -> None:
         import uvloop  # type: ignore[import-untyped]  # noqa: PLC0415
         if not isinstance(asyncio.get_event_loop_policy(), uvloop.EventLoopPolicy):
             asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
-            logging.getLogger(__name__).info('Event loop: uvloop')
+            logger.info('Event loop: uvloop')
     except ImportError:
-        logging.getLogger(__name__).warning(
+        logger.warning(
             'BB_UVLOOP=1 but uvloop is not installed; '
             'falling back to standard asyncio loop.  '
             'Run: pip install "blackbull[speed]"'
