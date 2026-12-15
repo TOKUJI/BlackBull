@@ -236,6 +236,8 @@ def _converter(ann: Any, form: bool, ancestors: frozenset):
     if dataclasses.is_dataclass(ann) and not form:
         if ann not in ancestors:
             _plan(ann, False, ancestors)
+        if ann in ancestors or ann in _SELF_NESTING:
+            _SELF_NESTING.update(ancestors)
         return partial(_bind, ann, form=False)
 
     origin = get_origin(ann)
@@ -302,6 +304,9 @@ class _Plan(NamedTuple):
 
 
 _PLANS: dict[tuple[type, bool], _Plan] = {}
+# Dataclasses whose JSON binding recurses as deep as the input nests.
+_SELF_NESTING: set[type] = set()
+_MAX_SELF_NESTING = 128
 
 
 def _input_fields(cls):
@@ -340,6 +345,9 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
 
 def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
     plan = _plan(cls, form)
+    if not path and cls in _SELF_NESTING and _nesting_exceeds(data, _MAX_SELF_NESTING):
+        errors[path] = f'nested more than {_MAX_SELF_NESTING} levels'
+        return _INVALID
     if not isinstance(data, dict):
         errors[path] = 'must be an object'
         return _INVALID
@@ -371,6 +379,21 @@ def _bind(cls: type, data: Any, path: str, errors: dict, *, form: bool) -> Any:
     except ValidationError as exc:
         errors.update({prefix + k if k else path: m for k, m in exc.errors.items()})
     return _INVALID
+
+
+def _nesting_exceeds(data: Any, limit: int) -> bool:
+    """Whether objects and arrays in *data* nest deeper than *limit*, without recursing."""
+    pending = [(data, 1)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, dict):
+            value = value.values()
+        elif not isinstance(value, list):
+            continue
+        if depth > limit:
+            return True
+        pending.extend((child, depth + 1) for child in value)
+    return False
 
 
 def _bind_model(cls: type, data: Any, *, form: bool) -> Any:

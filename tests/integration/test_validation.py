@@ -1,4 +1,5 @@
 """Dataclass input binding: strict JSON bodies, lenient forms, one set of rules."""
+import json
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
@@ -56,7 +57,27 @@ class Buggy:
     n: int
 
     def __post_init__(self):
+        if self.n == 2:
+            raise RecursionError("application bug")
         self.n = None + self.n
+
+
+@dataclass
+class Node:
+    value: int
+    child: "Node | None" = None
+
+
+@dataclass
+class Tree:
+    root: Node
+
+
+def _chain(levels: int) -> dict:
+    node = None
+    for _ in range(levels):
+        node = {"value": 1, "child": node}
+    return node
 
 
 @dataclass
@@ -79,6 +100,21 @@ def make_app():
     @app.route(methods="POST", path="/orders")
     async def order(body: Order):
         return {"skus": [line.sku for line in body.lines], "qty": [line.qty for line in body.lines]}
+
+    @app.route(methods="POST", path="/nodes")
+    async def nodes(body: Node):
+        depth = 0
+        while body is not None:
+            depth, body = depth + 1, body.child
+        return {"depth": depth}
+
+    @app.route(methods="POST", path="/trees")
+    async def trees(body: Tree):
+        return "unreachable"
+
+    @app.route(methods="POST", path="/json")
+    async def any_json(conn):
+        return {"invalid": await conn.json() is None}
 
     @app.route(methods="POST", path="/limits")
     async def limits(body: Limits):
@@ -139,6 +175,27 @@ async def errors(response):
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/json")
     return response.json()["errors"]
+
+
+_TOO_DEEP_TO_DECODE = b"[" * 100_000 + b"0" + b"]" * 100_000
+
+
+@pytest.mark.asyncio
+async def test_json_too_deep_to_decode_is_malformed(client):
+    assert (await client.post("/orders", content=_TOO_DEEP_TO_DECODE)).status_code == 400
+    r = await client.post("/json", content=_TOO_DEEP_TO_DECODE)
+    assert r.status_code == 200 and r.json() == {"invalid": True}
+
+
+@pytest.mark.asyncio
+async def test_a_self_nesting_model_binds_up_to_128_levels(client):
+    r = await client.post("/nodes", json=_chain(128))
+    assert r.status_code == 200 and r.json() == {"depth": 128}
+    for levels in (129, 5_000):
+        assert await errors(await client.post("/nodes", content=json.dumps(_chain(levels)))) == {
+            "": "nested more than 128 levels"}
+    assert await errors(await client.post("/trees", content=json.dumps({"root": _chain(500)}))) == {
+        "": "nested more than 128 levels"}
 
 
 @pytest.mark.asyncio
@@ -225,8 +282,9 @@ async def test_malformed_json_stays_400(client):
 
 
 @pytest.mark.asyncio
-async def test_post_init_bug_is_a_server_error(client):
-    assert (await client.post("/buggy", json={"n": 1})).status_code == 500
+@pytest.mark.parametrize("n", [1, 2])
+async def test_post_init_bug_is_a_server_error(client, n):
+    assert (await client.post("/buggy", json={"n": n})).status_code == 500
 
 
 def test_a_default_breaking_its_constraint_fails_at_registration():

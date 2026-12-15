@@ -86,6 +86,16 @@ async def test_disallowed_origin_passes_through():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('origins,allow_origin', [(['*'], b'*'), (['https://example.com'], None)])
+@pytest.mark.parametrize('method', ['GET', 'OPTIONS'])
+async def test_an_origin_that_is_not_utf8_is_answered(origins, allow_origin, method):
+    scope = _make_scope(method=method, headers={b'origin': b'\xff', b'access-control-request-method': b'GET'})
+    sent, called = await _call(CORS(allow_origins=origins), scope)
+    assert sent
+    assert _header(sent, b'access-control-allow-origin') == allow_origin
+
+
+@pytest.mark.asyncio
 async def test_websocket_scope_passes_through():
     mw = CORS(allow_origins=['*'])
     scope = _make_scope(origin='https://example.com', type_='websocket')

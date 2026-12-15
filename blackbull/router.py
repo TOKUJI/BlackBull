@@ -463,7 +463,7 @@ def _decode_json_body(cls: Any, raw: bytes, handler_name: str) -> Any:
     """Malformed JSON is ``400``; JSON that does not fit *cls* is a ``422`` [`ValidationError`][]."""
     try:
         data = json.loads(raw)
-    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, int digit limit
+    except (ValueError, RecursionError) as exc:  # also too deeply nested
         raise HTTPException(
             HTTPStatus.BAD_REQUEST,
             f'malformed JSON body for handler {handler_name!r}: {exc}',
