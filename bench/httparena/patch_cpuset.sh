@@ -15,7 +15,7 @@ _cpus_of() {                            # CPUs whose core rank is in [$1, $2)
     awk -F, -v lo="$1" -v hi="$2" -v ids="$_CORES" '
         BEGIN { n = split(ids, c, " "); for (i = 1; i <= n; i++) rank[c[i]] = i - 1 }
         rank[$2] >= lo && rank[$2] < hi { print $1 }' <<<"$_TOPO" \
-    | sort -n | awk '            # "a-b" runs: framework.sh reads a cpuset only if it has a "-"
+    | sort -n | awk '            # "a-b" runs: framework.sh takes a bare number as a CPU count
         NR == 1 { a = b = $1; next }
         $1 == b + 1 { b = $1; next }
         { out = out sep a "-" b; sep = ","; a = b = $1 }
@@ -41,7 +41,8 @@ _remap() {
 # redis.sh: the default REDIS_CPUSET (reference core 0 and its sibling).
 _remap scripts/lib/redis.sh ':-0,64}' ":-${REDIS_CPUS}}"
 # profiles.sh: every profile's server, delimited so a bare cpuset cannot match,
-# and the DB profiles' server; upstream unpins their other parts on a small box.
+# and the DB profiles' server.  On a small box upstream leaves their Postgres
+# unpinned and their generator on GCANNON_CPUS.
 _remap scripts/lib/profiles.sh '|0-31,64-95|' "|$SERVER_CPUS|"
 _remap scripts/lib/profiles.sh 'DB_SERVER_CPUS:-0-15,64-79}' "DB_SERVER_CPUS:-$SERVER_CPUS}"
 # common.sh: the load generator.  Upstream's upper half of CPU numbers would be
