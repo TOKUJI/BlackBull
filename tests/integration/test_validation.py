@@ -211,12 +211,14 @@ async def test_a_self_nesting_model_binds_up_to_128_levels(client):
 
 
 @pytest.mark.asyncio
-async def test_the_nesting_limit_is_configurable(client, monkeypatch):
-    monkeypatch.setenv("BB_JSON_MAX_NESTING", "4")
+@pytest.mark.parametrize("limit", [4, 256])
+async def test_the_nesting_limit_is_configurable(client, monkeypatch, limit):
+    monkeypatch.setenv("BB_JSON_MAX_NESTING", str(limit))
     reset_settings_cache()
     try:
-        assert (await client.post("/nodes", json=_chain(4))).json() == {"depth": 4}
-        assert await errors(await client.post("/nodes", json=_chain(5))) == {"": "nested more than 4 levels"}
+        assert (await client.post("/nodes", json=_chain(limit))).json() == {"depth": limit}
+        assert await errors(await client.post("/nodes", json=_chain(limit + 1))) == {
+            "": f"nested more than {limit} levels"}
     finally:
         monkeypatch.delenv("BB_JSON_MAX_NESTING")
         reset_settings_cache()
