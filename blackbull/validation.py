@@ -251,9 +251,11 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
     origin = get_origin(ann)
     args = get_args(ann)
     if origin is Union or origin is types.UnionType:
+        outer, plan.recursive = plan.recursive, False
         branches = [_converter(a, form, ancestors, plan) for a in
                     sorted((a for a in args if a is not type(None)),
                            key=lambda a: not dataclasses.is_dataclass(a))]
+        reaches_cycle, plan.recursive = plan.recursive, outer or plan.recursive
         nullable = len(branches) < len(args)
         if len(branches) == 1:
             if not nullable:
@@ -269,25 +271,27 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
         def union(value, path, errors):
             if nullable and (value == '' if form else value is None):
                 return None
-            results = _BINDING.get()
-            if results is not None and isinstance(value, (dict, list)):
-                key = (union, id(value))  # json.loads gives each object and array one position
-                found = results.get(key)
-                if found is None:
-                    recorded: dict = {}
-                    found = results[key] = (choose(value, path, recorded), recorded)
-                errors.update(found[1])
-                return found[0]
-            return choose(value, path, errors)
-
-        def choose(value, path, errors):
             for branch in branches:
                 result = branch(value, path, {})
                 if result is not _INVALID:
                     return result
             errors[path] = 'matches no allowed type'
             return _INVALID
-        return union
+        if not reaches_cycle:  # a retried branch costs at most what its types allow
+            return union
+
+        def retried(value, path, errors):
+            results = _BINDING.get()
+            if results is None or not isinstance(value, (dict, list)):
+                return union(value, path, errors)
+            key = (retried, id(value))  # json.loads gives each object and array one position
+            found = results.get(key)
+            if found is None:
+                recorded: dict = {}
+                found = results[key] = (union(value, path, recorded), recorded)
+            errors.update(found[1])
+            return found[0]
+        return retried
 
     if not form and (origin is list or origin is tuple):
         fixed = origin is tuple and args and args[-1] is not Ellipsis
@@ -438,13 +442,12 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
         plan = _PLANS[cls, form]
     except KeyError:
         plan = _plan(cls, form)
-    if plan.recursive and raw is not None:
+    errors: dict[str, str] = {}
+    if plan.recursive:  # never for a form, which holds no dataclasses
         limit = get_settings().json_max_nesting
         if _nesting_exceeds(data, raw, limit):
             raise ValidationError({'': f'nested more than {limit} levels'},
                                   data if isinstance(data, dict) else None)
-    errors: dict[str, str] = {}
-    if plan.recursive:
         token = _BINDING.set({cls: plan})
         try:
             value = _bind(cls, form, plan, data, '', errors)
