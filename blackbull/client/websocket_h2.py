@@ -133,7 +133,7 @@ class WebSocketH2Session(_WebSocketSession):
 class WebSocketH2Client:
     """Async WebSocket-over-HTTP/2 client (RFC 8441).
 
-    Owns the TLS + HTTP/2 connection; performs the Extended CONNECT
+    Owns the HTTP/2 connection; performs the Extended CONNECT
     handshake (``:method=CONNECT``, ``:protocol=websocket``) on
     [`connect`][] and returns a [`WebSocketH2Session`][] for
     post-handshake frame I/O.
@@ -156,9 +156,13 @@ class WebSocketH2Client:
         self._connect_status: int | None = None
 
     async def __aenter__(self) -> 'WebSocketH2Client':
-        self._client = await Client(
-            self._host, self._port, ssl=self._ssl,
-            connect_timeout=self._connect_timeout).__aenter__()
+        client_type = HTTP2Client if self._ssl is None else Client
+        client = await client_type(self._host, self._port, ssl=self._ssl,
+                                   connect_timeout=self._connect_timeout).__aenter__()
+        if not isinstance(client, HTTP2Client):
+            await client.__aexit__(None, None, None)
+            raise HandshakeError('WebSocketH2Client requires ALPN h2 over TLS')
+        self._client = client
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:

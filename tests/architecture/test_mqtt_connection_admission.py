@@ -223,6 +223,26 @@ async def test_pipelined_stateless_reply_follows_admission(accepted):
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_empty_tap_skips_admission_until_registered():
+    requested = []
+    handlers = []
+
+    class RejectingBroker(BrokerActor):
+        async def send(self, message):
+            if not isinstance(message, ClientPublish):
+                return
+            requested.append(message.admitted is not None)
+            if len(requested) == 1:
+                handlers.append(('#', self.send))
+            if message.admitted is not None:
+                message.admitted.set_result(False)
+
+    conn = MQTT5Actor(Writer(), RejectingBroker(), context(), tap=TapActor(handlers))
+    packet = MQTTPublish(topic='sentinel', payload=b'v')
+    await conn.read_loop(Reader(connect(), packet, packet, MQTTDisconnect()))
+    assert requested == [False, True]
+
+
 @pytest.mark.parametrize('accepted', [False, True])
 @pytest.mark.parametrize('mode', ['actor', 'inline'])
 async def test_taps_only_observe_broker_admitted_publish(accepted, mode):
@@ -230,6 +250,7 @@ async def test_taps_only_observe_broker_admitted_publish(accepted, mode):
 
     async def observe(message):
         seen.append(message.payload)
+        message.properties['user_properties'].clear()
 
     handlers = [('#', observe)]
     tap = TapActor(handlers) if mode == 'actor' else None
@@ -244,11 +265,14 @@ async def test_taps_only_observe_broker_admitted_publish(accepted, mode):
     try:
         await conn._forward(connect())
         async with asyncio.timeout(2):
-            await conn._forward(MQTTPublish(topic='sentinel', payload=b'observed'))
+            packet = MQTTPublish(topic='sentinel', payload=b'observed',
+                                 properties={'user_properties': [('k', 'v')]})
+            await conn._forward(packet)
             await broker._inbox.join()
         for _ in range(10):
             await asyncio.sleep(0)
         assert seen == ([b'observed'] if accepted else [])
+        assert packet.properties == {'user_properties': [('k', 'v')]}
     finally:
         for task in tasks:
             task.cancel()

@@ -43,9 +43,9 @@ import pytest
 # time and startup-time defs, which are free.
 PER_REQUEST_FACTORIES = {
     'blackbull/server/http2_actor.py': {
-        '_make_stream_recipient',      # once per stream
+        '_make_consume_credit_callback',      # once per stream
         '_make_done_cb',               # once per stream
-        '_release_recipient_credit',   # once per stream release
+        '_schedule_credit_replay',   # once per stream release
         '_handle_h2_websocket',        # once per H/2 WebSocket connection
     },
     'blackbull/grpc/asgi.py': {
@@ -63,6 +63,7 @@ def _annotated_nested_defs(path: str, factory_names: set[str]):
     offending annotations, so a failure says which ones to strip.
     """
     tree = ast.parse((_REPO_ROOT / path).read_text(encoding='utf-8'))
+    matched = set()
     for outer in ast.walk(tree):
         if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -73,6 +74,7 @@ def _annotated_nested_defs(path: str, factory_names: set[str]):
                 continue
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
+            matched.add(outer.name)
             args = node.args
             annotated = [a.arg for a in (*args.posonlyargs, *args.args,
                                          *args.kwonlyargs) if a.annotation]
@@ -86,6 +88,9 @@ def _annotated_nested_defs(path: str, factory_names: set[str]):
                 what.append('return')
             if what:
                 yield outer.name, node.name, node.lineno, ' + '.join(what)
+    assert matched, f'{path}: no nested definitions found for {factory_names}'
+    missing = factory_names - matched
+    assert not missing, f'{path}: missing factories or nested definitions: {sorted(missing)}'
 
 
 @pytest.mark.parametrize('path', sorted(PER_REQUEST_FACTORIES))
@@ -123,3 +128,11 @@ def test_the_sweep_can_actually_see_an_annotation():
     factory, closure, _, what = found[0]
     assert (factory, closure) == ('factory', 'inner')
     assert 'params n' in what and 'return' in what
+
+
+@pytest.mark.parametrize('name', ['missing', 'empty'])
+def test_sweep_requires_a_nested_definition(tmp_path, name):
+    sample = tmp_path / 'sample.py'
+    sample.write_text('def ok():\n    def inner(): pass\ndef empty(): pass\n')
+    with pytest.raises(AssertionError, match=name):
+        list(_annotated_nested_defs(sample, {'ok', name}))

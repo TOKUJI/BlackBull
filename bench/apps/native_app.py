@@ -55,17 +55,12 @@ if (os.environ.get("BB_RESP_TIMING_OUT") or os.environ.get("BB_TIMING_SNAP")
 if os.environ.get("BB_GATE_STAMP_OUT"):
     from bench.apps import gate_stamp  # noqa: F401  (import writes the stamp)
 
-app = BlackBull()
-
-# Lifecycle-event knock-out (Sprint 100 Phase C2 measurement).  Env-gated;
-# strips the four request-lifecycle event guards (request_received /
-# before_handler / after_handler / request_completed) for the events bare
-# A/B.  Installed at import (before serving); the no-events variant must
-# serve byte-identical responses.
 if os.environ.get("BB_NO_EVENTS"):
-    from bench.apps import no_events
+    from bench.apps.no_events import NoEventsBlackBull
 
-    no_events._install_no_events(app)
+    app = NoEventsBlackBull()
+else:
+    app = BlackBull()
 
 # Handler-region timing (Sprint 100 Phase 2 F2 fork).  Env-gated; registers
 # before_handler/after_handler brackets on the app.  Per-request pairing by

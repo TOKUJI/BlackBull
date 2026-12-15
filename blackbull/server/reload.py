@@ -75,6 +75,8 @@ class FileChangeWatcher:
                 "Install with: pip install -e '.[reload]'"
             ) from exc
 
+        ready = threading.Event()
+
         def _loop() -> None:
             try:
                 # ``stop_event`` is the cooperative shutdown signal.
@@ -84,9 +86,14 @@ class FileChangeWatcher:
                     *self._paths,
                     watch_filter=self._watch_filter,
                     stop_event=self._stop_event,
+                    yield_on_timeout=True, rust_timeout=200,
                 ):
                     if self._stop_event.is_set():
                         return
+                    # Even an empty first batch confirms the baseline is installed.
+                    ready.set()
+                    if not changes:
+                        continue
                     # Log detection before invoking reload so an ignored callback is diagnosable.
                     logger.info('auto-reload: change detected in %s',
                                 _describe_changes(changes))
@@ -99,11 +106,17 @@ class FileChangeWatcher:
                 # take the whole server down — the master's primary job
                 # is still to supervise workers.
                 logger.exception('file watcher crashed; auto-reload disabled')
+            finally:
+                ready.set()
 
         self._thread = threading.Thread(
             target=_loop, name='bb-reload-watcher', daemon=True,
         )
         self._thread.start()
+        if not ready.wait(timeout=30):
+            raise TimeoutError('file watcher did not start before the deadline')
+        if not self._thread.is_alive():
+            return
         logger.info('auto-reload: watching %s for *.py changes',
                     ', '.join(self._paths))
 

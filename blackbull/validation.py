@@ -76,7 +76,7 @@ _RULES = {
     'MinLen': ('min_length', lambda v, n: len(v) >= n, 'length must be at least', 'min'),
     'MaxLen': ('max_length', lambda v, n: len(v) <= n, 'length must be at most', 'max'),
 }
-def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
+def _constraints(metadata, annotation) -> Iterable[tuple[tuple, Any]]:
     """``(rule, bound)`` for each annotated-types marker in ``Annotated`` metadata.
 
     Other metadata is ignored; an annotated-types marker without a rule raises
@@ -87,13 +87,35 @@ def _constraints(metadata) -> Iterable[tuple[tuple, Any]]:
         return
     for m in metadata:
         if isinstance(m, at.GroupedMetadata):
-            yield from _constraints(m)
+            yield from _constraints(m, annotation)
         elif isinstance(m, at.BaseMetadata):
             kind = type(m).__name__
             rule = _RULES.get(kind) if getattr(at, kind, None) is type(m) else None
             if rule is None:
                 raise TypeError(f'unsupported constraint {m!r}')
-            yield rule, getattr(m, rule[0])
+            bound = getattr(m, rule[0])
+            _validate_constraint(annotation, kind, bound)
+            yield rule, bound
+
+
+def _validate_constraint(annotation, kind, bound) -> None:
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        _validate_constraint(get_args(annotation)[0], kind, bound)
+        return
+    if origin in (Union, types.UnionType):
+        for branch in get_args(annotation):
+            if branch is not type(None):
+                _validate_constraint(branch, kind, bound)
+        return
+    if kind in ('MinLen', 'MaxLen'):
+        valid = (origin or annotation) in (str, bytes, list, tuple, dict) and type(bound) is int and bound >= 0
+    else:
+        valid = (annotation in (int, float)
+                 and (type(bound) is int or type(bound) is float and math.isfinite(bound))
+                 and (kind != 'MultipleOf' or bound > 0))
+    if not valid:
+        raise TypeError(f'invalid {kind}({bound!r}) for {annotation!r}')
 
 
 def _tests(checks: tuple) -> tuple:
@@ -129,7 +151,7 @@ def _param_constraints(ann: Any) -> tuple:
     ann = _unwrap_optional(ann)
     if get_origin(ann) is Annotated:
         base, *metadata = get_args(ann)
-        return _param_constraints(base) + tuple(_constraints(metadata))
+        return _param_constraints(base) + tuple(_constraints(metadata, base))
     return ()
 
 
@@ -183,7 +205,7 @@ _SCALARS = {
 }
 
 
-def _converter(ann: Any, form: bool):
+def _converter(ann: Any, form: bool, ancestors: frozenset):
     """``convert(value, path, errors)`` for *ann*: the converted value, or
     ``_INVALID`` after recording a message under *path* in *errors*.
 
@@ -191,8 +213,8 @@ def _converter(ann: Any, form: bool):
     """
     if get_origin(ann) is Annotated:
         base, *metadata = get_args(ann)
-        convert = _converter(base, form)
-        checks = tuple(_constraints(metadata))
+        convert = _converter(base, form, ancestors)
+        checks = tuple(_constraints(metadata, base))
         if not checks:
             return convert
         violation = _checker(checks)
@@ -212,12 +234,14 @@ def _converter(ann: Any, form: bool):
     if scalar is not None:
         return scalar
     if dataclasses.is_dataclass(ann) and not form:
+        if ann not in ancestors:
+            _plan(ann, False, ancestors)
         return partial(_bind, ann, form=False)
 
     origin = get_origin(ann)
     args = get_args(ann)
     if origin is Union or origin is types.UnionType:
-        branches = [_converter(a, form) for a in
+        branches = [_converter(a, form, ancestors) for a in
                     sorted((a for a in args if a is not type(None)),
                            key=lambda a: not dataclasses.is_dataclass(a))]
         nullable = len(branches) < len(args)
@@ -241,7 +265,7 @@ def _converter(ann: Any, form: bool):
 
     if not form and (origin is list or origin is tuple):
         fixed = origin is tuple and args and args[-1] is not Ellipsis
-        items = [_converter(a, form) for a in (args if fixed else args[:1])] or [_pass]
+        items = [_converter(a, form, ancestors) for a in (args if fixed else args[:1])] or [_pass]
 
         def sequence(value, path, errors):
             if not isinstance(value, list):
@@ -256,7 +280,7 @@ def _converter(ann: Any, form: bool):
         return sequence
 
     if not form and origin is dict:
-        item = _converter(args[1], form) if len(args) == 2 else _pass
+        item = _converter(args[1], form, ancestors) if len(args) == 2 else _pass
 
         def mapping(value, path, errors):
             if not isinstance(value, dict):
@@ -280,7 +304,11 @@ class _Plan(NamedTuple):
 _PLANS: dict[tuple[type, bool], _Plan] = {}
 
 
-def _plan(cls: type, form: bool) -> _Plan:
+def _input_fields(cls):
+    return (field for field in dataclasses.fields(cls) if field.init)
+
+
+def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
     """Prepare *cls* once per input kind; unresolved annotations are retried next call."""
     plan = _PLANS.get((cls, form))
     if plan is not None:
@@ -293,14 +321,17 @@ def _plan(cls: type, form: bool) -> _Plan:
             raise
         hints, resolved = {}, False
     fields = []
-    for f in dataclasses.fields(cls):
-        if not f.init:
-            continue
+    ancestors = ancestors | {cls}
+    for f in _input_fields(cls):
         ann = hints.get(f.name, f.type)
         required = f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
         base = get_args(ann)[0] if get_origin(ann) is Annotated else ann
         absent = False if form and base is bool else _MISSING
-        fields.append((f.name, _converter(ann, form), required, absent))
+        try:
+            convert = _converter(ann, form, ancestors)
+        except TypeError as exc:
+            raise TypeError(f'{cls.__name__}.{f.name}: {exc}') from exc
+        fields.append((f.name, convert, required, absent))
     plan = _Plan(frozenset(f[0] for f in fields), tuple(fields))
     if resolved:
         _PLANS[(cls, form)] = plan

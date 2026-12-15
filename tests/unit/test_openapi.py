@@ -662,3 +662,91 @@ def test_query_constraints_reach_the_spec(_spec_validator):
     bare_op = spec['paths']['/bare/{item_id}']['get']
     assert bare_op['parameters'][0]['schema'] == {'type': 'integer', 'exclusiveMinimum': 0}
     _spec_validator(spec)
+
+
+@pytest.mark.parametrize('marker', ['zero', 'length', 'negative'])
+def test_invalid_constraint_names_parameter(marker):
+    from typing import Annotated
+    from annotated_types import MinLen, MultipleOf
+
+    rule = {'zero': MultipleOf(0), 'length': MinLen(1), 'negative': MultipleOf(-1)}[marker]
+    app = BlackBull()
+    with pytest.raises(TypeError, match='quantity'):
+        @app.route(path='/')
+        async def read(quantity: Annotated[int, rule]):
+            return {}
+
+    @dataclass
+    class Item:
+        quantity: Annotated[int, rule]
+
+    with pytest.raises(TypeError, match='quantity'):
+        @app.route(methods=HTTPMethod.POST, path='/')
+        async def write(body: Item):
+            return {}
+
+    @dataclass
+    class Batch:
+        items: list[Item]
+
+    with pytest.raises(TypeError, match='quantity'):
+        @app.route(methods=HTTPMethod.POST, path='/batch')
+        async def batch(body: Batch):
+            return {}
+
+
+def test_computed_fields_only_in_response():
+    @dataclass
+    class Item:
+        name: str
+        computed: int = field(init=False)
+
+    @dataclass
+    class Batch:
+        items: list[Item]
+
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.POST, path='/')
+    async def save(body: Batch) -> Batch:
+        return body
+
+    op = generate_spec(app)['paths']['/']['post']
+
+    def item_schema(part):
+        return part['content']['application/json']['schema']['properties']['items']['items']
+
+    request = item_schema(op['requestBody'])
+    assert request['required'] == ['name']
+    assert 'computed' not in request['properties']
+    assert 'computed' in item_schema(op['responses']['200'])['properties']
+
+
+def test_dynamic_defaults_are_optional_without_calling_factory():
+    calls = []
+
+    def factory():
+        calls.append(1)
+        return len(calls)
+
+    def unavailable():
+        raise ValueError
+
+    @dataclass
+    class Item:
+        value: int = field(default_factory=factory)
+        other: int = field(default_factory=unavailable)
+
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.POST, path='/')
+    async def write(body: Item):
+        return {}
+
+    spec = generate_spec(app)
+    assert spec == generate_spec(app)
+    request = spec['paths']['/']['post']['requestBody']
+    schema = request['content']['application/json']['schema']
+    assert not schema.get('required')
+    assert all('default' not in prop for prop in schema['properties'].values())
+    assert not calls

@@ -101,15 +101,6 @@ def test_default_filter_accepts_only_py():
 
 
 def test_watcher_fires_callback_on_py_change(tmp_path: Path, force_polling_watcher):
-    """Touching a .py file inside the watched dir must invoke the callback.
-
-    Robustness note: the ``force_polling_watcher`` fixture pins watchfiles
-    to polling so the first write is not lost to an inotify startup race.
-    We still keep rewriting the file at a slow cadence until the callback
-    fires or the deadline expires — the real reload path has the same
-    shape (user mashes Save until they see effect), and it costs nothing
-    when the very first poll already catches the change.
-    """
     target = tmp_path / 'app.py'
     target.write_text('print("v1")\n')
 
@@ -117,14 +108,10 @@ def test_watcher_fires_callback_on_py_change(tmp_path: Path, force_polling_watch
     watcher = FileChangeWatcher([str(tmp_path)], fired.set)
     watcher.start()
     try:
-        deadline = time.monotonic() + 5.0
-        i = 2
-        while time.monotonic() < deadline:
-            target.write_text(f'print("v{i}")\n')
-            if fired.wait(timeout=0.4):
-                return
-            i += 1
-        pytest.fail('FileChangeWatcher did not fire on .py edit within 5 s')
+        stamp = target.stat().st_mtime_ns + 1_000_000_000
+        target.write_text('print("updated")\n')
+        os.utime(target, ns=(stamp, stamp))
+        assert fired.wait(timeout=5)
     finally:
         watcher.stop()
 

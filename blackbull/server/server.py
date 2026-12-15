@@ -1279,11 +1279,14 @@ class Server:
                 async with LifespanManager(self.app, budget,
                                            abandon_on=self._stopped_event):
                     stage = getattr(self, '_reload_stage', None)
+                    if stage is not None:
+                        readiness, worker_id = stage
+                        await readiness.wait(worker_id, self._stopped_event)
+                        if readiness.initial:
+                            stage = None
                     if stage is None:
                         self._open_accepting(listening)
                     else:
-                        readiness, worker_id = stage
-                        await readiness.wait(worker_id, self._stopped_event)
                         deferred = {sock for listener, socks in self.bound_listeners
                                     if readiness.defers(listener) for sock in socks}
                         self._open_accepting(listening, preserve_listener=True, deferred=deferred)

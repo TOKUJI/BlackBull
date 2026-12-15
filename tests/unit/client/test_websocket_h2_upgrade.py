@@ -12,6 +12,7 @@ from tests.harness import Wire, peer, read_h2_frame
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('tls', [True, False])
 @pytest.mark.parametrize('queued_data', [False, True])
 @pytest.mark.parametrize('fields', [
     [(b'sec-websocket-protocol', b'chat')],
@@ -23,7 +24,7 @@ from tests.harness import Wire, peer, read_h2_frame
     [(b'x-before', b'1'), (b'sec-websocket-protocol', b'chat'), (b'x-after', b'2')],
     [(b'x-before', b'1'), (b'sec-websocket-extensions', b''), (b'x-after', b'2')],
 ])
-async def test_unoffered_negotiation_resets_stream_and_keeps_connection(fields, queued_data):
+async def test_unoffered_negotiation_resets_stream_and_keeps_connection(fields, queued_data, tls):
     alive = asyncio.Event()
     completed = asyncio.get_running_loop().create_future()
     completed.add_done_callback(lambda future: future.exception())
@@ -81,9 +82,29 @@ async def test_unoffered_negotiation_resets_stream_and_keeps_connection(fields, 
     client_context.check_hostname = False
     client_context.verify_mode = ssl.CERT_NONE
     client_context.set_alpn_protocols(['h2'])
-    async with peer(origin, ssl=context) as port:
-        async with WebSocketH2Client('127.0.0.1', port, ssl=client_context) as client:
+    async with peer(origin, ssl=context if tls else None) as port:
+        async with WebSocketH2Client('127.0.0.1', port, ssl=client_context if tls else None) as client:
             with pytest.raises(HandshakeError):
                 await client.connect('/ws')
             await asyncio.wait_for(alive.wait(), 1)
     await completed
+
+
+@pytest.mark.asyncio
+async def test_h2_client_releases_tls_connection_without_h2():
+    closed = asyncio.Event()
+
+    async def origin(reader, writer):
+        if await reader.read() == b'':
+            closed.set()
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    certs = Path(__file__).resolve().parents[2]
+    context.load_cert_chain(certs / 'cert.pem', certs / 'key.pem')
+    client_context = ssl.create_default_context(cafile=str(certs / 'cert.pem'))
+    client_context.check_hostname = False
+    async with peer(origin, ssl=context) as port:
+        with pytest.raises(HandshakeError, match='h2'):
+            async with WebSocketH2Client('127.0.0.1', port, ssl=client_context):
+                pytest.fail('accepted a non-h2 connection')
+        await asyncio.wait_for(closed.wait(), 2)

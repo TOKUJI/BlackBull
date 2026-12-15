@@ -1247,8 +1247,11 @@ def topic_matches_filter(topic: str, filter_str: str) -> bool:
 def _matches_filter(topic: str, filter_str: str) -> bool:
     if not topic:
         return False
-    if '+' not in filter_str and '#' not in filter_str:
-        return topic == filter_str
+    if '+' not in filter_str:
+        if '#' not in filter_str:
+            return topic == filter_str
+        if filter_str == '#':
+            return not topic.startswith('$')
     topic_levels = topic.split('/')
     filter_levels = filter_str.split('/')
 

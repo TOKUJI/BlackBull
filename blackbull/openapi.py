@@ -16,7 +16,7 @@ from typing import Any
 
 from .extension import Extension
 from .router import _AnyScheme, _parameter_constraints
-from .validation import _constraints
+from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
 from .utils import Scheme
@@ -143,7 +143,7 @@ def _constrained(schema: dict, checks: tuple) -> dict:
     return schema
 
 
-def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
+def _type_to_schema(tp: Any, _seen: frozenset | None = None, *, request: bool = False) -> dict:
     """Convert a Python annotation to an OpenAPI 3.1 / JSON-schema dict.
 
     Unknown types fall through to an empty ``{}`` — OpenAPI 3.1 treats this
@@ -152,15 +152,16 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
     if tp is None or tp is type(None):
         return {'type': 'null'}
 
-    if typing.get_origin(tp) is typing.Annotated:
+    origin = typing.get_origin(tp)
+    if origin is typing.Annotated:
         args = typing.get_args(tp)
-        return _constrained(_type_to_schema(args[0], _seen), tuple(_constraints(args[1:])))
+        schema = _type_to_schema(args[0], _seen, request=request)
+        return _constrained(schema, tuple(_constraints(args[1:], args[0])))
 
     primitive = _PRIMITIVE_SCHEMAS.get(tp) if isinstance(tp, type) else None  # generics may be unhashable
     if primitive is not None:
         return dict(primitive)
 
-    origin = typing.get_origin(tp)
     args = typing.get_args(tp)
 
     # X | Y, Union[X, Y], Optional[X]
@@ -168,24 +169,24 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
         non_none = [a for a in args if a is not type(None)]
         has_none = len(non_none) != len(args)
         if len(non_none) == 1:
-            schema = _type_to_schema(non_none[0], _seen)
+            schema = _type_to_schema(non_none[0], _seen, request=request)
             if has_none:
                 # Cleanest OpenAPI 3.1 expression of "T or null".
                 return {'anyOf': [schema, {'type': 'null'}]}
             return schema
-        sub = [_type_to_schema(a, _seen) for a in non_none]
+        sub = [_type_to_schema(a, _seen, request=request) for a in non_none]
         if has_none:
             sub.append({'type': 'null'})
         return {'anyOf': sub}
 
     if origin is tuple and args and args[-1] is not Ellipsis:
-        return {'type': 'array', 'prefixItems': [_type_to_schema(a, _seen) for a in args],
+        return {'type': 'array', 'prefixItems': [_type_to_schema(a, _seen, request=request) for a in args],
                 'minItems': len(args), 'maxItems': len(args)}
 
     # list[X], tuple[X, ...]
     if origin is list or origin is tuple:
         item = args[0] if args else None
-        items_schema = _type_to_schema(item, _seen) if item is not None else {}
+        items_schema = _type_to_schema(item, _seen, request=request) if item is not None else {}
         return {'type': 'array', 'items': items_schema}
 
     # dict[K, V] — JSON keys are always strings; we describe the value type.
@@ -193,7 +194,7 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
         v = args[1] if len(args) == 2 else None
         return {
             'type': 'object',
-            'additionalProperties': _type_to_schema(v, _seen) if v is not None else True,
+            'additionalProperties': _type_to_schema(v, _seen, request=request) if v is not None else True,
         }
 
     if dataclasses.is_dataclass(tp):
@@ -205,12 +206,12 @@ def _type_to_schema(tp: Any, _seen: frozenset | None = None) -> dict:
             # infinite; a ``$ref`` would be better but needs a components
             # section this generator does not emit.
             return {}
-        return _dataclass_to_schema(tp, seen | {tp})
+        return _dataclass_to_schema(tp, seen | {tp}, request=request)
 
     return {}
 
 
-def _dataclass_to_schema(cls: Any, _seen: frozenset | None = None) -> dict:
+def _dataclass_to_schema(cls: Any, _seen: frozenset | None = None, *, request: bool = False) -> dict:
     """Synthesize an OpenAPI schema object for *cls*, a Python dataclass."""
     # Resolve forward references and string-form annotations once, here, so
     # field.type may be either a real class or a `from __future__ import
@@ -222,24 +223,21 @@ def _dataclass_to_schema(cls: Any, _seen: frozenset | None = None) -> dict:
 
     props: dict[str, dict] = {}
     required: list[str] = []
-    for f in dataclasses.fields(cls):
+    fields = _input_fields(cls) if request else dataclasses.fields(cls)
+    for f in fields:
         annotation = hints.get(f.name, f.type)
-        field_schema = _type_to_schema(annotation, _seen)
-        if f.default is not dataclasses.MISSING:
-            default = f.default
-        elif f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
-            try:
-                default = f.default_factory()  # type: ignore[misc]
-            except Exception:
-                default = dataclasses.MISSING
-        else:
-            default = dataclasses.MISSING
-        if default is dataclasses.MISSING:
+        field_schema = _type_to_schema(annotation, _seen, request=request)
+        if f.default_factory is not dataclasses.MISSING:
+            if f.default_factory is list or f.default_factory is tuple:
+                field_schema['default'] = []
+            elif f.default_factory is dict:
+                field_schema['default'] = {}
+        elif f.default is dataclasses.MISSING:
             required.append(f.name)
         else:
             # Only attach the default if it round-trips through JSON.
             try:
-                field_schema['default'] = json.loads(json.dumps(default))
+                field_schema['default'] = json.loads(json.dumps(f.default))
             except (TypeError, ValueError):
                 pass  # default isn't JSON-serialisable → omit it from the schema.
         props[f.name] = field_schema
@@ -266,17 +264,12 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _find_body_type(handler, param_specs: dict[str, str]) -> Any:
+def _find_body_type(sig, hints, param_specs: dict[str, str]) -> Any:
     """Return the annotation of the first dataclass-typed handler parameter
     that is *not* one of the route's path parameters, or ``None``.
     """
-    try:
-        sig = inspect.signature(handler)
-    except (TypeError, ValueError):
-        return None
     from .di import Depends
 
-    hints = _resolved_hints(handler)
     for name, param in sig.parameters.items():
         if name in param_specs:
             continue
@@ -291,19 +284,6 @@ def _find_body_type(handler, param_specs: dict[str, str]) -> Any:
         if dataclasses.is_dataclass(ann):
             return ann
     return None
-
-
-def _find_response_type(handler) -> Any:
-    """Return the handler's return annotation when it carries schema-able information."""
-    try:
-        sig = inspect.signature(handler)
-    except (TypeError, ValueError):
-        return None
-    hints = _resolved_hints(handler)
-    ann = hints.get('return', sig.return_annotation)
-    if ann is inspect.Signature.empty or ann is None or ann is type(None):
-        return None
-    return ann
 
 
 def _docstring_split(handler) -> tuple[str, str]:
@@ -329,27 +309,34 @@ def _operation(handler, param_specs: dict[str, str],
         op['description'] = description
 
     params = _parameters(handler, param_specs)
-    try:
-        constraints = _parameter_constraints(handler, [p['name'] for p in params])
-    except TypeError:
-        constraints = {}  # registration already refused this handler
-    for p in params:
-        if p['name'] in constraints:
-            p['schema'] = _constrained(p['schema'], constraints[p['name']])
     if params:
+        try:
+            constraints = _parameter_constraints(handler, [p['name'] for p in params])
+        except TypeError:
+            constraints = {}  # Registration rejects invalid constraints.
+        for p in params:
+            if p['name'] in constraints:
+                p['schema'] = _constrained(p['schema'], constraints[p['name']])
         op['parameters'] = params
 
+    try:
+        sig = inspect.signature(handler)
+    except (TypeError, ValueError):
+        sig = inspect.Signature()
+    hints = _resolved_hints(handler)
     if method in _BODY_METHODS:
         # Use dataclass body annotations when available; otherwise use an opaque object schema.
-        body_type = _find_body_type(handler, param_specs)
-        body_schema = _type_to_schema(body_type) if body_type is not None else {'type': 'object'}
+        body_type = _find_body_type(sig, hints, param_specs)
+        body_schema = _type_to_schema(body_type, request=True) if body_type is not None else {'type': 'object'}
         op['requestBody'] = {
             'content': {'application/json': {'schema': body_schema}},
         }
 
     # Response schema from the return annotation, when one is given.
-    return_type = _find_response_type(handler)
-    response_schema = _type_to_schema(return_type) if return_type is not None else None
+    return_type = hints.get('return', sig.return_annotation)
+    response_schema = None
+    if return_type is not inspect.Signature.empty and return_type is not None and return_type is not type(None):
+        response_schema = _type_to_schema(return_type)
     if response_schema:
         op['responses'] = {
             '200': {
@@ -362,7 +349,7 @@ def _operation(handler, param_specs: dict[str, str],
     if method in _BODY_METHODS and body_type is not None:
         op['responses']['400'] = {'description': 'Malformed JSON'}
         op['responses']['422'] = _VALIDATION_RESPONSE
-    if constraints:
+    if params and constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op

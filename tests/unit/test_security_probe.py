@@ -553,7 +553,8 @@ def test_h2_field_reads_trailer_fields():
     assert h2_field([hdrs, data], b'grpc-status') is None
 
 
-def test_fixture_route_table_matches_the_app():
+def test_fixture_route_table_matches_the_app(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path))
     from tools.security import fixture_app
     actual = {(r.method, r.path) for r in fixture_app.app.get_routes()}
     assert actual == set(fixture_app.ROUTE_TABLE)

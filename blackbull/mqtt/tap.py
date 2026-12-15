@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from ..actor import Actor, Message as ActorMessage
-from .messages import topic_matches_filter
+from .messages import MQTTPublish, topic_matches_filter
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +21,7 @@ _DEFAULT_TAP_QUEUE = 1024
 
 @dataclass(frozen=True)
 class Message:
-    """Immutable published-message view for on_message taps.
-    """
+    """Published message with tap-local properties."""
     topic: str
     payload: bytes
     qos: int = 0
@@ -91,24 +90,34 @@ def compile_taps(handlers) -> list[Tap]:
     return taps
 
 
+def _snapshot(message: Message | MQTTPublish) -> Message:
+    properties = message.properties
+    if properties:
+        properties = {key: value.copy() if isinstance(value, list) else value
+                      for key, value in properties.items()}
+    else:
+        properties = {}
+    return Message(message.topic, message.payload, message.qos, message.retain, properties)
+
+
 async def run_taps(taps: Iterable[Tap], message: Message, *,
                    raise_exceptions: bool = False) -> None:
-    """Invoke every tap whose filter matches *message* (sequential, isolated).
+    """Isolate tap failures unless a test requests the first exception."""
+    await _deliver(taps, message, raise_exceptions=raise_exceptions)
 
-    Captured ``{name}`` segments are passed as keyword arguments; a handler
-    without captures is simply called ``callback(message)``.
 
-    A handler exception is logged and isolated by default — taps are
-    best-effort observers, and one raising handler must not stop the others
-    (nor the broker).  ``raise_exceptions=True`` propagates the first one
-    instead, so a failing tap fails a test rather than a log line.
-    """
-    for tap in taps:
+async def _deliver(taps: Iterable[Tap], message: Message | MQTTPublish, *,
+                   raise_exceptions: bool = False, owner: int = -1) -> None:
+    for index, tap in enumerate(taps):
         captures = tap.bind(message.topic)
         if captures is None:
             continue
         try:
-            await tap.callback(message, **captures)
+            view = message if index == owner else _snapshot(message)
+            if captures:
+                await tap.callback(view, **captures)
+            else:
+                await tap.callback(view)
         except Exception:
             if raise_exceptions:
                 raise
@@ -143,10 +152,12 @@ class TapActor(Actor):
         self._dropped = 0
 
     def offer(self, message: Message) -> None:
-        """Enqueue without blocking; drop newest on overflow and log the dropped count.
-        """
+        """Queue a snapshot without blocking. Drop the newest message on overflow."""
+        self._offer(message)
+
+    def _offer(self, message: Message | MQTTPublish) -> None:
         try:
-            self._inbox.put_nowait(TapDeliver(message=message))
+            self._inbox.put_nowait(TapDeliver(message=_snapshot(message)))
         except asyncio.QueueFull:
             self._dropped += 1
             logger.warning(
@@ -166,6 +177,8 @@ class TapActor(Actor):
 
     async def _handle(self, msg: ActorMessage) -> None:
         if isinstance(msg, TapDeliver):
-            await run_taps(self._current_taps(), msg.message)
+            taps = self._current_taps()
+            # Only the last tap can take the queued snapshot without affecting another tap.
+            await _deliver(taps, msg.message, owner=len(taps) - 1)
         else:  # pragma: no cover - only TapDeliver is sent
             logger.debug('TapActor ignoring %s', type(msg).__name__)

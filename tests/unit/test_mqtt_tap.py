@@ -48,6 +48,14 @@ def test_bind_empty_dict_when_no_captures():
     assert tap.bind('sensors/a/b') == {}
 
 
+@pytest.mark.parametrize('topic_filter', ['#', '$share/group/#'])
+def test_catch_all_excludes_empty_and_system_topics(topic_filter):
+    tap = compile_tap(topic_filter, None)
+    assert tap.bind('room/$temp') == {}
+    assert tap.bind('$SYS/uptime') is None
+    assert tap.bind('') is None
+
+
 def test_compile_taps_accepts_tuples_and_tap_objects():
     async def cb(m):
         return None
@@ -207,3 +215,40 @@ async def test_extension_tap_registered_while_running_fires():
             if seen:
                 break
     assert seen == ['a/b']
+
+
+@asyncio_test
+@pytest.mark.parametrize('actor', [True, False])
+async def test_tap_property_changes_are_local(actor):
+    original = Message(topic='a', payload=b'x', properties={'user_properties': [('k', 'v')]})
+    seen = asyncio.get_running_loop().create_future()
+
+    async def edit(msg):
+        msg.properties['user_properties'].append(('extra', 'value'))
+        msg.properties['content_type'] = 'other'
+
+    async def observe(msg):
+        seen.set_result(msg.properties)
+
+    handlers = [('unrelated', edit), ('#', edit), ('#', observe)]
+    if actor:
+        async with _running(TapActor(handlers)) as tap:
+            tap.offer(original)
+            await asyncio.wait_for(seen, 1)
+    else:
+        await run_taps(compile_taps(handlers), original)
+    assert seen.result() == original.properties == {'user_properties': [('k', 'v')]}
+
+
+@asyncio_test
+async def test_queued_properties_are_a_snapshot():
+    seen = asyncio.get_running_loop().create_future()
+
+    async def observe(msg):
+        seen.set_result(msg.properties)
+
+    message = Message(topic='a', payload=b'x', properties={'user_properties': [('k', 'v')]})
+    async with _running(TapActor([('#', observe)])) as tap:
+        tap.offer(message)
+        message.properties['user_properties'].clear()
+        assert await asyncio.wait_for(seen, 1) == {'user_properties': [('k', 'v')]}

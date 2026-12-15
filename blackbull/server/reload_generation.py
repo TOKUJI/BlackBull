@@ -146,7 +146,8 @@ def close_generation(channel, clean):
 
 
 class WorkerReadiness:
-    def __init__(self, context, workers, *, deferred, exclusive_http):
+    def __init__(self, context, workers, *, deferred, exclusive_http, initial=False):
+        self.initial = initial
         # Every byte has one writer. A killed worker must not strand a lock.
         self.states = context.RawArray('b', workers)
         self.phase = context.RawValue('b', 0)

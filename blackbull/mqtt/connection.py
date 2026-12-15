@@ -28,7 +28,7 @@ from .messages import (
 )
 from ..server.cap_log import log_cap_hit
 from .mailbox import Mailbox, MailboxClosed, MailboxTooLarge
-from .tap import Message, TapActor, compile_taps, run_taps
+from .tap import TapActor, _deliver, compile_taps
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class MQTT5Actor(Actor):
         # Tap dispatch: a TapActor (decoupled) takes precedence; otherwise the
         # compiled inline handlers run sequentially on this connection.
         self._tap = tap
-        self._inline_taps = compile_taps(app_handlers) if tap is None else []
+        self._tap_handlers = tap._handlers if tap is not None else compile_taps(app_handlers)
         self._done = False
         self.graceful = False
         # §3.1.2.10 — negotiated Keep Alive (seconds; 0 disables the check),
@@ -309,11 +309,14 @@ class MQTT5Actor(Actor):
             # The reader may pipeline before CONNACK. Only the broker knows
             # whether this packet precedes or follows rejection/retirement.
             admitted = (asyncio.get_running_loop().create_future()
-                        if self._tap is not None or self._inline_taps else None)
+                        if self._tap_handlers else None)
             await broker.send(ClientPublish(publish=message, sender=self,
                                             admitted=admitted))
             if admitted is not None and await admitted:
-                await self._dispatch_taps(message)
+                if self._tap is not None:
+                    self._tap._offer(message)
+                else:
+                    await _deliver(self._tap_handlers, message)
         elif isinstance(message, MQTTSubscribe):
             await broker.send(ClientSubscribe(subscribe=message, sender=self))
         elif isinstance(message, MQTTUnsubscribe):
@@ -346,24 +349,6 @@ class MQTT5Actor(Actor):
             # A valid codec result can still be a server-only packet. Its
             # retirement must precede any subsequent pipelined command.
             await broker.send(ClientProtocolError(sender=self))
-
-    async def _dispatch_taps(self, publish: MQTTPublish) -> None:
-        """Route an inbound PUBLISH to the application taps.
-
-        In actor mode the [`Message`][] is *offered* to the shared
-        [`TapActor`][] and we return at once (a slow tap never back-pressures
-        this connection or the broker).  In inline mode the matching callbacks
-        run here, sequentially, with isolated exceptions.
-        """
-        if self._tap is None and not self._inline_taps:
-            return
-        message = Message(topic=publish.topic, payload=publish.payload,
-                          qos=publish.qos, retain=publish.retain,
-                          properties=dict(publish.properties))
-        if self._tap is not None:
-            self._tap.offer(message)
-        else:
-            await run_taps(self._inline_taps, message)
 
 
 async def serve_connection(reader: AbstractReader, writer: AbstractWriter,
