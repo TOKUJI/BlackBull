@@ -244,7 +244,8 @@ def _patch_cpuset(tmp_path, files: dict[str, str]) -> tuple[subprocess.Completed
 
 _REFERENCE_CPUSETS = {
     'scripts/lib/redis.sh': 'REDIS_CPUSET="${REDIS_CPUSET:-0,64}"\n',
-    'scripts/lib/profiles.sh': '    [baseline]="1|0|0-31,64-95|4096|"\n'
+    'scripts/lib/profiles.sh': 'DB_SERVER_CPUS="${DB_SERVER_CPUS:-0-15,64-79}"\n'
+                               '    [baseline]="1|0|0-31,64-95|4096|"\n'
                                '    [json]="1|25|0-31,64-95|4096|json"\n',
     'scripts/lib/common.sh': 'if [ -z "${GCANNON_CPUS:-}" ]; then\n    GCANNON_CPUS="32-63,96-127"\nfi\n',
 }
@@ -260,6 +261,10 @@ def test_patch_cpuset_maps_every_reference_cpuset_onto_this_box(tmp_path):
     gcannon = subprocess.run(['bash', '-c', f'source {arena}/scripts/lib/common.sh; echo "$GCANNON_CPUS"'],
                              capture_output=True, text=True, timeout=30, check=True).stdout.strip()
     assert gcannon == loadgen
+    server = done.stderr.split('server=')[1].split()[0]
+    db_server = subprocess.run(['bash', '-c', f'source {arena}/scripts/lib/profiles.sh; echo "$DB_SERVER_CPUS"'],
+                               capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    assert db_server == server
 
     again = subprocess.run(['bash', str(ROOT / 'bench/httparena/patch_cpuset.sh')],
                            env={**os.environ, 'HOME': str(tmp_path)},
@@ -271,5 +276,14 @@ def test_patch_cpuset_maps_every_reference_cpuset_onto_this_box(tmp_path):
 def test_patch_cpuset_fails_when_upstream_no_longer_has_a_cpuset_it_maps(tmp_path):
     done, _ = _patch_cpuset(tmp_path, {**_REFERENCE_CPUSETS,
                                        'scripts/lib/profiles.sh': '    [baseline]="1|0|8|4096|"\n'})
+    assert done.returncode != 0
+    assert 'profiles.sh' in done.stderr
+
+
+def test_patch_cpuset_is_not_fooled_by_a_changed_table_that_mentions_this_box_cpus(tmp_path):
+    first, _ = _patch_cpuset(tmp_path / 'a', _REFERENCE_CPUSETS)
+    server = first.stderr.split('server=')[1].split()[0]
+    changed = f'DB_SERVER_CPUS="${{DB_SERVER_CPUS:-0-15,64-79}}"\n# e.g. {server}\n    [baseline]="1|0|0-63|4096|"\n'
+    done, _ = _patch_cpuset(tmp_path / 'b', {**_REFERENCE_CPUSETS, 'scripts/lib/profiles.sh': changed})
     assert done.returncode != 0
     assert 'profiles.sh' in done.stderr

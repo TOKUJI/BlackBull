@@ -39,9 +39,10 @@ LOADGEN_CPUS=$(_cpus_of "$H" "${#_CORE_IDS[@]}")
 REDIS_CPUS=$(_cpus_of 0 1)
 echo "patch_cpuset.sh: V=$V  server=$SERVER_CPUS  load-gen=$LOADGEN_CPUS  redis=$REDIS_CPUS" >&2
 
-# _remap FILE FROM TO: replace every FROM in FILE with TO, literally.  A FILE
-# that has neither was changed upstream, and a run there would pin to CPUs this
-# box lacks or share the server's.
+# _remap FILE FROM TO: replace every FROM in FILE with TO, literally; a FILE
+# that already has TO is patched.  TO must never occur in an unpatched file.
+# A FILE with neither was changed upstream, and a run there would pin to CPUs
+# this box lacks or share the server's.
 _remap() {
     local text
     text="$(< "$1")"
@@ -54,9 +55,12 @@ _remap() {
 }
 # redis.sh: the default REDIS_CPUSET (reference core 0 and its sibling).
 _remap scripts/lib/redis.sh ':-0,64}' ":-${REDIS_CPUS}}"
-# profiles.sh: the server half of every profile.  The database profiles'
-# three-way split is left alone: upstream unpins it on a box it does not fit.
-_remap scripts/lib/profiles.sh '0-31,64-95' "$SERVER_CPUS"
+# profiles.sh: the server half of every profile, matched with the table's
+# delimiters so that a bare cpuset elsewhere cannot pass for a patched file.
+# The database profiles' server gets the same half; upstream leaves their load
+# generator and Postgres unpinned on a box their three-way split does not fit.
+_remap scripts/lib/profiles.sh '|0-31,64-95|' "|$SERVER_CPUS|"
+_remap scripts/lib/profiles.sh 'DB_SERVER_CPUS:-0-15,64-79}' "DB_SERVER_CPUS:-$SERVER_CPUS}"
 # common.sh: the load generator.  Upstream gives a smaller box the upper half
 # of its CPU numbers, which on an SMT box are the server's siblings.
 _remap scripts/lib/common.sh '"${GCANNON_CPUS:-}"' "\"\${GCANNON_CPUS:=${LOADGEN_CPUS}}\""
