@@ -206,8 +206,8 @@ class Settings:
         'BB_MAX_BODY_SIZE', 31457280, minimum=0, section=_section,
         doc='Total request-body bytes on HTTP/1.1 and HTTP/2. Declared over-cap lengths are refused before reading; undeclared totals are refused while accumulating. HTTP/1.1 sends 413 and closes. HTTP/2 sends 413 plus RST_STREAM(NO_ERROR) for a declared excess, or RST_STREAM(ENHANCE_YOUR_CALM) for a streaming excess; sibling streams survive. `0` disables.')
     json_max_nesting: int = setting(
-        'BB_JSON_MAX_NESTING', 128, minimum=1, maximum=256, section=_section,
-        doc='Maximum nesting of objects and arrays in a JSON body bound to a dataclass that can contain itself, or contains one that can; deeper input receives 422. At most 256, which keeps binding within the default recursion limit; other dataclasses are bounded by their types.')
+        'BB_JSON_MAX_NESTING', 128, minimum=1, maximum=128, section=_section,
+        doc='Maximum nesting of objects and arrays in a JSON body bound to a dataclass that can contain itself, or contains one that can; deeper input receives 422. At most 128: deeper binding can exceed Python's default recursion limit. Other dataclasses are bounded by their types.')
     min_body_rate: float = setting(
         'BB_MIN_BODY_RATE', 240.0, minimum=0, section=_section,
         doc='Minimum request-body bytes per second over a sliding grace-width window. Below the floor: HTTP/1.1 disconnects and closes; HTTP/2 resets the stream with ENHANCE_YOUR_CALM. A per-read timeout alone does not stop a trickle. `0` disables.')
