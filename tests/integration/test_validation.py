@@ -84,6 +84,35 @@ class LateNode:
     tag: "Late | None" = None  # noqa: F821 -- resolvable only once the test defines Late
 
 
+@dataclass
+class P:
+    p: int
+    c: "P | Q | None" = None
+
+
+@dataclass
+class Q:
+    q: int
+    c: "P | Q | None" = None
+
+
+@dataclass
+class Back:
+    back: "Unresolved | None" = None
+
+
+@dataclass
+class BackOrZ:
+    back: "Unresolved | None" = None
+    z: int = 0
+
+
+@dataclass
+class Unresolved:
+    c: Back | BackOrZ | None = None
+    never: "NeverDefined | None" = None  # noqa: F821 -- the plan is rebuilt on every use
+
+
 def _chain(levels: int) -> bytes:
     """JSON text, so the test does not depend on how deep this interpreter's encoder goes."""
     return b'{"value": 1, "child": ' * levels + b"null" + b"}" * levels
@@ -116,6 +145,17 @@ def make_app():
         while body is not None:
             depth, body = depth + 1, body.child
         return {"depth": depth}
+
+    @app.route(methods="POST", path="/branches")
+    async def branches(body: P):
+        kinds = []
+        while body is not None:
+            kinds, body = kinds + [type(body).__name__], body.c
+        return {"kinds": kinds}
+
+    @app.route(methods="POST", path="/unresolved")
+    async def unresolved(body: Unresolved):
+        return "unreachable"
 
     @app.route(methods="POST", path="/trees")
     async def trees(body: Tree):
@@ -227,6 +267,20 @@ async def test_nesting_counts_containers_not_brackets_in_strings(client):
     for encoding in ("utf-8", "utf-16", "utf-32"):
         assert await errors(await client.post("/nodes", content=deep.encode(encoding))) == {
             "": "nested more than 128 levels"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(20)
+async def test_a_union_of_self_nesting_models_binds_in_time_linear_in_the_body(client):
+    kinds = ["P", "Q"] * 50
+    valid = "".join(f'{{"{k.lower()}": 1, "c": ' for k in kinds) + "null" + "}" * len(kinds)
+    assert (await client.post("/branches", content=valid)).json() == {"kinds": kinds}
+    # Every level fits both branches until the last, which fits neither; without
+    # reuse, each level would bind the rest of the body once per branch.
+    invalid = '{"p": 1, "c": ' * 100 + '{"r": 1}' + "}" * 100
+    assert await errors(await client.post("/branches", content=invalid)) == {"c": "matches no allowed type"}
+    invalid = '{"c": {"back": ' * 60 + '{"r": 1}' + "}}" * 60
+    assert await errors(await client.post("/unresolved", content=invalid)) == {"c": "matches no allowed type"}
 
 
 @pytest.mark.asyncio

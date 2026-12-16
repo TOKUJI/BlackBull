@@ -244,7 +244,9 @@ body, free-form fields included; deeper input is answered `422` with
 
 Raise `ValidationError({"field": "message"})` from `__post_init__` for a
 rule that a marker cannot express; any other exception there is a server
-error.  The same dataclass can bind an HTML form
+error.  `__post_init__` must not modify the nested dataclasses it receives:
+while a union is tried, a nested dataclass may be built once and handed to
+more than one branch.  The same dataclass can bind an HTML form
 with [`await conn.form(Restock)`](requests-and-responses.md#form-data).
 
 Handlers may also **return** a dataclass (or a list of

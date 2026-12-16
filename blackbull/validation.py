@@ -6,6 +6,7 @@ import sys
 import types
 import typing
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from functools import partial
 from http import HTTPStatus
 from typing import Annotated, Any, Union, get_args, get_origin
@@ -58,6 +59,10 @@ _QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
 
 _INVALID = object()
 _MISSING = object()
+# While binding a body whose model can recurse: (union, id of an object or array)
+# -> (result, errors recorded), so trying another branch never binds a subtree twice;
+# and class -> the one plan used for it when its annotations do not resolve yet.
+_BINDING: ContextVar[dict | None] = ContextVar('_BINDING', default=None)
 
 def _is_multiple(value, step) -> bool:
     if isinstance(value, int) and isinstance(step, int):
@@ -246,27 +251,47 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
     origin = get_origin(ann)
     args = get_args(ann)
     if origin is Union or origin is types.UnionType:
+        outer, plan.recursive = plan.recursive, False
         branches = [_converter(a, form, ancestors, plan) for a in
                     sorted((a for a in args if a is not type(None)),
                            key=lambda a: not dataclasses.is_dataclass(a))]
+        reaches_cycle, plan.recursive = plan.recursive, outer or plan.recursive
         nullable = len(branches) < len(args)
-        if len(branches) == 1 and not nullable:
-            return branches[0]
+        if len(branches) == 1:
+            if not nullable:
+                return branches[0]
+            only = branches[0]
+
+            def optional(value, path, errors):
+                if value == '' if form else value is None:
+                    return None
+                return only(value, path, errors)
+            return optional
 
         def union(value, path, errors):
             if nullable and (value == '' if form else value is None):
                 return None
             for branch in branches:
-                trial: dict = {}
-                result = branch(value, path, trial)
+                result = branch(value, path, {})
                 if result is not _INVALID:
                     return result
-            if len(branches) == 1:
-                errors.update(trial)
-            else:
-                errors[path] = 'matches no allowed type'
+            errors[path] = 'matches no allowed type'
             return _INVALID
-        return union
+        if not reaches_cycle:  # a retried branch costs at most what its types allow
+            return union
+
+        def retried(value, path, errors):
+            results = _BINDING.get()
+            if results is None or not isinstance(value, (dict, list)):
+                return union(value, path, errors)
+            key = (retried, id(value))  # json.loads gives each object and array one position
+            found = results.get(key)
+            if found is None:
+                recorded: dict = {}
+                found = results[key] = (union(value, path, recorded), recorded)
+            errors.update(found[1])
+            return found[0]
+        return retried
 
     if not form and (origin is list or origin is tuple):
         fixed = origin is tuple and args and args[-1] is not Ellipsis
@@ -349,7 +374,14 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
 
 def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, errors: dict) -> Any:
     if plan is None:  # Recursive reference to a plan still under construction.
-        plan = _plan(cls, form)
+        plan = _PLANS.get((cls, form))
+        if plan is None:
+            plans = _BINDING.get()
+            plan = plans.get(cls) if plans is not None else None
+            if plan is None:
+                plan = _plan(cls, form)
+                if plans is not None:
+                    plans[cls] = plan
     if not isinstance(data, dict):
         errors[path] = 'must be an object'
         return _INVALID
@@ -410,13 +442,19 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
         plan = _PLANS[cls, form]
     except KeyError:
         plan = _plan(cls, form)
-    if plan.recursive and raw is not None:
+    errors: dict[str, str] = {}
+    if plan.recursive:  # never for a form, which holds no dataclasses
         limit = get_settings().json_max_nesting
         if _nesting_exceeds(data, raw, limit):
             raise ValidationError({'': f'nested more than {limit} levels'},
                                   data if isinstance(data, dict) else None)
-    errors: dict[str, str] = {}
-    value = _bind(cls, form, plan, data, '', errors)
+        token = _BINDING.set({cls: plan})
+        try:
+            value = _bind(cls, form, plan, data, '', errors)
+        finally:
+            _BINDING.reset(token)
+    else:
+        value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
