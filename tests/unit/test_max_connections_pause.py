@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import logging
 import pathlib
-import socket
 import ssl
 
 import pytest
@@ -53,11 +52,7 @@ def _server_tls():
     return ctx
 
 
-def _client_tls():
-    ctx = ssl.create_default_context()
-    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-    ctx.set_alpn_protocols(['h2'])
-    return ctx
+CLEAR, TLS = 0, 1
 
 
 @contextlib.asynccontextmanager
@@ -65,74 +60,62 @@ async def _two_listeners(cap: int):
     """A cleartext and a TLS listener sharing one cap."""
     listeners = [Listener(Tcp(0, '127.0.0.1')), Listener(Tcp(0, '127.0.0.1'), tls=_server_tls())]
     async with served(_app(), max_connections=cap, listeners=listeners) as s:
-        clear, tls = (sock.getsockname()[1] for sock in s.server.raw_sockets)
-        yield s, clear, tls
+        yield s
 
 
-async def _open(kind: str, clear: int, tls: int):
+async def _open(s, kind: str):
     """Connect as *kind* and read the server's first answer; the connection stays open."""
     if kind == 'tls-h2':
-        reader, writer = await asyncio.open_connection('127.0.0.1', tls, ssl=_client_tls())
+        wire = await s.wire(listener=TLS, tls=True, alpn=['h2'])
     else:
-        reader, writer = await asyncio.open_connection('127.0.0.1', clear)
-    writer.write({'h1': REQUEST, 'ws': UPGRADE}.get(kind, H2_OPENING))
+        wire = await s.wire(listener=CLEAR, tls=False)
+    await wire.send({'h1': REQUEST, 'ws': UPGRADE}.get(kind, H2_OPENING))
     if kind in ('h1', 'ws'):
-        first = await reader.readuntil(b'\r\n\r\n')
+        first = await wire.recv_until()
         assert first.startswith(b'HTTP/1.1 200' if kind == 'h1' else b'HTTP/1.1 101'), first
     else:
-        first = await reader.readexactly(9)
+        first = await wire.recv_exactly(9)
         assert first[3] == 4, first    # the server's SETTINGS
-    return writer
-
-
-async def _close(writer) -> None:
-    writer.close()
-    with contextlib.suppress(OSError, ssl.SSLError):
-        await writer.wait_closed()
+    return wire
 
 
 async def test_recovery_repeats_across_listeners_and_protocols(caplog):
     caplog.set_level(logging.WARNING, logger='blackbull.caps')
     order = ['h1', 'h2c', 'tls-h2', 'ws', 'h1']
-    async with _two_listeners(1) as (s, clear, tls):
-        holder = await _open(order[0], clear, tls)
+    async with _two_listeners(1) as s:
+        holder = await _open(s, order[0])
         for kind in order[1:]:
-            waiter = asyncio.create_task(_open(kind, clear, tls))
-            done, _ = await asyncio.wait([waiter], timeout=QUIET)
-            assert not done, f'{kind} was answered past the cap'
-            assert s.server.held_connections == 1
-            await _close(holder)
-            holder = await asyncio.wait_for(waiter, 5)
-        await _close(holder)
+            waiter = asyncio.create_task(_open(s, kind))
+            try:
+                done, _ = await asyncio.wait([waiter], timeout=QUIET)
+                assert not done, f'{kind} was answered past the cap'
+                assert s.server.held_connections == 1
+                await holder.aclose()
+                holder = await waiter
+            finally:
+                waiter.cancel()
     hits = [r for r in caplog.records if getattr(r, 'cap', None) == 'max_connections']
     assert hits and hits[0].limit == 1
 
 
 async def test_silent_arrivals_past_the_cap_hold_nothing():
-    async with _two_listeners(1) as (s, clear, tls):
-        holder = await _open('h1', clear, tls)
-        silent = [socket.create_connection(('127.0.0.1', port))
-                  for port in (clear, tls) for _ in range(8)]
-        try:
-            await asyncio.sleep(QUIET)
-            assert s.server.held_connections == 1
-        finally:
-            for sock in silent:
-                sock.close()
-            await _close(holder)
+    async with _two_listeners(1) as s:
+        await _open(s, 'h1')
+        for listener in (CLEAR, TLS):
+            for _ in range(8):
+                await s.wire(listener=listener, tls=False)
+        await asyncio.sleep(QUIET)
+        assert s.server.held_connections == 1
 
 
 async def test_below_the_cap_no_cap_hit_is_logged(caplog):
     caplog.set_level(logging.WARNING, logger='blackbull.caps')
-    async with _two_listeners(3) as (_s, clear, tls):
-        writers = [await _open(kind, clear, tls) for kind in ('h1', 'tls-h2')]
-        for writer in writers:
-            await _close(writer)
+    async with _two_listeners(3) as s:
+        for kind in ('h1', 'tls-h2'):
+            await _open(s, kind)
     assert not [r for r in caplog.records if getattr(r, 'cap', None) == 'max_connections']
 
 
 async def test_zero_disables_the_cap():
-    async with _two_listeners(0) as (_s, clear, tls):
-        writers = await asyncio.gather(*(_open('h1', clear, tls) for _ in range(8)))
-        for writer in writers:
-            await _close(writer)
+    async with _two_listeners(0) as s:
+        await asyncio.gather(*(_open(s, 'h1') for _ in range(8)))

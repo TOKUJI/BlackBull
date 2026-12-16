@@ -175,13 +175,15 @@ class Served:
 
     async def wire(self, *, alpn: list[str] | None = None,
                    host: str = '127.0.0.1',
-                   local_path: str | bytes | None = None) -> Wire:
+                   local_path: str | bytes | None = None,
+                   listener: int = 0, tls: bool | None = None) -> Wire:
+        """*listener* indexes ``raw_sockets``; *tls* overrides the ``served`` default for it."""
         ctx = None
-        if self.tls:
+        if self.tls if tls is None else tls:
             ctx = ssl.create_default_context()
             ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
             ctx.set_alpn_protocols(alpn or ['http/1.1'])
-        sock = self.server.raw_sockets[0]
+        sock = self.server.raw_sockets[listener]
         if sock.family == socket.AF_UNIX:
             address = sock.getsockname()
             if isinstance(address, bytes) or local_path is not None:
@@ -198,7 +200,7 @@ class Served:
             else:
                 streams = await asyncio.open_unix_connection(address, ssl=ctx)
         else:
-            streams = await asyncio.open_connection(host, self.server.port, ssl=ctx)
+            streams = await asyncio.open_connection(host, sock.getsockname()[1], ssl=ctx)
         w = Wire(*streams)
         self.wires.append(w)
         return w
