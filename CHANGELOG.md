@@ -43,14 +43,18 @@ metadata; reinstall an editable checkout after changing that version.
   most `BB_JSON_MAX_NESTING` (default 128) levels of objects and arrays in the
   whole body; deeper input is answered `422`. Values above 128 need a higher
   Python recursion limit (BLA-784).
+- `__post_init__` must not modify the nested dataclasses it receives: while a
+  union is tried, a nested dataclass may be built once and handed to more
+  than one branch (BLA-789).
 
 ### Fixed
 
 - JSON nested too deeply to decode is malformed: a dataclass body is answered
   `400` instead of `500`, `conn.json()` returns `None`, and
   `WebSocket.receive_json` raises `ValueError` (BLA-784).
-- An `Origin` header that is not UTF-8 is not an allowed origin for CORS;
-  before, it closed the connection (BLA-785).
+- An `Origin` header that is not UTF-8 no longer closes the connection: CORS
+  matches it against no listed origin, and a wildcard still allows it
+  (BLA-785).
 - A union of dataclasses that contain themselves binds in time linear in the
   body; a nested object that fails one branch was bound again for every other
   branch at every level, exponential in its depth (BLA-789).
