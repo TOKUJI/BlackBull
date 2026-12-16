@@ -34,7 +34,8 @@ metadata; reinstall an editable checkout after changing that version.
   and then GOAWAY; before, ALPN h2 was closed silently and h2c read HTTP/1.1
   bytes it could not parse. On cleartext the refusal now waits up to
   `BB_HEADER_TIMEOUT` for the first bytes the client sends, and a client that
-  sends nothing is closed unanswered (BLA-693).
+  sends nothing is closed unanswered. At most 8 refusals wait at once; the
+  rest are answered as before (BLA-693).
 
 ## [0.84.1] — 2026-12-16
 

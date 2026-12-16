@@ -32,7 +32,7 @@ from .connection_protocol import ConnectionProtocol
 from .sender import AsyncioWriter, TLSWriter, build_response_headers
 from .protocol_registry import _HTTP2_PREFACE
 from ..protocol.frame import FrameFactory
-from ..protocol.frame_types import DataFrameFlags, FrameTypes
+from ..protocol.frame_types import DEFAULT_MAX_FRAME_SIZE, DataFrameFlags, FrameTypes
 from ..protocol.http1 import IncompleteReadError
 from ..request import ClientDisconnected
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
@@ -255,6 +255,9 @@ def _validate_unique_socket_fds(bound_listeners) -> None:
 
 
 _REFUSAL_RESERVE = FD_RESERVE // 4
+#: Refusals that may wait for the client's first bytes at once; the rest of the
+#: reserve answers at once, so silent clients cannot pause accepting.
+_REFUSAL_WAITERS = _REFUSAL_RESERVE // 2
 #: Left for the application's own descriptors once the gate holds its limit.
 _APPLICATION_SPARE = FD_RESERVE // 8
 assert _REFUSAL_RESERVE + _APPLICATION_SPARE <= FD_RESERVE
@@ -312,21 +315,26 @@ async def _refuse_h2(reader, writer, budget: int) -> None:
             return
         length = int.from_bytes(head[:3], 'big')
         spent += 9 + length
-        if budget and spent > budget:
+        if length > DEFAULT_MAX_FRAME_SIZE or (budget and spent > budget):
             return
         await reader.readexactly(length)
 
 
-async def _refuse_busy(reader, writer, *, alpn: str | None, tls: bool) -> None:
+async def _refuse_busy(reader, writer, *, alpn: str | None, tls: bool,
+                       may_wait: bool) -> None:
     """Tell a connection past the service cap to retry, in its own protocol.
 
     Cleartext HTTP/1.1 and h2c share a port, so the 503 waits for the
-    client's first bytes, as long as a request head may take.
+    client's first bytes, as long as a request head may take.  Unless it
+    *may_wait*, ALPN h2 is closed and cleartext reads the HTTP/1.1 503.
     """
     settings = get_settings()
     try:
         async with asyncio.timeout(settings.header_timeout or None):
-            if alpn == 'h2' or (not tls and await _speaks_h2(reader)):
+            if alpn == 'h2':
+                if may_wait:
+                    await _refuse_h2(reader, writer, settings.header_max_total)
+            elif may_wait and not tls and await _speaks_h2(reader):
                 await _refuse_h2(reader, writer, settings.header_max_total)
             else:
                 await writer.write(_BUSY_REFUSAL)
@@ -462,6 +470,7 @@ class _AcceptGate:
         self._active = 0
         #: Not reset by close(): transport releases arrive after it.
         self._held: set[_Admission] = set()
+        self.refusals_waiting = 0
         self._closing: dict[_Admission, float] = {}
         self._close_timer: asyncio.TimerHandle | None = None
         self._watch_closures = False
@@ -1092,10 +1101,15 @@ class Server:
         aggregator = self._cached_aggregator
 
         if not self._accept_gate.admit(admission, peername):
+            gate = self._accept_gate
+            may_wait = gate.refusals_waiting < _REFUSAL_WAITERS
+            gate.refusals_waiting += may_wait
             try:
                 if bound_binding is None:
-                    await _refuse_busy(reader, writer, alpn=alpn, tls=ssl_flag)
+                    await _refuse_busy(reader, writer, alpn=alpn, tls=ssl_flag,
+                                       may_wait=may_wait)
             finally:
+                gate.refusals_waiting -= may_wait
                 await writer.close()
             return
 

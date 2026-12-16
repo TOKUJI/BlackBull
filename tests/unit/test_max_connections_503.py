@@ -97,12 +97,14 @@ async def test_http2_past_the_cap_reads_a_503_on_its_first_stream(tls):
     assert frames[3][3] == (3).to_bytes(4, 'big') + bytes(4)   # last stream 3, NO_ERROR
 
 
-@pytest.mark.parametrize('opening', [
-    _make_h2_frame(FrameTypes.DATA, 0, 1, bytes(600)) * 2,
-    _make_headers_frame(2, end_stream=True),
-], ids=['too much before a request', 'an even stream'])
-async def test_http2_past_the_cap_without_a_request_is_closed_unanswered(monkeypatch, opening):
-    monkeypatch.setenv('BB_HEADER_MAX_TOTAL', '1024')
+@pytest.mark.parametrize('max_total,opening', [
+    ('1024', _make_h2_frame(FrameTypes.DATA, 0, 1, bytes(600)) * 2),
+    ('0', b'\x00\x40\x01\x00\x00\x00\x00\x00\x01'),
+    ('1024', _make_headers_frame(2, end_stream=True)),
+], ids=['too much before a request', 'a frame over the default size', 'an even stream'])
+async def test_http2_past_the_cap_without_a_request_is_closed_unanswered(
+        monkeypatch, max_total, opening):
+    monkeypatch.setenv('BB_HEADER_MAX_TOTAL', max_total)
     async with served(_app, max_connections=1) as s:
         await _held(s)
         refused = await s.wire()
@@ -117,3 +119,18 @@ async def test_a_silent_client_past_the_cap_is_closed_at_the_header_deadline(mon
         await _held(s)
         refused = await s.wire()
         assert await refused.closed()
+
+
+async def test_refusals_past_the_waiting_share_are_answered_at_once():
+    """Silent clients may hold only part of the refusal reserve: past it the
+    HTTP/1.1 503 is written without waiting, so accepting never pauses."""
+    waiting_share = 8   # docs/deployment/workers.md
+    async with served(_app, max_connections=1) as s:
+        await _held(s)
+        for _ in range(waiting_share):
+            await s.wire()
+        async with asyncio.timeout(5):
+            while s.server.held_connections < 1 + waiting_share:
+                await asyncio.sleep(0.01)
+        payload = await (await s.wire()).recv_all()
+    assert payload.startswith(b'HTTP/1.1 503 Service Unavailable\r\n')

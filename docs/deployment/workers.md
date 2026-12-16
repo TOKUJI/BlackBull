@@ -26,8 +26,10 @@ receive a best-effort 503 with `Retry-After: 1` and the text
 followed by GOAWAY. On cleartext the 503 waits for the client's first bytes,
 which tell HTTP/1.1 from h2c: a client that sends nothing within
 `BB_HEADER_TIMEOUT` is closed unanswered, as is an HTTP/2 client that sends
-`BB_HEADER_MAX_TOTAL` bytes before its first request. Raw connections close
-silently. At the held limit, accept pauses
+`BB_HEADER_MAX_TOTAL` bytes before its first request. At most 8 refusals wait
+at once; past that, cleartext reads the HTTP/1.1 503 at once and ALPN-h2 is
+closed silently, so silent clients cannot pause accepting. Raw connections
+close silently. At the held limit, accept pauses
 and arrivals wait in the OS backlog. These produce distinct `blackbull.caps`
 records: `max_connections` and `max_held_connections`. Startup logs show both
 effective limits; `Server.active_connections` and `Server.held_connections`
