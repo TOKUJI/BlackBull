@@ -30,8 +30,8 @@ metadata; reinstall an editable checkout after changing that version.
 ### Changed
 
 - A connection past `BB_MAX_CONNECTIONS` over HTTP/2, with ALPN h2 or
-  prior-knowledge h2c, reads `503` with `Retry-After: 1` on its first stream
-  and then GOAWAY; before, ALPN h2 was closed silently and h2c read HTTP/1.1
+  prior-knowledge h2c, reads a headers-only `503` with `Retry-After: 1` on its
+  first stream and then GOAWAY; before, ALPN h2 was closed silently and h2c read HTTP/1.1
   bytes it could not parse. On cleartext the refusal now waits up to
   `BB_HEADER_TIMEOUT` for the first bytes the client sends, and a client that
   sends nothing is closed unanswered. At most 8 refusals wait at once; the

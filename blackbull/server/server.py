@@ -32,7 +32,7 @@ from .connection_protocol import ConnectionProtocol
 from .sender import AsyncioWriter, TLSWriter, build_response_headers
 from .protocol_registry import _HTTP2_PREFACE
 from ..protocol.frame import FrameFactory
-from ..protocol.frame_types import DEFAULT_MAX_FRAME_SIZE, DataFrameFlags, FrameTypes
+from ..protocol.frame_types import DEFAULT_MAX_FRAME_SIZE, FrameTypes
 from ..protocol.http1 import IncompleteReadError
 from ..request import ClientDisconnected
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
@@ -276,16 +276,15 @@ _H2_SETTINGS = FrameFactory().settings().save()
 
 
 def _h2_busy_refusal(stream_id: int) -> bytes:
-    """The HTTP/2 form of ``_BUSY_REFUSAL``, on the client's first stream."""
+    """The HTTP/2 form of ``_BUSY_REFUSAL``, on the client's first stream.
+
+    Headers only, without the dynamic table: it must be valid for a HEAD request,
+    a zero flow-control window, and a zero SETTINGS_HEADER_TABLE_SIZE.
+    """
     factory = FrameFactory()
-    return (build_response_headers(
-                factory.encoder, stream_id, 503,
-                [(b'retry-after', b'1'),
-                 (b'content-type', b'text/plain; charset=utf-8'),
-                 (b'content-length', b'%d' % len(_BUSY_BODY))],
-                end_stream=False)
-            + factory.create(FrameTypes.DATA, DataFrameFlags.END_STREAM, stream_id,
-                             data=_BUSY_BODY).save()
+    factory.encoder.header_table_size = 0
+    return (build_response_headers(factory.encoder, stream_id, 503,
+                                   [(b'retry-after', b'1')], end_stream=True)
             + factory.goaway(stream_id).save())
 
 

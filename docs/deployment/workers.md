@@ -21,9 +21,9 @@ service work. A freed service slot can admit new work while refused
 connections are still closing, provided the held limit has room.
 
 At the service limit, HTTP/1.1 and HTTP/2 (ALPN h2 and prior-knowledge h2c)
-receive a best-effort 503 with `Retry-After: 1` and the text
-`Service is busy. Please retry shortly.`; HTTP/2 reads it on its first stream,
-followed by GOAWAY. On cleartext the 503 waits for the client's first bytes,
+receive a best-effort 503 with `Retry-After: 1`. HTTP/1.1 also gets the text
+`Service is busy. Please retry shortly.`; HTTP/2 reads the 503 as headers only
+on its first stream, followed by GOAWAY. On cleartext the 503 waits for the client's first bytes,
 which tell HTTP/1.1 from h2c: a client that sends nothing within
 `BB_HEADER_TIMEOUT` is closed unanswered, as is an HTTP/2 client that sends
 `BB_HEADER_MAX_TOTAL` bytes before its first request. At most 8 refusals wait

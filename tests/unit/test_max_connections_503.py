@@ -21,7 +21,6 @@ pytestmark = pytest.mark.asyncio
 
 REQUEST = b'GET / HTTP/1.1\r\nHost: x\r\n\r\n'
 PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
-BUSY = b'Service is busy. Please retry shortly.\n'
 
 
 async def _app(scope, receive, send):
@@ -89,12 +88,16 @@ async def test_http2_past_the_cap_reads_a_503_on_its_first_stream(tls):
                            + _make_headers_frame(3, end_stream=True))
         frames = await _frames(refused)
 
-    assert [(kind, sid) for kind, _, sid, _ in frames] == [(4, 0), (1, 3), (0, 3), (7, 0)]
-    fields = dict(Decoder().decode(frames[1][3], raw=True))
-    assert (fields[b':status'], fields[b'retry-after'], fields[b'content-length']) == (
-        b'503', b'1', str(len(BUSY)).encode())
-    assert frames[2][1] & 1 and frames[2][3] == BUSY
-    assert frames[3][3] == (3).to_bytes(4, 'big') + bytes(4)   # last stream 3, NO_ERROR
+    assert [(kind, sid) for kind, _, sid, _ in frames] == [(4, 0), (1, 3), (7, 0)]
+    # No body: the request may be HEAD, and the client may grant no window.
+    assert frames[1][1] & 1
+    # No dynamic table: the client may have set SETTINGS_HEADER_TABLE_SIZE 0.
+    decoder = Decoder()
+    decoder.max_allowed_table_size = 0
+    fields = dict(decoder.decode(frames[1][3], raw=True))
+    assert (fields[b':status'], fields[b'retry-after']) == (b'503', b'1')
+    assert b'content-length' not in fields
+    assert frames[2][3] == (3).to_bytes(4, 'big') + bytes(4)   # last stream 3, NO_ERROR
 
 
 @pytest.mark.parametrize('max_total,opening', [
