@@ -6433,7 +6433,9 @@ body, free-form fields included; deeper input is answered <code>422</code> with
 <code>{"errors": {"": "nested more than 128 levels"}}</code>.</p>
 <p>Raise <code>ValidationError({"field": "message"})</code> from <code>__post_init__</code> for a
 rule that a marker cannot express; any other exception there is a server
-error.  The same dataclass can bind an HTML form
+error.  <code>__post_init__</code> must not modify the nested dataclasses it receives:
+while a union is tried, a nested dataclass may be built once and handed to
+more than one branch.  The same dataclass can bind an HTML form
 with <a href="../requests-and-responses/#form-data"><code>await conn.form(Restock)</code></a>.</p>
 <p>Handlers may also <strong>return</strong> a dataclass (or a list of
 dataclasses).  The adapter serializes it via
