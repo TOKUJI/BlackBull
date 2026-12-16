@@ -52,9 +52,8 @@ metadata; reinstall an editable checkout after changing that version.
 - JSON nested too deeply to decode is malformed: a dataclass body is answered
   `400` instead of `500`, `conn.json()` returns `None`, and
   `WebSocket.receive_json` raises `ValueError` (BLA-784).
-- An `Origin` header that is not UTF-8 no longer closes the connection: CORS
-  matches it against no listed origin, and a wildcard still allows it
-  (BLA-785).
+- An `Origin` header that is not UTF-8 no longer closes the connection: it
+  matches no listed CORS origin, and a wildcard still allows it (BLA-785).
 - A union of dataclasses that contain themselves binds in time linear in the
   body; a nested object that fails one branch was bound again for every other
   branch at every level, exponential in its depth (BLA-789).
