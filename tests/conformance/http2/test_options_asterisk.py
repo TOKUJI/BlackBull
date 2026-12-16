@@ -80,3 +80,14 @@ async def test_a_malformed_one_is_reset(fields):
     answers = await _answers(_app([]), _make_headers_frame(1, end_stream=True, fields=fields),
                              until=len)
     assert answers == [(1, 'RST', 1)]
+
+
+@pytest.mark.parametrize('path', [b'*', b'x'], ids=['asterisk', 'relative'])
+async def test_a_get_without_an_absolute_path_is_reset_unrouted(path):
+    """RFC 9113 §8.3.1: ``*`` is OPTIONS only, and any other :path starts with ``/``."""
+    calls = []
+    fields = [(b':method', b'GET'), (b':scheme', b'http'), (b':path', path), (b':authority', b'a')]
+    answers = await _answers(_app(calls), _make_headers_frame(1, end_stream=True, fields=fields),
+                             until=len)
+    assert answers == [(1, 'RST', 1)]
+    assert calls == []
