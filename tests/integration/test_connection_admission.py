@@ -63,6 +63,7 @@ async def test_service_recovers_while_a_refusal_is_still_closing(monkeypatch):
             await first.send(b'GET / HTTP/1.1\r\nhost: localhost\r\n\r\n')
             assert (await first.response()).status == 200
             refused = await s.wire()
+            await refused.send(b'GET / HTTP/1.1\r\nhost: localhost\r\n\r\n')
             assert (await refused.response()).status == 503
             await asyncio.wait_for(waiting.wait(), 5)
             first.writer.close()

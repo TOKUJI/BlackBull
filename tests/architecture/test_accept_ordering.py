@@ -818,9 +818,9 @@ async def test_a_refused_connection_is_not_a_resource_hold():
 # them from a linger, which sends that same FIN first and keeps the
 # descriptor for its window afterwards.
 
-#: Silent clients in the refusal-residency test: enough that the server's own
-#: half of every refused connection is visible in the descriptor count.
-SILENT_BURST = 8
+#: Clients in the refusal-residency test: enough that the server's own half of
+#: every refused connection is visible in the descriptor count.
+REFUSED_BURST = 8
 
 #: Completed requests in the served-close test.
 SERVED_BURST = 20
@@ -898,14 +898,14 @@ async def _read_to_eof(reader, *, timeout: float = 15.0):
 @pytest.mark.timeout(60)
 @pytest.mark.skipif(not PROC_FD.is_dir(),
                     reason='observes descriptor residency through /proc')
-async def test_a_silent_refusal_holds_its_connection_for_one_window():
-    """A client that said nothing still gets its 503 — for one window only.
+async def test_a_refusal_holds_its_connection_for_one_window():
+    """A refused client gets its 503 — and its connection one window only.
 
-    Nothing has read the connection when the refusal is written, so the peer
-    may still be about to send and the connection is held for the bounded
-    linger rather than closed under the response.  This client sends nothing,
-    so the descriptors that outlive the response are the *server's*: what is
-    timed is the server's decision, not the client's.  One window, not two —
+    The refusal answers before the request is consumed, so the peer may still
+    be sending and the connection is held for the bounded linger rather than
+    closed under the response.  The client then waits, so the descriptors that
+    outlive the response are the *server's*: what is timed is the server's
+    decision, not the client's.  One window, not two —
     the refusal closes the connection and the accept path closes it again,
     and only the first of those may open a window, which the ceiling rules
     out.
@@ -935,15 +935,17 @@ async def test_a_silent_refusal_holds_its_connection_for_one_window():
             idle_fds = await _await_stable_fd_count()
 
             sampler = asyncio.create_task(_sample_fds(samples, stop))
-            silent = await asyncio.gather(*(connect()
-                                            for _ in range(SILENT_BURST)))
-            clients.extend(silent)
+            refused = await asyncio.gather(*(connect()
+                                             for _ in range(REFUSED_BURST)))
+            clients.extend(refused)
             connected_at = time.monotonic()
+            for _, writer in refused:
+                writer.write(REQUEST)
             observed = await asyncio.gather(*(
-                _read_response_head(reader) for reader, _ in silent))
+                _read_response_head(reader) for reader, _ in refused))
             # The reads finish when the response arrives, while the window is
             # still open: sampling goes on until the server lets its half go.
-            settled = idle_fds + SILENT_BURST
+            settled = idle_fds + REFUSED_BURST
             released_at = await _await_released(samples, settled,
                                                 since=connected_at)
             stop.set()
@@ -961,19 +963,19 @@ async def test_a_silent_refusal_holds_its_connection_for_one_window():
                 await sampler
         await _close_burst(clients)
 
-    assert [kind for kind, _ in observed] == ['503'] * SILENT_BURST, (
-        f'a client that sent nothing was not refused: {observed}')
+    assert [kind for kind, _ in observed] == ['503'] * REFUSED_BURST, (
+        f'a client past the cap was not refused: {observed}')
     for _kind, head in observed:
         assert head == REFUSAL, f'incomplete refusal: {head[:200]!r}'
 
-    both_ends = idle_fds + 2 * SILENT_BURST
+    both_ends = idle_fds + 2 * REFUSED_BURST
     assert released_at is not None, (
         f'the server never released its half of a refused connection: '
         f'idle {idle_fds}, last sample {samples[-1][1]}')
     peak = max(count for _, count in samples)
     assert peak >= both_ends, (
         f'descriptor peak {peak} never reached idle {idle_fds} + '
-        f'{2 * SILENT_BURST} (both ends of every refused connection)')
+        f'{2 * REFUSED_BURST} (both ends of every refused connection)')
     # Falling back to the clients' own ends is the server giving its half up.
     residency = released_at - connected_at
     assert LINGER_FLOOR_S <= residency <= LINGER_CEILING_S, (

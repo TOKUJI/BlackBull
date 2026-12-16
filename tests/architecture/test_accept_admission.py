@@ -42,17 +42,15 @@ def _connector(info: dict):
     return lambda: asyncio.open_connection('127.0.0.1', info['port'])
 
 
-async def _one_client_outcome(connect, *, send_request: bool,
-                              patience: float = 15.0) -> str:
+async def _one_client_outcome(connect, *, patience: float = 15.0) -> str:
     # A short patience reads a queued connection as a refused one.
     try:
         reader, writer = await asyncio.wait_for(connect(), patience)
     except (OSError, asyncio.TimeoutError) as exc:
         return f'connect:{type(exc).__name__}'
     try:
-        if send_request:
-            writer.write(REQUEST)
-            await asyncio.wait_for(writer.drain(), patience)
+        writer.write(REQUEST)
+        await asyncio.wait_for(writer.drain(), patience)
         line = await asyncio.wait_for(reader.readline(), patience)
     except (OSError, asyncio.TimeoutError) as exc:
         return f'io:{type(exc).__name__}'
@@ -109,8 +107,7 @@ async def _server_child(*, soft: int, backlog: str = '1024', park: float = 0.0,
 async def _burst(*, soft: int, saturate: bool, burst: int = BURST,
                  backlog: str = '1024', park: float = 0.0,
                  loop: str = 'selector', unix: str | None = None,
-                 app_fds: int = 0,
-                 send_request: bool = True) -> tuple[Counter, dict, dict]:
+                 app_fds: int = 0) -> tuple[Counter, dict, dict]:
     """The clients' outcomes, the server's view after them, and its view once
     every client has gone."""
     async with _server_child(soft=soft, backlog=backlog, park=park, loop=loop,
@@ -125,8 +122,7 @@ async def _burst(*, soft: int, saturate: bool, burst: int = BURST,
                 await asyncio.sleep(1.0)
 
             observed = Counter(await asyncio.gather(
-                *(_one_client_outcome(connect, send_request=send_request)
-                  for _ in range(burst))))
+                *(_one_client_outcome(connect) for _ in range(burst))))
             await asyncio.sleep(2.0)
             server_view = await child.report()
         finally:
@@ -207,11 +203,9 @@ async def test_a_burst_parked_through_the_startup_window_is_answered_not_reset(l
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize('loop', LOOPS)
 async def test_a_refused_unix_burst_gets_a_503_per_client(loop, tmp_path):
-    # Admission sends the refusal at accept time. A subsequent write can
-    # race with the bounded close and mask the response on a Unix socket.
     observed, server_view, settled = await _burst(
         soft=TIGHT_FD_BUDGET, saturate=True, loop=loop,
-        unix=str(tmp_path / 'admission.sock'), send_request=False)
+        unix=str(tmp_path / 'admission.sock'))
 
     assert observed['503'] == BURST, (
         f'not every refused client read its 503: {dict(observed)}')

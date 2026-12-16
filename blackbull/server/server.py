@@ -29,7 +29,12 @@ from .conn_id import new_connection_id
 from .connection_actor import ConnectionActor
 from .drain import Drain
 from .connection_protocol import ConnectionProtocol
-from .sender import AsyncioWriter, TLSWriter
+from .sender import AsyncioWriter, TLSWriter, build_response_headers
+from .protocol_registry import _HTTP2_PREFACE
+from ..protocol.frame import FrameFactory
+from ..protocol.frame_types import DataFrameFlags, FrameTypes
+from ..protocol.http1 import IncompleteReadError
+from ..request import ClientDisconnected
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
 from .cap_log import CapHitCounter, log_cap_hit
 from ..env import FD_RESERVE, DerivedCap, get_settings
@@ -263,6 +268,71 @@ _BUSY_REFUSAL = (b'HTTP/1.1 503 Service Unavailable\r\n'
                  b'content-length: %d\r\n'
                  b'connection: close\r\n'
                  b'\r\n%s' % (len(_BUSY_BODY), _BUSY_BODY))
+
+_H2_SETTINGS = FrameFactory().settings().save()
+
+
+def _h2_busy_refusal(stream_id: int) -> bytes:
+    """The HTTP/2 form of ``_BUSY_REFUSAL``, on the client's first stream."""
+    factory = FrameFactory()
+    return (build_response_headers(
+                factory.encoder, stream_id, 503,
+                [(b'retry-after', b'1'),
+                 (b'content-type', b'text/plain; charset=utf-8'),
+                 (b'content-length', b'%d' % len(_BUSY_BODY))],
+                end_stream=False)
+            + factory.create(FrameTypes.DATA, DataFrameFlags.END_STREAM, stream_id,
+                             data=_BUSY_BODY).save()
+            + factory.goaway(stream_id).save())
+
+
+async def _speaks_h2(reader) -> bool:
+    """Whether a cleartext client opens with the HTTP/2 preface."""
+    seen = b''
+    while _HTTP2_PREFACE.startswith(seen) and len(seen) < len(_HTTP2_PREFACE):
+        if not await reader.fill(len(seen) + 1):
+            return False
+        seen = reader.peek(len(_HTTP2_PREFACE))
+    return _HTTP2_PREFACE.startswith(seen)
+
+
+async def _refuse_h2(reader, writer, budget: int) -> None:
+    """Answer the first request with ``_h2_busy_refusal``.  Nothing is
+    answered if *budget* bytes of other frames come first."""
+    await writer.write(_H2_SETTINGS)
+    if await reader.readexactly(len(_HTTP2_PREFACE)) != _HTTP2_PREFACE:
+        return
+    spent = 0
+    while True:
+        head = await reader.readexactly(9)
+        stream_id = int.from_bytes(head[5:], 'big') & 0x7fffffff
+        if head[3] == FrameTypes.HEADERS.value[0]:
+            if stream_id % 2:
+                await writer.write(_h2_busy_refusal(stream_id))
+            return
+        length = int.from_bytes(head[:3], 'big')
+        spent += 9 + length
+        if budget and spent > budget:
+            return
+        await reader.readexactly(length)
+
+
+async def _refuse_busy(reader, writer, *, alpn: str | None, tls: bool) -> None:
+    """Tell a connection past the service cap to retry, in its own protocol.
+
+    Cleartext HTTP/1.1 and h2c share a port, so the 503 waits for the
+    client's first bytes, as long as a request head may take.
+    """
+    settings = get_settings()
+    try:
+        async with asyncio.timeout(settings.header_timeout or None):
+            if alpn == 'h2' or (not tls and await _speaks_h2(reader)):
+                await _refuse_h2(reader, writer, settings.header_max_total)
+            else:
+                await writer.write(_BUSY_REFUSAL)
+    except (TimeoutError, IncompleteReadError, ClientDisconnected, OSError):
+        logger.debug('busy refusal not delivered', exc_info=True)
+
 
 _ACCEPT_RETRY_DELAY = asyncio.constants.ACCEPT_RETRY_DELAY
 _ACCEPT_RESOURCE_ERRNOS = frozenset(
@@ -1022,15 +1092,11 @@ class Server:
         aggregator = self._cached_aggregator
 
         if not self._accept_gate.admit(admission, peername):
-            # h1 is the safe guess: the peer has not spoken.
-            if bound_binding is None and alpn != 'h2':
-                try:
-                    await writer.write(_BUSY_REFUSAL)
-                except Exception:
-                    logger.debug(
-                        '503 write failed for %s (peer disconnected?)',
-                        peername)
-            await writer.close()
+            try:
+                if bound_binding is None:
+                    await _refuse_busy(reader, writer, alpn=alpn, tls=ssl_flag)
+            finally:
+                await writer.close()
             return
 
         try:

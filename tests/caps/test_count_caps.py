@@ -28,7 +28,9 @@ async def _past_max_connections() -> str:
         held = await s.wire()
         await held.send(head())
         await held.response()
-        return (await (await s.wire()).recv_all()).split(b' ', 2)[1].decode()
+        refused = await s.wire()
+        await refused.send(head())
+        return (await refused.recv_all()).split(b' ', 2)[1].decode()
 
 
 async def _past_held_connections() -> str:

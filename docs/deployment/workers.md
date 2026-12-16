@@ -20,9 +20,14 @@ already open. The 16 preparation/refusal slots come from the separate
 service work. A freed service slot can admit new work while refused
 connections are still closing, provided the held limit has room.
 
-At the service limit, HTTP/1.1 and prior-knowledge h2c receive a best-effort 503
-with `Retry-After: 1` and the text `Service is busy. Please retry shortly.`;
-ALPN-h2 and raw connections close silently. At the held limit, accept pauses
+At the service limit, HTTP/1.1 and HTTP/2 (ALPN h2 and prior-knowledge h2c)
+receive a best-effort 503 with `Retry-After: 1` and the text
+`Service is busy. Please retry shortly.`; HTTP/2 reads it on its first stream,
+followed by GOAWAY. On cleartext the 503 waits for the client's first bytes,
+which tell HTTP/1.1 from h2c: a client that sends nothing within
+`BB_HEADER_TIMEOUT` is closed unanswered, as is an HTTP/2 client that sends
+`BB_HEADER_MAX_TOTAL` bytes before its first request. Raw connections close
+silently. At the held limit, accept pauses
 and arrivals wait in the OS backlog. These produce distinct `blackbull.caps`
 records: `max_connections` and `max_held_connections`. Startup logs show both
 effective limits; `Server.active_connections` and `Server.held_connections`
