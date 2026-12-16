@@ -249,20 +249,11 @@ def _validate_unique_socket_fds(bound_listeners) -> None:
                 seen.add(fd)
 
 
-_REFUSAL_RESERVE = FD_RESERVE // 4
+#: Held descriptors beyond the service cap: connections closing after service.
+_CLOSING_RESERVE = FD_RESERVE // 4
 #: Left for the application's own descriptors once the gate holds its limit.
 _APPLICATION_SPARE = FD_RESERVE // 8
-assert _REFUSAL_RESERVE + _APPLICATION_SPARE <= FD_RESERVE
-
-_BUSY_BODY = b'Service is busy. Please retry shortly.\n'
-#: What a connection past the service cap reads: a complete response a person
-#: can read and a client can act on (retry on a new connection after 1 s).
-_BUSY_REFUSAL = (b'HTTP/1.1 503 Service Unavailable\r\n'
-                 b'retry-after: 1\r\n'
-                 b'content-type: text/plain; charset=utf-8\r\n'
-                 b'content-length: %d\r\n'
-                 b'connection: close\r\n'
-                 b'\r\n%s' % (len(_BUSY_BODY), _BUSY_BODY))
+assert _CLOSING_RESERVE + _APPLICATION_SPARE <= FD_RESERVE
 
 _ACCEPT_RETRY_DELAY = asyncio.constants.ACCEPT_RETRY_DELAY
 _ACCEPT_RESOURCE_ERRNOS = frozenset(
@@ -377,7 +368,8 @@ class _Listening:
 
 class _AcceptGate:
     """Accept for every listener, counting each descriptor from ``accept()``
-    until it is closed, and pause accepting while the count is at its limit.
+    until it is closed.  Accepting pauses while preparing plus serving
+    connections fill the service cap, or held descriptors fill their limit.
 
     Public loop API only, so the bound holds on every event loop.
     """
@@ -390,6 +382,7 @@ class _AcceptGate:
         self._limit = 0
         self._service_limit = 0
         self._active = 0
+        self._preparing = 0
         #: Not reset by close(): transport releases arrive after it.
         self._held: set[_Admission] = set()
         self._closing: dict[_Admission, float] = {}
@@ -417,9 +410,9 @@ class _AcceptGate:
         self._closing_timeout = closing_timeout
         self._watch_closures = True
         self._service_limit = max_connections
-        self._limit = (max_connections + _REFUSAL_RESERVE
+        self._limit = (max_connections + _CLOSING_RESERVE
                        if max_connections else 0)
-        self._paused = bool(self._limit) and self.held >= self._limit
+        self._paused = self._full() is not None
         self._schedule_closures()
         listening: list[_Listening] = []
         try:
@@ -533,25 +526,20 @@ class _AcceptGate:
     def held_limit(self) -> int:
         return self._limit
 
-    def admit(self, admission: _Admission, peer=None) -> bool:
+    def admit(self, admission: _Admission) -> bool:
         if admission._gate is None:
             return False
-        if admission.state != 'preparing':
-            return admission.state == 'serving'
-        if self._service_limit and self._active >= self._service_limit:
-            admission.state = 'finished'
-            self.watch_close(admission)
-            log_cap_hit('max_connections', requested=self._active + 1,
-                        limit=self._service_limit, peer=peer, protocol='tcp')
-            return False
-        admission.state = 'serving'
-        self._active += 1
-        return True
+        if admission.state == 'preparing':
+            admission.state = 'serving'
+            self._preparing -= 1
+            self._active += 1
+        return admission.state == 'serving'
 
     def finish(self, admission: _Admission) -> None:
         if admission.state == 'serving':
             self._active -= 1
             admission.state = 'finished'
+            self._resume_if_room()
 
     def watch_close(self, admission: _Admission) -> None:
         if (not self._watch_closures
@@ -559,7 +547,7 @@ class _AcceptGate:
                 or admission.state == 'serving'
                 or admission in self._closing):
             return
-        admission.state = 'finished'
+        self._vacate(admission)
         self._closing[admission] = self._loop.time() + self._closing_timeout
         self._schedule_closures()
 
@@ -580,17 +568,38 @@ class _AcceptGate:
 
     def _hold(self, admission: _Admission) -> None:
         admission.state = 'preparing'
+        self._preparing += 1
         self._held.add(admission)
-        if self._limit and not self._paused and len(self._held) >= self._limit:
-            self._pause()
+        if not self._paused:
+            cap = self._full()
+            if cap is not None:
+                self._pause(cap)
+
+    def _vacate(self, admission: _Admission) -> None:
+        if admission.state == 'preparing':
+            self._preparing -= 1
+        admission.state = 'finished'
+
+    def _full(self) -> str | None:
+        """The cap that accepting must pause for, if any."""
+        if self._limit and len(self._held) >= self._limit:
+            return 'max_held_connections'
+        if self._service_limit and self._active + self._preparing >= self._service_limit:
+            return 'max_connections'
+        return None
+
+    def _resume_if_room(self) -> None:
+        if self._paused and self._full() is None:
+            self._resume()
 
     def _release(self, admission: _Admission) -> None:
         if self._closing:
             self._closing.pop(admission, None)
+        if admission.state == 'preparing':
+            self._vacate(admission)
         held = self._held
         held.discard(admission)
-        if self._paused and len(held) < self._limit:
-            self._resume()
+        self._resume_if_room()
         if not held and self._all_released is not None:
             self._all_released.set_result(None)
             self._all_released = None
@@ -630,11 +639,17 @@ class _AcceptGate:
             task.cancel()
         return connecting
 
-    def _pause(self) -> None:
+    def _pause(self, cap: str) -> None:
         self._paused = True
-        log_cap_hit('max_held_connections',
-                    requested=self.held + 1, limit=self._limit,
-                    counter=self._cap_hits, protocol='tcp')
+        if cap == 'max_connections':
+            log_cap_hit('max_connections',
+                        requested=self._active + self._preparing + 1,
+                        limit=self._service_limit,
+                        counter=self._cap_hits, protocol='tcp')
+        else:
+            log_cap_hit('max_held_connections',
+                        requested=self.held + 1, limit=self._limit,
+                        counter=self._cap_hits, protocol='tcp')
         for entry in self._listening:
             entry.stop_reading()
 
@@ -757,7 +772,7 @@ def _fit_to_open_descriptors(cap: int) -> int:
         open_now = len(os.listdir('/dev/fd'))
     except OSError:
         return cap
-    return max(1, min(cap, soft - open_now - _REFUSAL_RESERVE - _APPLICATION_SPARE))
+    return max(1, min(cap, soft - open_now - _CLOSING_RESERVE - _APPLICATION_SPARE))
 
 
 class _ServedConnection(ConnectionProtocol):
@@ -1021,15 +1036,7 @@ class Server:
 
         aggregator = self._cached_aggregator
 
-        if not self._accept_gate.admit(admission, peername):
-            # h1 is the safe guess: the peer has not spoken.
-            if bound_binding is None and alpn != 'h2':
-                try:
-                    await writer.write(_BUSY_REFUSAL)
-                except Exception:
-                    logger.debug(
-                        '503 write failed for %s (peer disconnected?)',
-                        peername)
+        if not self._accept_gate.admit(admission):
             await writer.close()
             return
 
@@ -1365,7 +1372,7 @@ class Server:
             preserve_listener=preserve_listener, deferred=deferred)
         logger.info('connection_limits: service=%d held=%d reserve=%d',
                     self._accept_gate.service_limit, self._accept_gate.held_limit,
-                    _REFUSAL_RESERVE if self._max_connections else 0)
+                    _CLOSING_RESERVE if self._max_connections else 0)
 
     async def stop(self, drain_timeout: float = 8.0) -> None:
         """Stop accepting, then let the connections already being served finish.

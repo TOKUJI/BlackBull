@@ -46,6 +46,23 @@ def listener():
     sock.close()
 
 
+def _closing(gate: _AcceptGate) -> _Admission:
+    """A descriptor whose service has ended and whose close is still pending."""
+    admission = _Admission(gate)
+    assert gate.admit(admission)
+    gate.finish(admission)
+    return admission
+
+
+def _recording(protocols: list):
+    """A protocol factory that keeps every protocol it makes."""
+    def factory():
+        protocol = _Quiet()
+        protocols.append(protocol)
+        return protocol
+    return factory
+
+
 async def _settle(gate: _AcceptGate) -> None:
     for _ in range(50):
         if not gate._connecting:
@@ -60,32 +77,6 @@ def test_an_admission_releases_once():
     admission.release()
     admission.release()
     assert gate.held == 0
-
-
-@pytest.mark.asyncio
-async def test_service_recovery_does_not_wait_for_refused_descriptors():
-    gate = _AcceptGate()
-    gate.arm([], 1, 16)
-    first, refused, next_ = (_Admission(gate) for _ in range(3))
-    try:
-        assert gate.service_limit == 1
-        assert gate.held_limit > gate.service_limit
-        assert gate.admit(first)
-        assert not gate.admit(refused)
-        assert (gate.active, gate.held) == (1, 3)
-        gate.finish(first)
-        assert (gate.active, gate.held) == (0, 3)
-        assert not gate.admit(refused)
-        assert not gate.admit(first)
-        assert gate.admit(next_)
-        gate.finish(first)
-        assert (gate.active, gate.held) == (1, 3)
-    finally:
-        for admission in (first, refused, next_):
-            admission.release()
-            gate.finish(admission)
-        gate.close()
-    assert (gate.active, gate.held) == (0, 0)
 
 
 @pytest.mark.asyncio
@@ -170,6 +161,24 @@ async def test_service_finishing_during_stop_does_not_restart_close_watch():
 
 
 @pytest.mark.asyncio
+async def test_the_service_pause_logs_one_max_connections_cap_hit(caplog):
+    gate = _AcceptGate()
+    gate.arm([], 1, 16)
+
+    with caplog.at_level(logging.WARNING, logger='blackbull.caps'):
+        first = _Admission(gate)
+        first.release()
+        _Admission(gate).release()
+
+    records = [record for record in caplog.records
+               if record.name == 'blackbull.caps'
+               and getattr(record, 'cap', None) == 'max_connections']
+    gate.close()
+    assert len(records) == 1, [record.getMessage() for record in records]
+    assert (records[0].limit, records[0].requested) == (1, 2)
+
+
+@pytest.mark.asyncio
 async def test_the_admission_pause_logs_one_held_connections_cap_hit(caplog):
     gate = _AcceptGate()
     gate._limit = 2
@@ -191,14 +200,54 @@ async def test_the_admission_pause_logs_one_held_connections_cap_hit(caplog):
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
-async def test_accepting_pauses_at_the_limit_and_resumes_below_it(listener):
+async def test_accepting_pauses_at_the_service_cap_and_resumes_when_service_ends(listener):
+    """Preparation counts against the service cap; a closing descriptor does not."""
+    protocols = []
     gate = _AcceptGate()
-    accepting = gate.arm([((_Quiet, None), listener)], 1, 16)
-    limit = 1 + server_mod._REFUSAL_RESERVE
+    accepting = gate.arm([((_recording(protocols), None), listener)], 2, 16)
+    port = listener.getsockname()[1]
+    clients = []
+
+    async def arrive(expected_held: int, message: str) -> None:
+        clients.append(socket.create_connection(('127.0.0.1', port)))
+        await asyncio.sleep(0.2)
+        assert gate.held == expected_held, message
+
+    try:
+        await arrive(1, 'the first arrival')
+        await arrive(2, 'the second arrival')
+        await arrive(2, 'accepted past the service cap')
+        first, second = (protocol.admission for protocol in protocols)
+        assert gate.admit(first)
+        await asyncio.sleep(0.2)
+        assert gate.held == 2, 'admission moved a slot but freed one'
+
+        second.release()
+        await asyncio.sleep(0.2)
+        assert gate.held == 2, 'a failed preparation did not free its slot'
+
+        gate.finish(first)
+        await arrive(3, 'did not resume while the finished one still closes')
+        await arrive(3, 'the closing descriptor took a service slot')
+    finally:
+        for client in clients:
+            client.close()
+        gate.close()
+        for entry in accepting:
+            entry.close()
+        await _settle(gate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_accepting_pauses_at_the_held_limit_and_resumes_below_it(listener):
+    gate = _AcceptGate()
+    limit = 2 + server_mod._CLOSING_RESERVE
+    held = [_closing(gate) for _ in range(limit - 1)]
+    accepting = gate.arm([((_Quiet, None), listener)], 2, 16)
     port = listener.getsockname()[1]
     clients = []
     try:
-        held = [_Admission(gate) for _ in range(limit - 1)]
         clients.append(socket.create_connection(('127.0.0.1', port)))
         await asyncio.sleep(0.2)
         assert gate.held == limit, 'the arrival up to the limit'
@@ -215,6 +264,33 @@ async def test_accepting_pauses_at_the_limit_and_resumes_below_it(listener):
         for client in clients:
             client.close()
         gate.close()
+        for entry in accepting:
+            entry.close()
+        for admission in held:
+            admission.release()
+        await _settle(gate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_a_stopped_gate_is_not_restarted_by_service_ending(listener):
+    protocols = []
+    gate = _AcceptGate()
+    accepting = gate.arm([((_recording(protocols), None), listener)], 1, 16)
+    port = listener.getsockname()[1]
+    clients = [socket.create_connection(('127.0.0.1', port))]
+    try:
+        await asyncio.sleep(0.2)
+        (first,) = (protocol.admission for protocol in protocols)
+        assert gate.admit(first)
+        gate.close()
+        clients.append(socket.create_connection(('127.0.0.1', port)))
+        gate.finish(first)
+        await asyncio.sleep(0.2)
+        assert gate.held == 1, 'a closed gate accepted again'
+    finally:
+        for client in clients:
+            client.close()
         for entry in accepting:
             entry.close()
         await _settle(gate)
@@ -427,26 +503,28 @@ def test_a_failed_arm_leaves_no_reader():
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
-async def test_one_accept_tick_stops_at_the_limit(listener):
-    """Connections already queued when a tick crosses the limit stay queued."""
+@pytest.mark.parametrize('cap', ['service', 'held'])
+async def test_one_accept_tick_stops_at_the_limit(listener, cap):
+    """Connections already queued when a tick crosses a limit stay queued."""
     port = listener.getsockname()[1]
     clients = [socket.create_connection(('127.0.0.1', port)) for _ in range(5)]
     gate = _AcceptGate()
-    limit = 1 + server_mod._REFUSAL_RESERVE
-    held = []
+    service = 3 if cap == 'service' else 5
+    held = [] if cap == 'service' else [
+        _closing(gate) for _ in range(server_mod._CLOSING_RESERVE + 2)]
     accepting = []
     try:
-        gate._limit = limit            # so the admissions below count against it
-        held = [_Admission(gate) for _ in range(limit - 2)]
-        accepting = gate.arm([((_Quiet, None), listener)], 1, 16)
+        accepting = gate.arm([((_Quiet, None), listener)], service, 16)
         await asyncio.sleep(0.2)
-        assert gate.held == limit
+        assert gate.held == len(held) + 3
     finally:
         for client in clients:
             client.close()
         gate.close()
         for entry in accepting:
             entry.close()
+        for admission in held:
+            admission.release()
         await _settle(gate)
 
 
@@ -527,12 +605,11 @@ async def _backed_off_then_paused(two_listeners, monkeypatch):
     monkeypatch.setattr(server_mod, '_ACCEPT_RETRY_DELAY', 0.5)
     real_a, real_b = two_listeners
     gate = _AcceptGate()
-    limit = 1 + server_mod._REFUSAL_RESERVE
-    gate._limit = limit
-    held = [_Admission(gate) for _ in range(limit - 1)]
+    limit = 2 + server_mod._CLOSING_RESERVE
+    held = [_closing(gate) for _ in range(limit - 1)]
     flaky = _FlakySocket(real_a, [OSError(errno.EMFILE, 'Too many open files')])
     asyncio.get_running_loop().set_exception_handler(lambda *_: None)
-    accepting = gate.arm([((_Idle, None), flaky), ((_Idle, None), real_b)], 1, 16)
+    accepting = gate.arm([((_Idle, None), flaky), ((_Idle, None), real_b)], 2, 16)
     clients = [socket.create_connection(real_a.getsockname())]
     await asyncio.sleep(0.05)
     assert gate.held == limit - 1, 'A accepted through EMFILE'

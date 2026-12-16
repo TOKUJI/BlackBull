@@ -284,11 +284,9 @@ def test_a_cancelled_run_leaves_no_reader_on_a_reused_descriptor(loop, state):
         idle = []
         await _served(port)
         if state == 'paused':
-            limit = server._accept_gate._limit
-            while server._accept_gate.held < limit:
+            while not server._accept_gate._paused:
                 idle.append(socket.create_connection(('127.0.0.1', port)))
                 await asyncio.sleep(0.01)
-            assert server._accept_gate._paused
         runner.cancel()
         await asyncio.gather(runner, return_exceptions=True)
         for sock in idle:
@@ -504,9 +502,9 @@ HEADER_TIMEOUT = 1.0
 @pytest.mark.parametrize('loop', LOOPS)
 def test_silent_tls_connects_release_accepting_within_the_header_timeout(
         loop, monkeypatch):
-    """A client that never sends a ClientHello holds its admission only as
+    """A client that never sends a ClientHello holds its service slot only as
     long as ``BB_HEADER_TIMEOUT`` would let a cleartext client withhold its
-    head; until then a burst of them can pause every listener."""
+    head; until then enough of them to fill the cap pause every listener."""
     import time
 
     from blackbull.env import reset_settings_cache
@@ -526,7 +524,7 @@ def test_silent_tls_connects_release_accepting_within_the_header_timeout(
         silent = []
         try:
             await _until(lambda: getattr(server, '_running_servers', None))
-            for _ in range(20):
+            for _ in range(4):
                 silent.append(socket.create_connection(('127.0.0.1', tls)))
             started = time.monotonic()
             await _until(lambda: server._accept_gate._paused)
@@ -565,7 +563,7 @@ def test_silent_tls_connects_release_accepting_within_the_header_timeout(
 # ---------------------------------------------------------------------------
 
 @pytest.mark.timeout(30)
-def test_a_refusal_at_the_cap_logs_one_warning(caplog):
+def test_a_pause_at_the_cap_logs_one_warning(caplog):
     import logging
 
     async def main():
@@ -575,15 +573,15 @@ def test_a_refusal_at_the_cap_logs_one_warning(caplog):
         holder = None
         try:
             await _until(lambda: getattr(server, '_running_servers', None))
-            holder = socket.create_connection(('127.0.0.1', server.port))
-            await _until(lambda: server.active_connections == 1)
             with caplog.at_level(logging.WARNING, logger='blackbull'):
+                holder = socket.create_connection(('127.0.0.1', server.port))
+                await _until(lambda: server.active_connections == 1)
                 reader, writer = await asyncio.open_connection(
                     '127.0.0.1', server.port)
                 writer.write(REQUEST)
-                line = await asyncio.wait_for(reader.readline(), 5)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(reader.readline(), 0.3)
                 writer.close()
-            assert line.startswith(b'HTTP/1.1 503'), line
         finally:
             if holder is not None:
                 holder.close()

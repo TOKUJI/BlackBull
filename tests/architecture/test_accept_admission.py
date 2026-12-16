@@ -1,4 +1,5 @@
-"""A burst refused by the connection cap must not exhaust the descriptor reserve.
+"""A burst past the connection cap waits in the accept queue, holding no
+server descriptor, and is served once the cap has room.
 
 Two processes: the server's ``RLIMIT_NOFILE`` must be small, and lowering it
 here would lower it for every test on this ``pytest -n`` worker.
@@ -16,8 +17,6 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-
-from blackbull.server.server import _REFUSAL_RESERVE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHILD = Path(__file__).resolve().parent / '_accept_admission_server.py'
@@ -42,17 +41,15 @@ def _connector(info: dict):
     return lambda: asyncio.open_connection('127.0.0.1', info['port'])
 
 
-async def _one_client_outcome(connect, *, send_request: bool,
-                              patience: float = 15.0) -> str:
-    # A short patience reads a queued connection as a refused one.
+async def _one_client_outcome(connect, *, patience: float = 15.0) -> str:
+    # A short patience reads a queued connection as a lost one.
     try:
         reader, writer = await asyncio.wait_for(connect(), patience)
     except (OSError, asyncio.TimeoutError) as exc:
         return f'connect:{type(exc).__name__}'
     try:
-        if send_request:
-            writer.write(REQUEST)
-            await asyncio.wait_for(writer.drain(), patience)
+        writer.write(REQUEST)
+        await asyncio.wait_for(writer.drain(), patience)
         line = await asyncio.wait_for(reader.readline(), patience)
     except (OSError, asyncio.TimeoutError) as exc:
         return f'io:{type(exc).__name__}'
@@ -60,8 +57,6 @@ async def _one_client_outcome(connect, *, send_request: bool,
         writer.close()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(writer.wait_closed(), timeout=5)
-    if line.startswith(b'HTTP/1.1 503'):
-        return '503'
     if line.startswith(b'HTTP/1.1 200'):
         return '200'
     return f'other:{line[:24]!r}'
@@ -109,14 +104,15 @@ async def _server_child(*, soft: int, backlog: str = '1024', park: float = 0.0,
 async def _burst(*, soft: int, saturate: bool, burst: int = BURST,
                  backlog: str = '1024', park: float = 0.0,
                  loop: str = 'selector', unix: str | None = None,
-                 app_fds: int = 0,
-                 send_request: bool = True) -> tuple[Counter, dict, dict]:
-    """The clients' outcomes, the server's view after them, and its view once
-    every client has gone."""
+                 app_fds: int = 0) -> tuple[Counter, dict, dict]:
+    """The clients' outcomes, the server's view while they wait, and its view
+    once every client has gone.  With *saturate*, idle connections fill the
+    cap until the server's view is taken."""
     async with _server_child(soft=soft, backlog=backlog, park=park, loop=loop,
                              unix=unix, app_fds=app_fds) as child:
         connect = _connector(child.info)
         idle: list = []
+        outcomes = None
         try:
             if saturate:
                 for _ in range(child.info['cap']):
@@ -124,14 +120,14 @@ async def _burst(*, soft: int, saturate: bool, burst: int = BURST,
                 # Let every idle connection take its slot before the burst.
                 await asyncio.sleep(1.0)
 
-            observed = Counter(await asyncio.gather(
-                *(_one_client_outcome(connect, send_request=send_request)
-                  for _ in range(burst))))
+            outcomes = asyncio.gather(*(_one_client_outcome(connect)
+                                        for _ in range(burst)))
             await asyncio.sleep(2.0)
-            server_view = await child.report()
+            server_view = {**await child.report(), 'cap': child.info['cap']}
         finally:
             for _reader, writer in idle:
                 writer.close()
+            observed = Counter(await outcomes) if outcomes is not None else Counter()
         await asyncio.sleep(1.0)
         settled = await child.report(last=True)
     return observed, server_view, settled
@@ -141,30 +137,18 @@ async def _burst(*, soft: int, saturate: bool, burst: int = BURST,
 @pytest.mark.asyncio
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize('loop', LOOPS)
-async def test_a_refused_burst_does_not_exhaust_the_fd_reserve(loop):
+async def test_a_burst_past_the_cap_waits_and_is_served_after_release(loop):
     observed, server_view, settled = await _burst(
         soft=TIGHT_FD_BUDGET, saturate=True, loop=loop)
 
-    assert sum(observed.values()) == BURST
-    assert server_view['accept_errors'] <= ACCEPT_ERRORS_ALLOWED, (
-        f"{server_view['accept_errors']} accept-resource records for {BURST} "
-        f'refused connections ({server_view}): the server took connections it '
-        f'had no descriptor to hold')
+    assert server_view['held'] <= server_view['cap'], (
+        f'the server took connections past the cap: {server_view}')
+    assert server_view['accept_errors'] <= ACCEPT_ERRORS_ALLOWED, server_view
     assert isinstance(server_view['fds'], int), f'the server hit EMFILE: {server_view}'
+    assert observed['200'] == BURST, (
+        f'a waiting client was not served after release: {dict(observed)}')
     # Every accepted descriptor released once: none left, none released twice.
     assert settled['held'] == 0, settled
-
-
-@pytest.mark.slow
-@pytest.mark.asyncio
-@pytest.mark.timeout(180)
-@pytest.mark.parametrize('loop', LOOPS)
-async def test_a_refused_burst_gets_a_503_per_client(loop):
-    observed, _server_view, _settled = await _burst(
-        soft=TIGHT_FD_BUDGET, saturate=True, loop=loop)
-
-    assert observed['503'] == BURST, (
-        f'not every refused client read its 503: {dict(observed)}')
 
 
 @pytest.mark.slow
@@ -188,17 +172,15 @@ STARTUP_PARK_SECONDS = 1.5   # every burst client must be queued before acceptin
 @pytest.mark.asyncio
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize('loop', LOOPS)
-async def test_a_burst_parked_through_the_startup_window_is_answered_not_reset(loop):
-    """Past the service cap a parked client may be told to retry (503), but
-    every one gets an HTTP answer."""
+async def test_a_burst_parked_through_the_startup_window_is_served_in_turn(loop):
     observed, server_view, _settled = await _burst(
         soft=TIGHT_FD_BUDGET, saturate=False, park=STARTUP_PARK_SECONDS,
         loop=loop)
 
     assert server_view['accept_errors'] == 0, (
         f'the first tick after the window spent the reserve: {server_view}')
-    assert observed['200'] + observed['503'] == BURST and observed['200'], (
-        f'a connection parked through the window got no HTTP answer: '
+    assert observed['200'] == BURST, (
+        f'a connection parked through the window was not served: '
         f'{dict(observed)}')
 
 
@@ -206,16 +188,15 @@ async def test_a_burst_parked_through_the_startup_window_is_answered_not_reset(l
 @pytest.mark.asyncio
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize('loop', LOOPS)
-async def test_a_refused_unix_burst_gets_a_503_per_client(loop, tmp_path):
-    # Admission sends the refusal at accept time. A subsequent write can
-    # race with the bounded close and mask the response on a Unix socket.
+async def test_a_unix_burst_past_the_cap_waits_and_is_served_after_release(loop, tmp_path):
     observed, server_view, settled = await _burst(
         soft=TIGHT_FD_BUDGET, saturate=True, loop=loop,
-        unix=str(tmp_path / 'admission.sock'), send_request=False)
+        unix=str(tmp_path / 'admission.sock'))
 
-    assert observed['503'] == BURST, (
-        f'not every refused client read its 503: {dict(observed)}')
+    assert server_view['held'] <= server_view['cap'], server_view
     assert isinstance(server_view['fds'], int), server_view
+    assert observed['200'] == BURST, (
+        f'a waiting client was not served after release: {dict(observed)}')
     assert settled['held'] == 0, settled
 
 
@@ -228,9 +209,9 @@ STALLED = 200
 @pytest.mark.parametrize('loop', LOOPS)
 async def test_stalled_tls_handshakes_pause_accepting_at_the_limit(loop):
     """A client that opens a TLS connection and never says a word holds a
-    descriptor for the whole handshake timeout: it is counted from accept."""
+    service slot for the whole handshake timeout: it is counted from accept."""
     async with _server_child(soft=TIGHT_FD_BUDGET, loop=loop, tls=True) as child:
-        limit = child.info['cap'] + _REFUSAL_RESERVE
+        limit = child.info['cap']
         silent = []
         try:
             for _ in range(STALLED):
@@ -293,7 +274,7 @@ async def test_descriptors_the_app_holds_at_startup_do_not_eat_the_reserve(loop)
     observed, server_view, settled = await _burst(
         soft=TIGHT_FD_BUDGET, saturate=True, loop=loop, app_fds=48)
 
-    assert observed == Counter({'503': BURST}), observed
+    assert observed == Counter({'200': BURST}), observed
     assert server_view['accept_errors'] == 0, server_view
     assert settled['held'] == 0, settled
 

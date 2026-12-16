@@ -167,7 +167,9 @@ the service slot, and `connection_lost` releases the descriptor slot.
 If the descriptor closes first, the service slot remains until its actor ends.
 Repeated notifications do not release either slot twice.
 
-The gate's timer bounds refusal cleanup and pending plain-text output.
+Preparation and service share the service slot, so accepting pauses before
+admission could exceed the cap. The gate's timer bounds pending plain-text
+output.
 TLS shutdown uses the event loop's timeout. See
 [connection limits](../deployment/workers.md#connection-limits) for the
 effective limits, deadlines and log records.

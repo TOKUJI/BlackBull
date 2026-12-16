@@ -311,7 +311,7 @@ record on `blackbull.caps` when it fires.  Coverage:
 
 | Cap (env var) | Where it fires |
 |---|---|
-| `BB_MAX_CONNECTIONS` | accept loop — a refusal (`limit` is the cap) or a pause in accepting (`limit` is slightly above the cap) |
+| `BB_MAX_CONNECTIONS` | accept loop — a pause in accepting: `max_connections` (`limit` is the cap) or `max_held_connections` (`limit` is the cap plus 16) |
 | `BB_HEADER_TIMEOUT` | slowloris defence — headers didn't arrive in time |
 | `BB_HEADER_MAX_LINE` | per-line header limit exceeded |
 | `BB_HEADER_MAX_TOTAL` | HTTP/1.1 header block or HTTP/2 encoded/decoded field section exceeded; decoded `requested` is a lower bound (`limit + 1`) |

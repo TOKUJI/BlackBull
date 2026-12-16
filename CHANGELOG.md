@@ -27,6 +27,15 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener and
+  resumes when a service slot frees, instead of accepting the excess to answer
+  HTTP/1.1 and h2c with `503` and `Retry-After: 1`. New connections wait in
+  the OS backlog: clients may wait, time out or fail to connect, and get no
+  `503`. Connections in TLS preparation count against the cap; the held
+  descriptor limit (cap + 16) now covers closing descriptors (BLA-693).
+
 ## [0.84.1] — 2026-12-16
 
 ### Changed
