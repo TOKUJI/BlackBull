@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.84.1] — 2026-12-16
+
 ### Changed
 
 - A constraint marker must fit its type: `Gt`, `Ge`, `Lt`, `Le` and
@@ -37,9 +39,24 @@ metadata; reinstall an editable checkout after changing that version.
   for `conn.form(Model)` when the form is read. In 0.84.0 such pairs were
   accepted, and `MultipleOf(0)` or `MinLen` on an `int` answered 500 to a
   request carrying the value (BLA-766).
+- A dataclass that can contain itself, or contains one that can, accepts at
+  most `BB_JSON_MAX_NESTING` (default 128) levels of objects and arrays in the
+  whole body; deeper input is answered `422`. Values above 128 need a higher
+  Python recursion limit (BLA-784).
+- `__post_init__` must not modify the nested dataclasses it receives: while a
+  union is tried, a nested dataclass may be built once and handed to more
+  than one branch (BLA-789).
 
 ### Fixed
 
+- JSON nested too deeply to decode is malformed: a dataclass body is answered
+  `400` instead of `500`, `conn.json()` returns `None`, and
+  `WebSocket.receive_json` raises `ValueError` (BLA-784).
+- An `Origin` header that is not UTF-8 no longer closes the connection: it
+  matches no listed CORS origin, and a wildcard still allows it (BLA-785).
+- A union of dataclasses that contain themselves binds in time linear in the
+  body; a nested object that fails one branch was bound again for every other
+  branch at every level, exponential in its depth (BLA-789).
 - An `init=False` dataclass field is no longer in OpenAPI request schemas
   (response schemas keep it), and building the spec no longer calls a field's
   `default_factory`; a field with one is optional (BLA-771, BLA-772).
