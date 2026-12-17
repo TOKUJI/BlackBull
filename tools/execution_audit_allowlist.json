@@ -40,5 +40,8 @@
   "binding:blackbull/testing/native.py:_HeaderInput": "Public helper header annotation alias; runtime header conversion handles concrete mappings and sequences.",
   "function:blackbull/connection.py:Connection.form": "typing.overload signature for form(); never called at runtime.",
   "function:blackbull/connection.py:Connection.form#2": "typing.overload signature for form(model); never called at runtime.",
-  "binding:blackbull/connection.py:_T": "TypeVar of the form() overloads; read by static typing, not at runtime."
+  "binding:blackbull/connection.py:_T": "TypeVar of the form() overloads; read by static typing, not at runtime.",
+  "function:blackbull/websocket.py:_Messages.receive": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method.",
+  "function:blackbull/websocket.py:_Messages.send_bytes": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method.",
+  "function:blackbull/websocket.py:_Messages.send_text": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method."
 }
