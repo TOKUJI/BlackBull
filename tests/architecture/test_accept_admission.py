@@ -290,7 +290,7 @@ def test_a_cap_set_in_code_is_honoured_as_given(monkeypatch):
     explicit = Server(BlackBull(), max_connections=500)
     derived = Server(BlackBull(), max_connections=resolve_max_connections('auto'))
     for server in (explicit, derived):
-        server._accept_gate.arm = lambda *a, **k: []
+        server._admission.arm = lambda *a, **k: []
         server._open_accepting([])
     assert explicit._max_connections == 500
     assert derived._max_connections == 1

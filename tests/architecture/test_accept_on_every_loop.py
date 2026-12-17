@@ -140,13 +140,13 @@ def test_stop_closes_connections_still_in_their_tls_handshake(loop):
             started = asyncio.get_running_loop().time()
             await asyncio.wait_for(server.stop(drain_timeout=5.0), 5)
             assert asyncio.get_running_loop().time() - started < 1.0
-            assert server._accept_gate.held == 0
+            assert server._admission.held == 0
             await asyncio.wait_for(runner, 5)
 
             for sock in silent:
                 sock.settimeout(2)
                 assert sock.recv(1) == b'', 'the server kept a handshake open'
-            assert server._accept_gate.held == 0
+            assert server._admission.held == 0
         finally:
             for sock in silent:
                 sock.close()
@@ -284,7 +284,7 @@ def test_a_cancelled_run_leaves_no_reader_on_a_reused_descriptor(loop, state):
         idle = []
         await _served(port)
         if state == 'paused':
-            while not server._accept_gate._paused:
+            while not server._admission._paused:
                 idle.append(socket.create_connection(('127.0.0.1', port)))
                 await asyncio.sleep(0.01)
         runner.cancel()
@@ -455,14 +455,14 @@ def test_an_adopted_fd_takes_the_configured_backlog_once_accepting_opens(
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize('loop', LOOPS)
 def test_an_accepted_connection_is_non_blocking(loop):
-    """The loop's transport sets it; the gate does not have to."""
-    from blackbull.server.server import _AcceptGate
+    """The loop's transport sets it; admission does not have to."""
+    from blackbull.server.server import _ConnectionAdmission
 
     async def main():
         transports = []
 
         class Keep(asyncio.Protocol):
-            accept_gate = None
+            admission = None
 
             def connection_made(self, transport):
                 transports.append(transport)
@@ -476,9 +476,9 @@ def test_an_accepted_connection_is_non_blocking(loop):
         client = socket.create_connection(listener.getsockname())
         conn, _ = listener.accept()
         assert os.get_blocking(conn.fileno())
-        gate = _AcceptGate()
+        admission = _ConnectionAdmission()
         try:
-            gate.connect(conn, Keep, None)
+            admission.connect(conn, Keep, None)
             await _until(lambda: transports)
             fd = transports[0].get_extra_info('socket').fileno()
             assert not os.get_blocking(fd)
@@ -527,7 +527,7 @@ def test_silent_tls_connects_release_accepting_within_the_header_timeout(
             for _ in range(4):
                 silent.append(socket.create_connection(('127.0.0.1', tls)))
             started = time.monotonic()
-            await _until(lambda: server._accept_gate._paused)
+            await _until(lambda: server._admission._paused)
             await _served(plain, timeout=HEADER_TIMEOUT + 4)
             for sock in silent:
                 sock.setblocking(False)

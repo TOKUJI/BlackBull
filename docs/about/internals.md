@@ -157,19 +157,18 @@ settle makes the response say `Connection: close`; the request still arriving
 then makes the close linger even when nothing is buffered. An HTTP/2
 connection this side ends always lingers: frames may be in flight.
 
-### Accept admission
+### Connection admission
 
 New TCP listeners carry `IPPROTO_TCP` so asyncio enables `TCP_NODELAY`
 on accepted connections, as uvloop does.
 
-The accept gate owns both connection counts. Service completion releases
+`_ConnectionAdmission` owns both connection counts. Service completion releases
 the service slot, and `connection_lost` releases the descriptor slot.
 If the descriptor closes first, the service slot remains until its actor ends.
 Repeated notifications do not release either slot twice.
 
 Preparation and service share the service slot, so accepting pauses before
-admission could exceed the cap. The gate's timer bounds pending plain-text
-output.
+admission could exceed the cap. Its timer bounds pending plain-text output.
 TLS shutdown uses the event loop's timeout. See
 [connection limits](../deployment/workers.md#connection-limits) for the
 effective limits, deadlines and log records.

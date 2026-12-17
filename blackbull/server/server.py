@@ -1,4 +1,4 @@
-"""Listener, accept-admission and lifespan ownership.
+"""Listener, connection admission and lifespan ownership.
 
 Count TLS handshakes from accept. Stop listeners before draining accepted
 work. open_socket binds without serving for embedding and forked workers.
@@ -251,7 +251,7 @@ def _validate_unique_socket_fds(bound_listeners) -> None:
 
 #: Held descriptors beyond the service cap: connections closing after service.
 _CLOSING_RESERVE = FD_RESERVE // 4
-#: Left for the application's own descriptors once the gate holds its limit.
+#: Left for the application's own descriptors at the descriptor limit.
 _APPLICATION_SPARE = FD_RESERVE // 8
 assert _CLOSING_RESERVE + _APPLICATION_SPARE <= FD_RESERVE
 
@@ -266,8 +266,8 @@ class _Listening:
     ``Server.stop`` closes it as it would an ``asyncio.Server``.
     """
 
-    def __init__(self, gate, sock, factory, ssl_context, backlog: int, *, deferred=False) -> None:
-        self._gate = gate
+    def __init__(self, admission, sock, factory, ssl_context, backlog: int, *, deferred=False) -> None:
+        self._admission = admission
         self._sock = sock
         #: Accepts per readable wakeup: one full queue, so a burst that
         #: fills it is never left to overflow while it drains.
@@ -286,18 +286,18 @@ class _Listening:
     def start_reading(self) -> None:
         if self._reading or self._stopped or self._deferred or self._retry is not None:
             return
-        self._gate._loop.add_reader(self._fd, self._on_readable)
+        self._admission._loop.add_reader(self._fd, self._on_readable)
         self._reading = True
 
     def stop_reading(self) -> None:
         if self._reading:
             self._reading = False
-            self._gate._loop.remove_reader(self._fd)
+            self._admission._loop.remove_reader(self._fd)
 
     def activate(self) -> None:
         if self._deferred:
             self._deferred = False
-            if not self._gate._paused:
+            if not self._admission._paused:
                 self.start_reading()
 
     def stop(self) -> None:
@@ -328,7 +328,7 @@ class _Listening:
             except OSError as exc:
                 if exc.errno not in _ACCEPT_RESOURCE_ERRNOS:
                     raise
-                loop = self._gate._loop
+                loop = self._admission._loop
                 loop.call_exception_handler({
                     'message': 'socket.accept() out of system resource',
                     'exception': exc,
@@ -337,15 +337,15 @@ class _Listening:
                 self.stop_reading()
                 self._retry = loop.call_later(_ACCEPT_RETRY_DELAY, self._retried)
                 return
-            self._gate.connect(conn, self._factory, self._tls)
+            self._admission.connect(conn, self._factory, self._tls)
 
     def _retried(self) -> None:
         self._retry = None
-        if not self._gate._paused:
+        if not self._admission._paused:
             self.start_reading()
 
 
-class _AcceptGate:
+class _ConnectionAdmission:
     """Accept for every listener, counting each descriptor from ``accept()``
     until it is closed.  Accepting pauses while connections not yet finished
     fill the service cap, or held descriptors fill their limit.
@@ -545,7 +545,7 @@ class _AcceptGate:
         self._schedule_closures()
 
     def hold(self, protocol):
-        protocol.accept_gate = self
+        protocol.admission = self
         protocol.service_state = 'preparing'
         self._held.add(protocol)
         self._occupied += 1
@@ -738,7 +738,7 @@ def _max_connections_report(resolved: int) -> tuple[str, str]:
 
 
 def _fit_to_open_descriptors(cap: int) -> int:
-    """*cap*, lowered so the descriptors already open leave the gate its reserve."""
+    """*cap*, lowered so the descriptors already open leave room for the descriptor reserve."""
     try:
         soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         open_now = len(os.listdir('/dev/fd'))
@@ -750,14 +750,14 @@ def _fit_to_open_descriptors(cap: int) -> int:
 class _ServedConnection(ConnectionProtocol):
     """The protocol a ``Server`` accepts with; ``served`` is (server, binding, write timeout)."""
 
-    accept_gate: _AcceptGate
+    admission: _ConnectionAdmission
     service_state: str
 
     async def serve(self):
         server, bound_binding, write_timeout = self.served
-        gate = self.accept_gate
+        admission = self.admission
         try:
-            if not gate.admit(self):
+            if not admission.admit(self):
                 return
             try:
                 await server._serve_connection(
@@ -767,7 +767,7 @@ class _ServedConnection(ConnectionProtocol):
                     self.transport, bound_binding=bound_binding,
                 )
             finally:
-                gate.finish(self)
+                admission.finish(self)
         finally:
             try:
                 # A bare close would RST away the response a peer that is
@@ -777,7 +777,7 @@ class _ServedConnection(ConnectionProtocol):
             finally:
                 try:
                     if not self.tls and self.transport.get_write_buffer_size():
-                        gate.watch_close(self)
+                        admission.watch_close(self)
                 finally:
                     self._end()
 
@@ -785,7 +785,7 @@ class _ServedConnection(ConnectionProtocol):
         try:
             super().connection_lost(exc)
         finally:
-            self.accept_gate.release(self)
+            self.admission.release(self)
             self._end()
 
 
@@ -845,7 +845,7 @@ class Server:
                                    or _PR())
         self.protocol_ports: dict[str, int] = {}
         self._connection_tasks: set = set()
-        self._accept_gate = _AcceptGate(serving=self._connection_tasks)
+        self._admission = _ConnectionAdmission(serving=self._connection_tasks)
         self._stopping = False
         # Begun when the server stops: every connection it serves is retired.
         self._retirement = Drain()
@@ -958,14 +958,14 @@ class Server:
 
     @property
     def active_connections(self) -> int:
-        return self._accept_gate.active
+        return self._admission.active
 
     @property
     def held_connections(self) -> int:
-        return self._accept_gate.held
+        return self._admission.held
 
     def connection_protocol_factory(self, bound_binding=None):
-        """One buffered protocol per accept; ``_AcceptGate`` serves it."""
+        """One buffered protocol per accept; ``_ConnectionAdmission`` serves it."""
         return partial(_ServedConnection,
                        (self, bound_binding, get_settings().write_timeout))
 
@@ -1307,7 +1307,7 @@ class Server:
             raise
         finally:
             try:
-                accept_error = await _cancel_tasks(self._accept_gate.close(), budget)
+                accept_error = await _cancel_tasks(self._admission.close(), budget)
             finally:
                 socket_error = self._close_socket()
             cleanup_error = combine_cleanup_errors(
@@ -1336,13 +1336,13 @@ class Server:
                     self._max_connections, fitted)
                 self._max_connections = fitted
         settings = get_settings()
-        self._running_servers = self._accept_gate.arm(
+        self._running_servers = self._admission.arm(
             listening, self._max_connections, backlog or settings.socket_backlog,
             settings.header_deadline,
             closing_timeout=settings.write_timeout or _CLEANUP_TIMEOUT,
             preserve_listener=preserve_listener, deferred=deferred)
         logger.info('connection_limits: service=%d held=%d reserve=%d',
-                    self._accept_gate.service_limit, self._accept_gate.held_limit,
+                    self._admission.service_limit, self._admission.held_limit,
                     _CLOSING_RESERVE if self._max_connections else 0)
 
     async def stop(self, drain_timeout: float = 8.0) -> None:
@@ -1370,7 +1370,7 @@ class Server:
         # Close every listener first, so the drain is over a set that only
         # shrinks.  A failed close must not strand the remaining listeners.
         running_servers = list(getattr(self, '_running_servers', ()))
-        connecting = self._accept_gate.close()
+        connecting = self._admission.close()
         errors = [_close_servers(running_servers)]
         self._stopped_event.set()
 
@@ -1402,12 +1402,12 @@ class Server:
     async def _drain(self, drain_timeout: float) -> None:
         """Let the connections already being served finish, then cut the rest."""
         pending = [t for t in self._connection_tasks if not t.done()]
-        gate = self._accept_gate
-        if not pending and not gate._held:
+        admission = self._admission
+        if not pending and not admission._held:
             return
         self._retirement.begin()
         logger.info('Draining %d connection(s), up to %.1fs',
-                    gate.held, drain_timeout)
+                    admission.held, drain_timeout)
         budget = self._cleanup_budget
         loop = asyncio.get_running_loop()
         graceful_end = loop.time() + max(
@@ -1417,14 +1417,14 @@ class Server:
             _done, still = await asyncio.wait(
                 pending, timeout=max(0.0, graceful_end - loop.time()))
         # A closed transport keeps its descriptor until its buffer is sent.
-        if not still and await gate.released(max(0.0, graceful_end - loop.time())):
+        if not still and await admission.released(max(0.0, graceful_end - loop.time())):
             return
         logger.warning(
             '%d connection(s) did not finish within %.1fs — aborting',
-            gate.held, drain_timeout)
-        gate.abort()
+            admission.held, drain_timeout)
+        admission.abort()
         errors = [await _cancel_tasks(still, budget)]
-        if not await gate.released(budget.remaining()):
+        if not await admission.released(budget.remaining()):
             errors.append(TimeoutError(
                 'aborted connections did not close before the deadline'))
         cleanup_error = combine_cleanup_errors(*errors)

@@ -486,10 +486,10 @@ async def test_run_waits_for_in_progress_stop_despite_repeated_cancellation(
             transport.close()
 
     class TrackingProtocol(asyncio.Protocol):
-        accept_gate = None
+        admission = None
 
         def connection_lost(self, exc):
-            self.accept_gate.release(self)
+            self.admission.release(self)
 
         def connection_made(self, transport):
             transports.append(transport)
