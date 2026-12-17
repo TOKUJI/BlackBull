@@ -10,12 +10,12 @@ import asyncio
 
 import pytest
 
-from blackbull.client import WebSocketSession
 from blackbull.client.http2 import HTTP2Client
+from blackbull.client.websocket_h2 import _stream_session
 from blackbull.native import NativeResponse
 from blackbull.protocol.frame import FrameFactory
+from blackbull.request import ClientDisconnected
 from blackbull.protocol.frame_types import DataFrameFlags, FrameTypes
-from blackbull.server.http2_ws import HTTP2WSWriter
 from blackbull.server.ws_codec import WSFrameBits, WSOpcode, encode_frame
 from blackbull.websocket import WebSocketDisconnect
 
@@ -34,22 +34,14 @@ class _StreamSender:
         return b''.join(message.body for message in self.sent)
 
 
-async def _make_session(stream_id: int = 1):
+async def _make_session(stream_id: int = 1, sender: _StreamSender | None = None):
     """A session on one stream of a never-connected client, wired as
     ``WebSocketH2Client.connect`` wires it."""
     client = HTTP2Client('localhost', 1)
     client.register_raw_stream(stream_id)
     reader = await client.attach_stream_reader(stream_id)
-    sender = _StreamSender()
-
-    async def end_send(data: bytes) -> None:
-        await sender(NativeResponse(body=data))
-
-    async def release() -> None:
-        client.unregister_raw_stream(stream_id)
-
-    session = WebSocketSession(reader, HTTP2WSWriter(sender),
-                               release=release, end_send=end_send)
+    sender = sender or _StreamSender()
+    session = _stream_session(client, stream_id, reader, sender)
     # The peer's factory — this is what hand-feeds inbound DATA frames.
     return session, reader, FrameFactory(), sender
 
@@ -81,6 +73,18 @@ def _fragment(payload: bytes, opcode: WSOpcode | int, fin: bool) -> bytes:
 # ═══════════════════════════════════════════════════════════════════════
 # 1.20b / F.2 — shared-codec receive path
 # ═══════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_a_send_on_a_stream_the_peer_is_gone_from_raises():
+    """As on HTTP/1.1, where the transport raises: a lost send is not silent."""
+    class _Gone(_StreamSender):
+        async def __call__(self, message: NativeResponse) -> None:
+            raise ClientDisconnected()
+
+    session, _, _, _ = await _make_session(sender=_Gone())
+    with pytest.raises(ClientDisconnected):
+        await session.send_text('lost')
+
 
 class TestSharedCodecReceive:
     @pytest.mark.asyncio

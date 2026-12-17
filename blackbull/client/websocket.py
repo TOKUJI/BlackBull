@@ -113,10 +113,13 @@ class WebSocketSession(_Messages):
 
     def __init__(self, reader: AbstractReader, writer: AbstractWriter, *,
                  release: Callable[[], Awaitable[None]],
+                 write: Callable[[bytes], Awaitable[None]] | None = None,
                  end_send: Callable[[bytes], Awaitable[None]] | None = None,
                  subprotocol: bytes | None = None) -> None:
         settings = get_settings()
         self._writer = writer
+        #: Writes application frames; *writer* serves the read side's replies.
+        self._write = write or writer.write
         #: Releases the transport (or stream); must be safe to retry.
         self._release_transport = release
         #: Writes its bytes and ends the send side, where the transport has one
@@ -225,7 +228,7 @@ class WebSocketSession(_Messages):
     async def _send_frame(self, payload: bytes, opcode: WSOpcode) -> None:
         if self._closed or self._recipient.closing:
             raise RuntimeError('session is closed')
-        await self._writer.write(encode_frame(payload, opcode=opcode, mask=True))
+        await self._write(encode_frame(payload, opcode=opcode, mask=True))
 
     async def __aenter__(self) -> 'WebSocketSession':
         """Return the already-connected session; the handshake ran before this."""

@@ -169,13 +169,18 @@ def _stream_session(client: HTTP2Client, stream_id: int,
     if sender is None:
         sender = client._make_sender(stream_id)
 
+    async def write(data: bytes) -> None:
+        await sender(NativeResponse(body=data, more_body=True))
+
     async def end_send(data: bytes) -> None:
         await sender(NativeResponse(body=data))
 
     async def release() -> None:
         client.unregister_raw_stream(stream_id)
 
-    return WebSocketSession(reader, HTTP2WSWriter(sender),
+    # Replies the read side sends go through HTTP2WSWriter, which drops them
+    # on a gone peer; application sends raise, as on HTTP/1.1.
+    return WebSocketSession(reader, HTTP2WSWriter(sender), write=write,
                             release=release, end_send=end_send)
 
 
