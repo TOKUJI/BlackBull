@@ -107,51 +107,56 @@ def half_close(writer) -> bool:
 FORMAT = 2
 
 
-def to_json(scenario) -> str:
-    """One ``HEADER`` line carrying the scenario's fields, then one line per
-    step named by its class.  Bytes are hex."""
-    head = {'op': 'HEADER', 'format': FORMAT, **vars(scenario)}
-    del head['steps']
-    lines = [json.dumps(head)]
-    for step in scenario.steps:
-        record = {'op': type(step).__name__, **vars(step)}
-        for name, encode in _codec(type(step))[0]:
-            record[name] = encode(record[name])
-        lines.append(json.dumps(record))
-    return '\n'.join(lines)
+class JsonLines:
+    """A scenario's JSON Lines form, the same in every vocabulary."""
 
+    __slots__ = ()
 
-def from_json(cls, src: str):
-    """Parse what [`to_json`][] wrote into a *cls* scenario.
+    def to_json(self) -> str:
+        """One ``HEADER`` line carrying the scenario's fields, then one line per
+        step named by its class.  Bytes are hex."""
+        head = {'op': 'HEADER', 'format': FORMAT, **vars(self)}
+        del head['steps']
+        lines = [json.dumps(head)]
+        for step in self.steps:
+            record = {'op': type(step).__name__, **vars(step)}
+            for name, encode in _codec(type(step))[0]:
+                record[name] = encode(record[name])
+            lines.append(json.dumps(record))
+        return '\n'.join(lines)
 
-    The v1 format, a file without a ``format`` on its ``HEADER`` line, is
-    refused.
-    """
-    head, records = {}, []
-    for line in src.splitlines():
-        if line.strip():
-            record = json.loads(line)
-            if record.get('op') == 'HEADER':
-                head = record
-            else:
-                records.append(record)
-    head.pop('op', None)
-    version = head.pop('format', 1)
-    if version == 1:
-        raise ValueError(
-            f'{cls.__name__} JSON in the v1 format is no longer read; convert it '
-            f'with BlackBull 0.83: to_json(from_json(text))')
-    if version != FORMAT:
-        raise ValueError(f'scenario format {version} is not one this version reads')
-    kinds = _kinds(cls)
-    steps = []
-    for record in records:
-        op = record.pop('op')
-        kind = kinds.get(op)
-        if kind is None:
-            raise ValueError(f'unknown step op for {cls.__name__}: {op!r}')
-        steps.append(_build(kind, record))
-    return _build(cls, head, steps=tuple(steps))
+    @classmethod
+    def from_json(cls, src: str) -> typing.Self:
+        """Parse what ``to_json`` wrote.
+
+        The v1 format, a file without a ``format`` on its ``HEADER`` line, is
+        refused.
+        """
+        head, records = {}, []
+        for line in src.splitlines():
+            if line.strip():
+                record = json.loads(line)
+                if record.get('op') == 'HEADER':
+                    head = record
+                else:
+                    records.append(record)
+        head.pop('op', None)
+        version = head.pop('format', 1)
+        if version == 1:
+            raise ValueError(
+                f'{cls.__name__} JSON in the v1 format is no longer read; convert it '
+                f'with BlackBull 0.83: to_json(from_json(text))')
+        if version != FORMAT:
+            raise ValueError(f'scenario format {version} is not one this version reads')
+        kinds = _kinds(cls)
+        steps = []
+        for record in records:
+            op = record.pop('op')
+            kind = kinds.get(op)
+            if kind is None:
+                raise ValueError(f'unknown step op for {cls.__name__}: {op!r}')
+            steps.append(_build(kind, record))
+        return _build(cls, head, steps=tuple(steps))
 
 
 def _out(value):
@@ -275,6 +280,12 @@ def _decoder(hint):
 
 #: The deprecated (BBD016) v1 step-tag enums, by name.
 _STEP_OPS: dict[str, type] = {}
+
+
+def _deprecated_json(module: str, name: str, cls, method: str):
+    _warn_deprecated('BBD017', f'{module}.{name}', f'{cls.__name__}.{method}',
+                     stacklevel=None)
+    return getattr(cls, method)
 
 
 def _deprecated_step_op(name):

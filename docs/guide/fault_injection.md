@@ -485,8 +485,7 @@ by its class, with bytes as hex.  Inside a `match`, bytes are written as
 {"op": "CloseGracefully"}
 ```
 
-Use `Scenario.to_json` / `from_json` on the HTTP/1.1 client side and the
-`scenario_*_to_json` / `scenario_*_from_json` pairs for the other three.
+Every scenario class has `to_json()` and the classmethod `from_json()`.
 A file in the earlier per-vocabulary format (no `format` key) is refused;
 convert it with BlackBull 0.83 and `to_json(from_json(text))`.
 

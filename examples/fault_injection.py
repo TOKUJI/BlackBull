@@ -46,8 +46,6 @@ from blackbull.fault_injection import (
     Sleep,
     WaitForRequest,
     make_self_signed_h2_context,
-    scenario_h1_server_from_json,
-    scenario_h1_server_to_json,
 )
 from blackbull.fault_injection.catalogue import CATALOGUE_H1, CATALOGUE_H2
 
@@ -353,12 +351,12 @@ async def cell_e_scenarios_as_data() -> None:
     _heading('E', 'A scenario is data — save it, send it, replay it')
 
     original = CATALOGUE_H1['chunked_stops_mid_chunk']()
-    as_json = scenario_h1_server_to_json(original)
+    as_json = original.to_json()
     print('chunked_stops_mid_chunk, serialised:\n')
     for line in as_json.splitlines():
         print(f'  {line}')
 
-    restored = scenario_h1_server_from_json(as_json)
+    restored = ScenarioH1Server.from_json(as_json)
     print(f'\n  round-trips exactly: {restored == original}')
 
     # Hand-written, never a Python object until now.
@@ -368,7 +366,7 @@ async def cell_e_scenarios_as_data() -> None:
     half_a_status_line = '485454502f312e31203230'
     send_raw = (f'{{"op": "SendRawBytes", "data": "{half_a_status_line}", '
                 f'"byte_interval": 0.0}}')
-    handwritten = scenario_h1_server_from_json('\n'.join([
+    handwritten = ScenarioH1Server.from_json('\n'.join([
         '{"op": "HEADER", "format": 2, "name": "half_a_status_line"}',
         '{"op": "WaitForRequest", "timeout": 5.0}',
         send_raw,

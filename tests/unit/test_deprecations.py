@@ -107,6 +107,7 @@ TRIGGERS = {
     'BBD015': (lambda: asyncio.run(CORS()({'type': 'http'}, _request, _discard,
                                           _downstream)), False),
     'BBD016': (lambda: blackbull.fault_injection.StepOp, True),
+    'BBD017': (lambda: blackbull.fault_injection.scenario_h2_to_json, True),
 }
 
 
@@ -141,6 +142,37 @@ def test_every_step_op_enum_warns_and_still_works(module, name):
     assert enum.__name__ == name and list(enum)
 
 
+#: (module, deprecated free function, the class whose method replaces it, method)
+_JSON_FUNCTIONS = [
+    *[(blackbull.fault_injection, f'scenario_{tag}_{method}', cls, method)
+      for tag, cls in (('h1_server', scenario_h1_server.ScenarioH1Server),
+                       ('h2', scenario_h2.ScenarioH2),
+                       ('h2_client', scenario_h2_client.ScenarioH2Client))
+      for method in ('to_json', 'from_json')],
+    *[(module, f'scenario_{method}', cls, method)
+      for module, cls in ((scenario_h1, scenario_h1.Scenario),
+                          (scenario_h1_server, scenario_h1_server.ScenarioH1Server),
+                          (scenario_h2, scenario_h2.ScenarioH2),
+                          (scenario_h2_client, scenario_h2_client.ScenarioH2Client))
+      for method in ('to_json', 'from_json')],
+]
+
+
+@pytest.mark.parametrize('module, name, cls, method', _JSON_FUNCTIONS,
+                         ids=[f'{m.__name__}.{n}' for m, n, _, _ in _JSON_FUNCTIONS])
+def test_every_free_json_function_warns_and_still_works(module, name, cls, method):
+    with pytest.warns(BlackBullDeprecationWarning,
+                      match=rf'{name} is deprecated; use {cls.__name__}\.{method}\b.*BBD017') as caught:
+        function = getattr(module, name)
+    assert caught[0].filename == __file__
+    scenario = cls(steps=(), name='n')
+    text = scenario.to_json()
+    if method == 'to_json':
+        assert function(scenario) == text
+    else:
+        assert function(text) == scenario
+
+
 def _import_step_op():
     from blackbull.fault_injection import StepOp
 
@@ -149,7 +181,12 @@ def _import_send_bytes():
     from blackbull.fault_injection import SendBytes
 
 
-@pytest.mark.parametrize('do_import', [_import_step_op, _import_send_bytes])
+def _import_json_function():
+    from blackbull.fault_injection import scenario_h2_to_json
+
+
+@pytest.mark.parametrize('do_import', [_import_step_op, _import_send_bytes,
+                                       _import_json_function])
 def test_a_from_import_of_a_deprecated_name_warns_once_at_the_caller(do_import):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')

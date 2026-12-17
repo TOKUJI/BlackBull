@@ -16,7 +16,6 @@ import pytest
 from blackbull.fault_injection.catalogue.h2_differential import BROKEN_CLIENTS
 from blackbull.fault_injection.cli import EXIT_DIVERGED, EXIT_OK
 from blackbull.fault_injection.scenario_h1 import ReadResponse, Scenario, SendRawBytes
-from blackbull.fault_injection.scenario_h2_client import scenario_to_json
 
 from ._reference_peers import PEER_BUDGET
 from .test_h2_differential import _ok_app
@@ -61,7 +60,7 @@ async def test_oracle_against_a_reference_server(tmp_path, reports, nginx_peer, 
     from blackbull.testing.native import NativeTestServer
 
     scenario = tmp_path / f'{case}.jsonl'
-    scenario.write_text(scenario_to_json(BROKEN_CLIENTS[case].build()))
+    scenario.write_text(BROKEN_CLIENTS[case].build().to_json())
     host, port = {'nginx': nginx_peer, 'nghttpd': nghttpd_peer}[reference]
     junit = reports / f'oracle-h2-{case}-{reference}.xml'
     async with NativeTestServer(_ok_app()) as server:
