@@ -64,7 +64,17 @@ broker routing, never instead of it. The broker still delivers each PUBLISH to
 every subscribed MQTT client whether or not a handler matches. A handler that
 raises is isolated and logged — it never disturbs the broker or other handlers.
 
-Each tap receives its own copy of the message properties.
+Every matching tap receives the same `Message`. Its `properties` is a
+read-only snapshot taken when the PUBLISH is handed to the taps: assigning to
+it raises `TypeError`, and repeated properties (`user_properties`,
+`subscription_identifier`) are tuples. Copy before editing:
+
+```python
+@mqtt.on_message(topic='#')
+async def enrich(msg: Message):
+    properties = dict(msg.properties)
+    properties['user_properties'] = [*msg.properties.get('user_properties', ()), ('seen', '1')]
+```
 
 By default taps are dispatched on a **decoupled `TapActor`**: the connection
 hands each message off without waiting, so a slow tap can never back-pressure

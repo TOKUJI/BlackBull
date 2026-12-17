@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Iterable
 
 from ..actor import Actor, Message as ActorMessage
@@ -17,16 +19,34 @@ from .messages import MQTTPublish, topic_matches_filter
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TAP_QUEUE = 1024
+_NO_PROPERTIES: Mapping[str, Any] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
 class Message:
-    """Published message with tap-local properties."""
+    """A published message every matching tap shares.
+
+    ``properties`` is a read-only snapshot taken at construction: repeated
+    properties such as ``user_properties`` are tuples.  Copy to edit:
+    ``dict(msg.properties)``.
+    """
     topic: str
     payload: bytes
     qos: int = 0
     retain: bool = False
-    properties: dict = field(default_factory=dict)
+    properties: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        properties = self.properties
+        if not properties:
+            object.__setattr__(self, 'properties', _NO_PROPERTIES)
+            return
+        frozen = dict(properties)
+        for key, value in frozen.items():
+            if isinstance(value, list):  # repeated: subscription ids, user pairs
+                frozen[key] = tuple([tuple(item) if isinstance(item, list) else item
+                                     for item in value])
+        object.__setattr__(self, 'properties', MappingProxyType(frozen))
 
 
 @dataclass(frozen=True)
@@ -91,29 +111,28 @@ def compile_taps(handlers) -> list[Tap]:
 
 
 def _snapshot(message: Message | MQTTPublish) -> Message:
-    properties = message.properties
-    if properties:
-        properties = {key: value.copy() if isinstance(value, list) else value
-                      for key, value in properties.items()}
-    else:
-        properties = {}
-    return Message(message.topic, message.payload, message.qos, message.retain, properties)
+    if isinstance(message, Message):
+        return message
+    return Message(message.topic, message.payload, message.qos, message.retain,
+                   message.properties)
 
 
-async def run_taps(taps: Iterable[Tap], message: Message, *,
+async def run_taps(taps: Iterable[Tap], message: Message | MQTTPublish, *,
                    raise_exceptions: bool = False) -> None:
     """Isolate tap failures unless a test requests the first exception."""
     await _deliver(taps, message, raise_exceptions=raise_exceptions)
 
 
 async def _deliver(taps: Iterable[Tap], message: Message | MQTTPublish, *,
-                   raise_exceptions: bool = False, owner: int = -1) -> None:
-    for index, tap in enumerate(taps):
+                   raise_exceptions: bool = False) -> None:
+    view = None
+    for tap in taps:
         captures = tap.bind(message.topic)
         if captures is None:
             continue
+        if view is None:
+            view = _snapshot(message)
         try:
-            view = message if index == owner else _snapshot(message)
             if captures:
                 await tap.callback(view, **captures)
             else:
@@ -151,11 +170,8 @@ class TapActor(Actor):
         self._compiled_count = -1
         self._dropped = 0
 
-    def offer(self, message: Message) -> None:
+    def offer(self, message: Message | MQTTPublish) -> None:
         """Queue a snapshot without blocking. Drop the newest message on overflow."""
-        self._offer(message)
-
-    def _offer(self, message: Message | MQTTPublish) -> None:
         try:
             self._inbox.put_nowait(TapDeliver(message=_snapshot(message)))
         except asyncio.QueueFull:
@@ -177,8 +193,6 @@ class TapActor(Actor):
 
     async def _handle(self, msg: ActorMessage) -> None:
         if isinstance(msg, TapDeliver):
-            taps = self._current_taps()
-            # Only the last tap can take the queued snapshot without affecting another tap.
-            await _deliver(taps, msg.message, owner=len(taps) - 1)
+            await _deliver(self._current_taps(), msg.message)
         else:  # pragma: no cover - only TapDeliver is sent
             logger.debug('TapActor ignoring %s', type(msg).__name__)
