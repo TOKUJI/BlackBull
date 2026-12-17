@@ -6928,8 +6928,7 @@ by its class, with bytes as hex.  Inside a <code>match</code>, bytes are written
 {"op": "SendRawBytes", "data": "485454502f312e31203230", "byte_interval": 0.0}
 {"op": "CloseGracefully"}
 </code></pre></div>
-<p>Use <code>Scenario.to_json</code> / <code>from_json</code> on the HTTP/1.1 client side and the
-<code>scenario_*_to_json</code> / <code>scenario_*_from_json</code> pairs for the other three.
+<p>Every scenario class has <code>to_json()</code> and the classmethod <code>from_json()</code>.
 A file in the earlier per-vocabulary format (no <code>format</code> key) is refused;
 convert it with BlackBull 0.83 and <code>to_json(from_json(text))</code>.</p>
 <h2 id="running-scenarios-from-the-command-line">Running scenarios from the command line<a class="headerlink" href="#running-scenarios-from-the-command-line" title="Permanent link">&para;</a></h2>

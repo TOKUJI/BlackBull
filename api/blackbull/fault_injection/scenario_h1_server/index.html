@@ -3037,28 +3037,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#blackbull.fault_injection.scenario_h1_server.scenario_from_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        scenario_from_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.fault_injection.scenario_h1_server.scenario_to_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        scenario_to_json
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -6299,28 +6277,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#blackbull.fault_injection.scenario_h1_server.scenario_from_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        scenario_from_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.fault_injection.scenario_h1_server.scenario_to_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        scenario_to_json
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -6613,6 +6569,8 @@ client never sent that header; the verdict lands on
 
 
     <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="blackbull.fault_injection._scenario.JsonLines">JsonLines</span></code></p>
 
 
 
@@ -7006,47 +6964,6 @@ is almost certainly a typo in a scenario, and silently matching on a
 key nobody reads would hide it.</p>
 <p><code>header</code> takes <code>(name, value)</code>; pass <code>value=None</code> to match on
 presence alone.  <code>header_absent</code> takes a name.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h3 id="blackbull.fault_injection.scenario_h1_server.scenario_from_json" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">scenario_from_json</span><span class="p">(</span><span class="n">src</span><span class="p">)</span></code>
-
-<a href="#blackbull.fault_injection.scenario_h1_server.scenario_from_json" class="headerlink" title="Permanent link">&para;</a></h3>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Parse JSON Lines back to a <a class="autorefs autorefs-internal" title="ScenarioH1Server
-
-
-  
-      dataclass
-  " href="#blackbull.fault_injection.scenario_h1_server.ScenarioH1Server"><code>ScenarioH1Server</code></a>.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h3 id="blackbull.fault_injection.scenario_h1_server.scenario_to_json" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">scenario_to_json</span><span class="p">(</span><span class="n">scenario</span><span class="p">)</span></code>
-
-<a href="#blackbull.fault_injection.scenario_h1_server.scenario_to_json" class="headerlink" title="Permanent link">&para;</a></h3>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Serialise <em>scenario</em> to JSON Lines (one step per line).</p>
 
 
     </div>

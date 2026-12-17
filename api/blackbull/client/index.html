@@ -2516,28 +2516,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.Scenario.from_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        from_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.client.Scenario.to_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        to_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.Scenario.well_formed" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7349,28 +7327,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.Scenario.from_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        from_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.client.Scenario.to_json" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        to_json
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.Scenario.well_formed" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9162,6 +9118,8 @@ only if the caller can safely accept more data.</p>
 
 
     <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="blackbull.fault_injection._scenario.JsonLines">JsonLines</span></code></p>
 
 
 
@@ -9206,46 +9164,6 @@ only if the caller can safely accept more data.</p>
         <p>Decode every byte string into a runnable fuzz scenario, including empty input.</p>
 <p>Truncated input returns the completed steps. Abort discards remaining bytes;
 SEND payload lengths are uint16. This decoder must not raise on arbitrary input.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.client.Scenario.from_json" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">from_json</span><span class="p">(</span><span class="n">src</span><span class="p">)</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-classmethod"><code>classmethod</code></small>
-  </span>
-
-<a href="#blackbull.client.Scenario.from_json" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Parse what <a class="autorefs autorefs-internal" title="to_json()" href="../fault_injection/scenario_h1/#blackbull.fault_injection.scenario_h1.Scenario.to_json"><code>to_json</code></a> wrote.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.client.Scenario.to_json" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">to_json</span><span class="p">()</span></code>
-
-<a href="#blackbull.client.Scenario.to_json" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Serialise to JSON Lines (see <code>docs/guide/fault_injection.md</code>).</p>
 
 
     </div>
