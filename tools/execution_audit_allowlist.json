@@ -2,7 +2,6 @@
   "binding:blackbull/client/client.py:NegotiatedClient": "Return-type union for the negotiated client; consumed by static typing rather than the uninstrumented protocol loop.",
   "binding:blackbull/client/http2.py:_InboundFrame": "Private type union for frame annotations; the decoder dispatches on concrete frame classes at runtime.",
   "function:blackbull/client/http2.py:HTTP2Client._open_peer_stream": "Shared-core refusal hook for unsolicited peer streams; normal server push is registered through PUSH_PROMISE first.",
-  "function:blackbull/client/websocket.py:_WebSocketSession._send_close": "Abstract session hook; the H1 and H2 session implementations own the concrete close write.",
   "function:blackbull/extension.py:Extension.init_app": "Abstract extension registration contract; subclasses must supply their own implementation.",
   "function:blackbull/fault_injection/_scenario.py:_out": "Nested-byte scenario encoder fallback; built-in vocabularies do not currently select it. Retained pending a separate codec-scope decision.",
   "function:blackbull/fault_injection/_scenario.py:_FaultServer._connection": "Abstract fault-server connection factory; role-specific servers provide the concrete connection.",
