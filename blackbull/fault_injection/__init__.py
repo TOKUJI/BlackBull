@@ -38,8 +38,8 @@ from .h1_server import (
     H1FaultServerError,
 )
 # Role-qualified names: ``H1S`` is HTTP/1.1 server-side, ``H2``/``H2S`` HTTP/2
-# server-side, ``H2C`` HTTP/2 client-side; unprefixed ``Abort``/``Sleep`` are
-# the HTTP/1.1 client's.  The transport steps are one class under every name.
+# server-side, ``H2C`` HTTP/2 client-side (a role, not RFC 9113 §3.1's ``h2c``
+# upgrade token); unprefixed ``Abort``/``Sleep`` are the HTTP/1.1 client's.  The transport steps are one class under every name.
 from .scenario_h1_server import (
     Abort as H1SAbort,
     EndChunkedBody as H1SEndChunkedBody,
@@ -56,8 +56,6 @@ from .scenario_h1_server import (
     SendRawBytes as H1SSendRawBytes,
     Sleep as H1SSleep,
     WaitForRequest,
-    scenario_from_json as scenario_h1_server_from_json,
-    scenario_to_json as scenario_h1_server_to_json,
 )
 # H2C denotes client scenarios; unprefixed names remain HTTP/1.1 client names.
 from .scenario_h2_client import (
@@ -75,8 +73,6 @@ from .scenario_h2_client import (
     SendFrame as H2CSendFrame,
     SendPreface as H2CSendPreface,
     Sleep as H2CSleep,
-    scenario_from_json as scenario_h2_client_from_json,
-    scenario_to_json as scenario_h2_client_to_json,
 )
 from .h2_server import (
     CLIENT_PREFACE,
@@ -96,8 +92,6 @@ from .scenario_h2 import (
     Sleep as H2Sleep,
     WaitForClientFrame,
     frame_matches,
-    scenario_from_json as scenario_h2_from_json,
-    scenario_to_json as scenario_h2_to_json,
 )
 
 # H2S denotes HTTP/2 server scenarios; H2 aliases remain supported.
@@ -187,12 +181,6 @@ __all__ = [
     "make_self_signed_h2_context",
     "normalize_response",
     "run_scenario",
-    "scenario_h1_server_from_json",
-    "scenario_h1_server_to_json",
-    "scenario_h2_client_from_json",
-    "scenario_h2_client_to_json",
-    "scenario_h2_from_json",
-    "scenario_h2_to_json",
     "serialize_frame",
 ]
 
@@ -202,6 +190,13 @@ _DEPRECATED_SPELLINGS = {
     'SendBytes': ('H1CSendRawBytes', H1CSendRawBytes),
     'H2CSendBytes': ('H2CSendRawBytes', H2CSendRawBytes),
 }
+
+#: Deprecated free functions (BBD017): name -> (scenario class, method).
+_DEPRECATED_JSON = {
+    f'scenario_{tag}_{method}': (cls, method)
+    for tag, cls in (('h1_server', ScenarioH1Server), ('h2', ScenarioH2),
+                     ('h2_client', ScenarioH2Client))
+    for method in ('to_json', 'from_json')}
 
 
 # Unannotated: see tests/unit/test_deprecated_send_bytes_spellings.py::test_the_warning_is_attributed_to_the_callers_line.
@@ -213,6 +208,8 @@ def __getattr__(name):
         replacement, step = _DEPRECATED_SPELLINGS[name]
         _warn_deprecated('BBD005', f'{__name__}.{name}', replacement)
         return step
+    if name in _DEPRECATED_JSON:
+        return _scenario._deprecated_json(__name__, name, *_DEPRECATED_JSON[name])
     if name in _scenario._STEP_OPS:
         return _scenario._deprecated_step_op(name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

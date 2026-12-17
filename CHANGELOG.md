@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Deprecated
+
+- The fault-injection `scenario_*_to_json` / `scenario_*_from_json` functions
+  warn on access and are removed no earlier than 2027-12-17; every scenario
+  class now has `to_json()` and the classmethod `from_json()` (BBD017, BLA-403).
+
 ### Changed
 
 - `WebSocketClient` and `WebSocketH2Client` now both return one

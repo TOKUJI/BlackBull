@@ -17,7 +17,6 @@ from blackbull.fault_injection.scenario_h1 import (
 from blackbull.fault_injection.scenario_h2_client import (
     ScenarioH2Client, SendFrame, SendHeaders, SendPreface, WaitForServerFrame,
 )
-from blackbull.fault_injection.scenario_h2_client import scenario_to_json as h2_to_json
 from blackbull.protocol.frame_types import FrameTypes
 from blackbull.testing.native import NativeTestServer
 
@@ -52,7 +51,7 @@ def _h2(tmp_path, *, read: bool = True):
     if read:
         steps.append(WaitForServerFrame(match={'type': 'HEADERS', 'stream_id': 1}, timeout=5.0))
     path = tmp_path / 'h2.jsonl'
-    path.write_text(h2_to_json(ScenarioH2Client(name='get', steps=tuple(steps))))
+    path.write_text(ScenarioH2Client(name='get', steps=tuple(steps)).to_json())
     return path
 
 

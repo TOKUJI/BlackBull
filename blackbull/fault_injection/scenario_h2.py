@@ -106,7 +106,7 @@ Step = H2Step
 
 
 @dataclass(frozen=True)
-class ScenarioH2:
+class ScenarioH2(_scenario.JsonLines):
     """Sequence of steps a programmable H2 server walks per connection.
 
     Two control knobs sit outside the step list because they apply to
@@ -534,16 +534,6 @@ def serialize_frame(frame) -> bytes:
 SendFrame._codecs = {'frame': (_frame_to_dict, _frame_from_dict)}
 
 
-def scenario_to_json(scenario: ScenarioH2) -> str:
-    """Serialise JSON Lines; the HEADER line carries send_preface and initial_settings."""
-    return _scenario.to_json(scenario)
-
-
-def scenario_from_json(src: str) -> ScenarioH2:
-    """Parse JSON Lines back to a [`ScenarioH2`][]."""
-    return _scenario.from_json(ScenarioH2, src)
-
-
 __all__ = [
     'Abort',
     'CloseGracefully',
@@ -559,8 +549,6 @@ __all__ = [
     'WaitForClientFrame',
     'frame_matches',
     'frame_bytes',
-    'scenario_from_json',
-    'scenario_to_json',
     'serialize_frame',
 ]
 
@@ -568,4 +556,7 @@ __all__ = [
 def __getattr__(name):
     if name == 'StepOpH2':
         return _scenario._deprecated_step_op(name)
+    if name in ('scenario_to_json', 'scenario_from_json'):
+        return _scenario._deprecated_json(__name__, name, ScenarioH2,
+                                          name.removeprefix('scenario_'))
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

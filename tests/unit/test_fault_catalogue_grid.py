@@ -52,30 +52,12 @@ class TestTheGridIsComplete:
 
     def test_every_case_round_trips_through_json(self):
         """A scenario is data — the property the whole toolkit rests on."""
-        from blackbull.fault_injection import (
-            scenario_h1_server_from_json, scenario_h1_server_to_json,
-            scenario_h2_client_from_json, scenario_h2_client_to_json,
-            scenario_h2_from_json, scenario_h2_to_json,
-        )
-        from blackbull.fault_injection.scenario_h1 import (
-            scenario_from_json as h1c_from_json,
-            scenario_to_json as h1c_to_json,
-        )
         from blackbull.fault_injection.catalogue import CATALOGUES
 
-        codecs = {
-            'h1_client': (h1c_to_json, h1c_from_json),
-            'h1_server': (scenario_h1_server_to_json,
-                          scenario_h1_server_from_json),
-            'h2_client': (scenario_h2_client_to_json,
-                          scenario_h2_client_from_json),
-            'h2_server': (scenario_h2_to_json, scenario_h2_from_json),
-        }
         for cell, cases in CATALOGUES.items():
-            to_json, from_json = codecs[cell]
             for name, build in cases.items():
                 original = build()
-                assert from_json(to_json(original)) == original, \
+                assert type(original).from_json(original.to_json()) == original, \
                     f'{cell}.{name} did not survive a JSON round trip'
 
 

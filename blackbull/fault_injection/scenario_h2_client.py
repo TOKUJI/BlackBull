@@ -138,7 +138,7 @@ Step = (SendPreface | SendFrame | SendHeaders | SendRawBytes | Sleep
 
 
 @dataclass(frozen=True)
-class ScenarioH2Client:
+class ScenarioH2Client(_scenario.JsonLines):
     """An ordered sequence of steps, plus a name for parametrisation."""
     steps: tuple[Step, ...] = ()
     name: str = ''
@@ -187,16 +187,6 @@ class ScenarioH2ClientResult:
     peer_closed: bool = False
 
 
-def scenario_to_json(scenario: ScenarioH2Client) -> str:
-    """Serialise to JSON Lines, name on the first ``HEADER`` line."""
-    return _scenario.to_json(scenario)
-
-
-def scenario_from_json(src: str) -> ScenarioH2Client:
-    """Parse JSON Lines back to a [`ScenarioH2Client`][]."""
-    return _scenario.from_json(ScenarioH2Client, src)
-
-
 # ``SendRawBytes`` is the canonical spelling in all four scenario
 # vocabularies; ``SendBytes`` is the deprecated client-side one.
 
@@ -211,4 +201,7 @@ def __getattr__(name):
         return SendRawBytes
     if name == 'StepOpH2Client':
         return _scenario._deprecated_step_op(name)
+    if name in ('scenario_to_json', 'scenario_from_json'):
+        return _scenario._deprecated_json(__name__, name, ScenarioH2Client,
+                                          name.removeprefix('scenario_'))
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

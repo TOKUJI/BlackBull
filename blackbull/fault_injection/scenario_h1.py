@@ -44,7 +44,7 @@ Step = Union[SendRawBytes, Sleep, ReadResponse, Abort, HalfClose,
 
 
 @dataclass(frozen=True)
-class Scenario:
+class Scenario(_scenario.JsonLines):
     """A sequence of steps the executor walks against one connection."""
     steps: tuple[Step, ...]
     #: For test parametrisation and reporting, as the other three scenario
@@ -66,15 +66,6 @@ class Scenario:
         """
         return cls(steps=(SendRawBytes(data=raw_request),
                           ReadResponse(timeout=response_timeout)))
-
-    def to_json(self) -> str:
-        """Serialise to JSON Lines (see ``docs/guide/fault_injection.md``)."""
-        return _scenario.to_json(self)
-
-    @classmethod
-    def from_json(cls, src: str) -> 'Scenario':
-        """Parse what [`to_json`][Scenario.to_json] wrote."""
-        return _scenario.from_json(cls, src)
 
     # ------------------------------------------------------------------
     # Bytes ↔ scenario — total decoder for atheris
@@ -238,23 +229,12 @@ def response_matches(response, match: dict) -> bool:
     return True
 
 
-def scenario_to_json(scenario: Scenario) -> str:
-    return scenario.to_json()
-
-
-def scenario_from_json(src: str) -> Scenario:
-    """Parse what [`Scenario.to_json`][] produced.  Twin of the other three."""
-    return Scenario.from_json(src)
-
-
 __all__ = [
     'Abort',
     'ExpectResponse',
     'HalfClose',
     'WaitForResponse',
     'response_matches',
-    'scenario_from_json',
-    'scenario_to_json',
     'ReadResponse',
     'Scenario',
     'ScenarioResult',
@@ -276,4 +256,7 @@ def __getattr__(name):
         return SendRawBytes
     if name == 'StepOp':
         return _scenario._deprecated_step_op(name)
+    if name in ('scenario_to_json', 'scenario_from_json'):
+        return _scenario._deprecated_json(__name__, name, Scenario,
+                                          name.removeprefix('scenario_'))
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

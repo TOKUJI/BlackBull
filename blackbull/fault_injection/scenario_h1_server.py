@@ -143,7 +143,7 @@ Step = (WaitForRequest | ExpectRequest | SendStatusLine | SendHeader | EndHeader
 
 
 @dataclass(frozen=True)
-class ScenarioH1Server:
+class ScenarioH1Server(_scenario.JsonLines):
     """An ordered sequence of steps, plus a name for test parametrisation."""
     steps: tuple[Step, ...] = ()
     name: str = ''
@@ -247,17 +247,10 @@ class ScenarioH1ServerResult:
     half_closed: bool = False
 
 
-def scenario_to_json(scenario: ScenarioH1Server) -> str:
-    """Serialise *scenario* to JSON Lines (one step per line)."""
-    return _scenario.to_json(scenario)
-
-
-def scenario_from_json(src: str) -> ScenarioH1Server:
-    """Parse JSON Lines back to a [`ScenarioH1Server`][]."""
-    return _scenario.from_json(ScenarioH1Server, src)
-
-
 def __getattr__(name):
     if name == 'StepOpH1Server':
         return _scenario._deprecated_step_op(name)
+    if name in ('scenario_to_json', 'scenario_from_json'):
+        return _scenario._deprecated_json(__name__, name, ScenarioH1Server,
+                                          name.removeprefix('scenario_'))
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

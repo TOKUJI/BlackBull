@@ -21,6 +21,11 @@ because which cell you need depends on which side you are testing:
 | **gRPC** | — | ⚠ transport only, via `H2FaultServer` |
 | **MQTT** | — | — out of scope |
 
+Role prefixes tell same-named steps apart: `H1S` and `H2S` (or `H2`) for a
+server, `H2C` for an HTTP/2 client; HTTP/1.1 client steps are mostly
+unprefixed. `H2C` names that role only; it is not the `h2c` upgrade token
+that RFC 9113 §3.1 deprecates.
+
 * **Broken client → your server** drives a target server through
   slowloris-style misbehaviour: on HTTP/1.1 trickled bytes, partial
   headers, mid-request idle, abrupt RST; on HTTP/2 a preface that never
@@ -485,8 +490,7 @@ by its class, with bytes as hex.  Inside a `match`, bytes are written as
 {"op": "CloseGracefully"}
 ```
 
-Use `Scenario.to_json` / `from_json` on the HTTP/1.1 client side and the
-`scenario_*_to_json` / `scenario_*_from_json` pairs for the other three.
+Every scenario class has `to_json()` and the classmethod `from_json()`.
 A file in the earlier per-vocabulary format (no `format` key) is refused;
 convert it with BlackBull 0.83 and `to_json(from_json(text))`.
 

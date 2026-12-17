@@ -40,7 +40,7 @@ _GOAWAY = GoAway(length=10, type_=FrameTypes.GOAWAY, flags=0, stream_id=0,
 
 #: (to_json, from_json, a scenario using every step its vocabulary has)
 EVERY_STEP = {
-    'h1c': (lambda s: s.to_json(), h1c.Scenario.from_json, h1c.Scenario(
+    'h1c': (h1c.Scenario.to_json, h1c.Scenario.from_json, h1c.Scenario(
         name='h1c', steps=(
             h1c.SendRawBytes(b'GET / HTTP/1.1\r\n\r\n', byte_interval=0.05),
             h1c.Sleep(0.25), h1c.ReadResponse(timeout=2.0), h1c.HalfClose(),
@@ -48,7 +48,7 @@ EVERY_STEP = {
                                 timeout=1.5),
             h1c.ExpectResponse(match={'body_contains': b'\xffok'}, timeout=1.0),
             h1c.Abort()))),
-    'h1s': (h1s.scenario_to_json, h1s.scenario_from_json, h1s.ScenarioH1Server(
+    'h1s': (h1s.ScenarioH1Server.to_json, h1s.ScenarioH1Server.from_json, h1s.ScenarioH1Server(
         name='h1s', steps=(
             h1s.WaitForRequest(match={'method': 'POST',
                                       'header': ('expect', None)}, timeout=2.0),
@@ -62,7 +62,7 @@ EVERY_STEP = {
             h1s.SendRawBytes(b'\x00\xff', byte_interval=0.2),
             h1s.Sleep(0.5), h1s.HalfClose(), h1s.CloseGracefully(),
             h1s.Abort()))),
-    'h2s': (h2s.scenario_to_json, h2s.scenario_from_json, h2s.ScenarioH2(
+    'h2s': (h2s.ScenarioH2.to_json, h2s.ScenarioH2.from_json, h2s.ScenarioH2(
         name='h2s', send_preface=False, initial_settings=((4, 0), (5, 16383)),
         steps=(
             h2s.SendFrame(_PING), h2s.SendFrame(_GOAWAY, declared_length=99),
@@ -73,7 +73,7 @@ EVERY_STEP = {
             h2s.ExpectClientFrame(match={'type': 'SETTINGS'}, timeout=1.0),
             h2s.Sleep(0.5), h2s.HalfClose(),
             h2s.CloseGracefully(error_code=1, last_stream_id=3), h2s.Abort()))),
-    'h2c': (h2c.scenario_to_json, h2c.scenario_from_json, h2c.ScenarioH2Client(
+    'h2c': (h2c.ScenarioH2Client.to_json, h2c.ScenarioH2Client.from_json, h2c.ScenarioH2Client(
         name='h2c', steps=(
             h2c.SendPreface(),
             h2c.SendFrame(FrameTypes.SETTINGS, flags=1, stream_id=0,
@@ -131,7 +131,7 @@ def test_the_format_is_one_shape_for_every_vocabulary():
     """Named by class, bytes as hex, the version on the header line."""
     scenario = h1s.ScenarioH1Server(name='n', steps=(
         h1s.SendRawBytes(b'\x00\xff'), h1s.WaitForRequest(timeout=1.0)))
-    assert h1s.scenario_to_json(scenario).splitlines() == [
+    assert scenario.to_json().splitlines() == [
         '{"op": "HEADER", "format": 2, "name": "n"}',
         '{"op": "SendRawBytes", "data": "00ff", "byte_interval": 0.0}',
         '{"op": "WaitForRequest", "match": {}, "timeout": 1.0}',
@@ -152,7 +152,7 @@ def test_a_step_from_another_vocabulary_is_refused(cell):
 
 def test_an_unknown_format_version_is_refused():
     with pytest.raises(ValueError, match='format 3'):
-        h1s.scenario_from_json('{"op": "HEADER", "format": 3, "name": ""}')
+        h1s.ScenarioH1Server.from_json('{"op": "HEADER", "format": 3, "name": ""}')
 
 
 # ---------------------------------------------------------------------------
@@ -817,7 +817,7 @@ def test_a_match_keeps_its_tuples_and_lists_through_json():
     scenario = h2s.ScenarioH2(steps=(
         h2s.WaitForClientFrame(match={'flags_set': ('ACK',)}),
         h2s.ExpectClientFrame(match={'flags_unset': ['END_STREAM']})))
-    assert h2s.scenario_from_json(h2s.scenario_to_json(scenario)) == scenario
+    assert h2s.ScenarioH2.from_json(scenario.to_json()) == scenario
 
 
 @pytest.mark.parametrize('match', ['{"x": {"hex": "zz"}}', '[1, 2]', '{"x": {"hex": 5}}'])
