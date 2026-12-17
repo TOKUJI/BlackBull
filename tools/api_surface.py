@@ -58,20 +58,6 @@ _PR_APPROVALS = {
         'blackbull.fault_injection.StepOpH2: Public object was removed':
         '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
     },
-    729: {
-        'blackbull.fault_injection.scenario_h1_server_from_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-        'blackbull.fault_injection.scenario_h1_server_to_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-        'blackbull.fault_injection.scenario_h2_client_from_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-        'blackbull.fault_injection.scenario_h2_client_to_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-        'blackbull.fault_injection.scenario_h2_from_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-        'blackbull.fault_injection.scenario_h2_to_json: Public object was removed':
-        '0.85.0 (BLA-403): deprecated (BBD017); still importable with a warning',
-    },
 }
 
 
