@@ -38,8 +38,8 @@ from .h1_server import (
     H1FaultServerError,
 )
 # Role-qualified names: ``H1S`` is HTTP/1.1 server-side, ``H2``/``H2S`` HTTP/2
-# server-side, ``H2C`` HTTP/2 client-side; unprefixed ``Abort``/``Sleep`` are
-# the HTTP/1.1 client's.  The transport steps are one class under every name.
+# server-side, ``H2C`` HTTP/2 client-side (a role, not RFC 9113 §3.1's ``h2c``
+# upgrade token); unprefixed ``Abort``/``Sleep`` are the HTTP/1.1 client's.  The transport steps are one class under every name.
 from .scenario_h1_server import (
     Abort as H1SAbort,
     EndChunkedBody as H1SEndChunkedBody,

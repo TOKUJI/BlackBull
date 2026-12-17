@@ -3,7 +3,10 @@
 BlackBull speaks HTTP/2 natively.  ALPN negotiates `h2` on the
 same TLS listener that serves HTTP/1.1; cleartext h2c is detected
 on first preface bytes (no separate port required, no upgrade
-dance).  This page covers what the framework does with HTTP/2's
+dance).  In these docs *h2c* means cleartext HTTP/2 with prior knowledge
+(RFC 9113 §3.3), as in curl and nghttp2. It is not an ALPN identifier, and
+BlackBull does not implement the `h2c` Upgrade token or `HTTP2-Settings`,
+both deprecated by RFC 9113 §3.1.  This page covers what the framework does with HTTP/2's
 extra knobs and what your app code can do with them.
 
 ## Activating HTTP/2
