@@ -167,10 +167,9 @@ def test_every_free_json_function_warns_and_still_works(module, name, cls, metho
     assert caught[0].filename == __file__
     scenario = cls(steps=(), name='n')
     text = scenario.to_json()
-    if method == 'to_json':
-        assert function(scenario) == text
-    else:
-        assert function(text) == scenario
+    argument, result = ((scenario, text) if method == 'to_json' else (text, scenario))
+    keyword = 'scenario' if method == 'to_json' else 'src'
+    assert function(argument) == function(**{keyword: argument}) == result
 
 
 def _import_step_op():

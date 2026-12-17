@@ -282,10 +282,15 @@ def _decoder(hint):
 _STEP_OPS: dict[str, type] = {}
 
 
+def _to_json(scenario) -> str:
+    return scenario.to_json()
+
+
 def _deprecated_json(module: str, name: str, cls, method: str):
     _warn_deprecated('BBD017', f'{module}.{name}', f'{cls.__name__}.{method}',
                      stacklevel=None)
-    return getattr(cls, method)
+    # Callable as the free function was: ``scenario=`` and ``src=`` included.
+    return cls.from_json if method == 'from_json' else _to_json
 
 
 def _deprecated_step_op(name):
