@@ -37,7 +37,9 @@ metadata; reinstall an editable checkout after changing that version.
   `event['text']` / `event['bytes']` and `payload` become the returned value;
   a `websocket.disconnect` event or a `CLOSE` tuple becomes
   `except WebSocketDisconnect as closed: closed.code`;
-  `receive(timeout=t)` becomes `async with asyncio.timeout(t): await receive()`.
+  `receive(timeout=t)` becomes `async with asyncio.timeout(t): await receive()`;
+  `send_text(text=...)` becomes `send_text(data=...)`. Sessions are built by
+  the two clients; the constructor changed.
   The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
   `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
 

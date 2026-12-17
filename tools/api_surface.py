@@ -58,6 +58,26 @@ _PR_APPROVALS = {
         'blackbull.fault_injection.StepOpH2: Public object was removed':
         '0.84.0 (BLA-584): deprecated (BBD016); still importable with a warning',
     },
+    730: {
+        'blackbull.client.WebSocketH2Session: Public object was removed':
+        '0.85.0 (BLA-556): deprecated (BBD018); still importable with a warning',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession: Base class was removed':
+        '0.85.0 (BLA-556): its private bases merged into the one session class',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.__init__(raw_writer): Parameter was removed':
+        '0.85.0 (BLA-556): sessions are built by WebSocketClient and WebSocketH2Client',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.__init__(subprotocol): Parameter kind was changed':
+        '0.85.0 (BLA-556): sessions are built by WebSocketClient and WebSocketH2Client',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.__init__(max_frame_payload): Parameter was removed':
+        '0.85.0 (BLA-556): sessions are built by WebSocketClient and WebSocketH2Client',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.__init__(max_message_size): Parameter was removed':
+        '0.85.0 (BLA-556): sessions are built by WebSocketClient and WebSocketH2Client',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.__init__(release): Parameter was added as required':
+        '0.85.0 (BLA-556): sessions are built by WebSocketClient and WebSocketH2Client',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.send_text(text): Parameter was removed':
+        '0.85.0 (BLA-556): the server WebSocket.send_text parameter name, data',
+        'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.send_text(data): Parameter was added as required':
+        '0.85.0 (BLA-556): the server WebSocket.send_text parameter name, data',
+    },
 }
 
 
