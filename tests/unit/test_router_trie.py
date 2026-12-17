@@ -412,3 +412,13 @@ def test_router_cache_strategy_is_swappable():
     key = ('/ping', HTTPMethod.GET, Scheme.http)
     assert router[key] is not None
     assert len(router._cache) == 0
+
+
+def test_allowed_methods_exclude_rejected_converters():
+    trie = _RouteTrie()
+    trie.insert('/items/{n:int}', (HTTPMethod.GET,), Scheme.http, _handler)
+    trie.insert('/items/{name}', (HTTPMethod.POST,), Scheme.http, _handler)
+    for method in (HTTPMethod.GET, HTTPMethod.PUT):
+        handler, _, allowed = trie.lookup('/items/+5', method, Scheme.http)
+        assert handler is None
+        assert allowed == {HTTPMethod.POST}

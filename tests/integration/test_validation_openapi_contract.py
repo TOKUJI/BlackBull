@@ -61,6 +61,10 @@ def _app():
     async def typed(n: int):
         return {'ok': True}
 
+    @app.route(path='/decimal/{x}')
+    async def decimal(x: float):
+        return {'ok': True}
+
     return app
 
 
@@ -109,29 +113,20 @@ FLOATS = [('1.5', True), ('-2', True), ('1e3', True), ('2.5E-1', True), ('nan', 
           ('inf', False), ('1e999', False), ('1_0.5', False), (' 2', False), ('.5', False)]
 
 
-async def _statuses(client, raw_int: str, raw_float: str) -> dict[str, int]:
-    form = f'n=1&x={quote(raw_float)}' if raw_int == '1' else f'n={quote(raw_int)}'
-    return {
-        'query': (await client.request(
-            'GET', f'/query?n={quote(raw_int)}&x={quote(raw_float)}')).status,
-        'bare': (await client.request('GET', f'/bare/{quote(raw_int)}')).status,
-        'typed': (await client.request('GET', f'/typed/{quote(raw_int)}')).status,
-        'form': (await client.request(
-            'POST', '/form', body=form.encode(),
-            headers=[(b'content-type', b'application/x-www-form-urlencoded')])).status,
-    }
-
-
 @pytest.mark.parametrize('client_cls', [HTTP1Client, HTTP2Client])
 async def test_every_text_input_reads_numbers_alike(client_cls):
     async with (served(_app()) as server,
                 client_cls('127.0.0.1', server.server.port) as client):
-        for raw, ok in INTEGERS:
-            got = await _statuses(client, raw, '0')
-            if raw == '':
-                got.pop('bare'), got.pop('typed')  # an empty segment routes nowhere
-            assert all((status == 200) == ok for status in got.values()), (raw, got)
-        for raw, ok in FLOATS:
-            got = await _statuses(client, '1', raw)
-            del got['bare'], got['typed']
-            assert all((status == 200) == ok for status in got.values()), (raw, got)
+        for key, cases, paths in [('n', INTEGERS, ('bare', 'typed')), ('x', FLOATS, ('decimal',))]:
+            for raw, ok in cases:
+                value = quote(raw)
+                fields = f'n={value}' if key == 'n' else f'n=1&x={value}'
+                query = await client.request('GET', f'/query?{fields}')
+                assert query.status == (200 if ok else 400), fields
+                form = await client.request(
+                    'POST', '/form', body=fields.encode(),
+                    headers=[(b'content-type', b'application/x-www-form-urlencoded')])
+                assert form.status == (200 if ok else 422), fields
+                for path in paths:
+                    response = await client.request('GET', f'/{path}/{value}')
+                    assert response.status == (200 if ok else 404), (path, raw)

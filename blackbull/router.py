@@ -77,20 +77,6 @@ _NO_METHODS: frozenset = frozenset()
 
 
 # ---------------------------------------------------------------------------
-# Module-level route-matching helpers (reused by Router and _RouteTrie)
-# ---------------------------------------------------------------------------
-
-def _route_scheme_matches(key_scheme: 'Scheme', registered_scheme) -> bool:
-    if isinstance(registered_scheme, _AnyScheme):
-        return True
-    return key_scheme in registered_scheme
-
-
-def _route_method_matches(key_method, registered_methods: tuple) -> bool:
-    return key_method in registered_methods
-
-
-# ---------------------------------------------------------------------------
 # Routing trie — O(path-depth) lookup for string-path routes
 # ---------------------------------------------------------------------------
 
@@ -170,7 +156,7 @@ class _RouteTrie:
         if node is not None:
             hit = self._match_entries(node.entries, (), method, scheme)
             if hit is not None:
-                return (hit[0], hit[1], _NO_METHODS)
+                return hit
 
         # For a canonical path, split()'s only empty segment is the leading
         # one, stepped over via *start* — so the filtering listcomp is skipped.
@@ -182,7 +168,7 @@ class _RouteTrie:
             start = 1 if path[0] == '/' else 0
         n = len(segments)
 
-        # On a miss, collect allowed methods via the recursive walk.
+        allowed = None
         node = self.root
         idx = start
         caps: tuple = ()
@@ -192,7 +178,10 @@ class _RouteTrie:
             if idx == n:
                 hit = match_entries(node.entries, caps, method, scheme)
                 if hit is not None:
-                    return (hit[0], hit[1], _NO_METHODS)
+                    return hit
+                if allowed is None:
+                    allowed = set()
+                self._collect_allowed(node.entries, caps, method, scheme, allowed)
             else:
                 seg = segments[idx]
                 child = node.children.get(seg)
@@ -230,12 +219,12 @@ class _RouteTrie:
                 break
             node, idx, caps = stack.pop()
 
-        return self._lookup(self.root, segments, start, [], method, scheme)
+        return (None, {}, allowed or _NO_METHODS)
 
     @staticmethod
     def _match_entries(entries: list, caps: tuple, method: Any, scheme: Any):
         """First entry whose method, scheme, and converters all accept →
-        (handler, params); None when nothing at this terminal matches."""
+        (handler, params, no allowed methods); None when nothing at this terminal matches."""
         for ms, ss, handler, param_specs in entries:
             if method not in ms:
                 continue
@@ -252,56 +241,21 @@ class _RouteTrie:
                               for j, (name, conv, _) in enumerate(param_specs)}
             except (ValueError, TypeError):
                 continue
-            return (handler, params)
+            return (handler, params, _NO_METHODS)
         return None
 
-    def _lookup(self, node: _TrieNode, segments: list, idx: int,
-                raw_caps: list, method: Any, scheme: Any) -> tuple:
-        """Recursive walk, most specific child first: static > param > wildcard."""
-        if idx == len(segments):
-            allowed: set = set()
-            for (ms, ss, handler, param_specs) in node.entries:
-                if not _route_scheme_matches(scheme, ss):
-                    continue
-                try:
-                    params = {name: conv(raw_caps[j])
-                              for j, (name, conv, _) in enumerate(param_specs)}
-                except (ValueError, TypeError):
-                    continue  # converter rejected this segment value
-                allowed.update(ms)
-                if _route_method_matches(method, ms):
-                    return (handler, params, set())
-            return (None, {}, allowed)
-
-        seg = segments[idx]
-        allowed_all: set = set()
-
-        if seg in node.children:
-            h, p, a = self._lookup(
-                node.children[seg], segments, idx + 1, raw_caps, method, scheme
-            )
-            if h is not None:
-                return (h, p, set())
-            allowed_all.update(a)
-
-        if node.param_child is not None:
-            h, p, a = self._lookup(
-                node.param_child, segments, idx + 1, raw_caps + [seg], method, scheme
-            )
-            if h is not None:
-                return (h, p, set())
-            allowed_all.update(a)
-
-        if node.wildcard_child is not None:
-            rest = '/'.join(segments[idx:])
-            h, p, a = self._lookup(
-                node.wildcard_child, segments, len(segments), raw_caps + [rest], method, scheme
-            )
-            if h is not None:
-                return (h, p, set())
-            allowed_all.update(a)
-
-        return (None, {}, allowed_all)
+    @staticmethod
+    def _collect_allowed(entries: list, caps: tuple, method, scheme, allowed: set) -> None:
+        for methods, schemes, _, specs in entries:
+            # The requested method already failed conversion in _match_entries.
+            if method in methods or not (isinstance(schemes, _AnyScheme) or scheme in schemes):
+                continue
+            try:
+                for j, (_, convert, _) in enumerate(specs):
+                    convert(caps[j])
+            except (ValueError, TypeError):
+                continue
+            allowed.update(methods)
 
 
 class ConfigurationError(Exception):
