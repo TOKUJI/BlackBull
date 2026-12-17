@@ -573,29 +573,8 @@ class BlackBull(EventHooks):
 
         try:
             function = self._router[(path, method, Scheme.http)]
-        except MethodNotApplicable as e:
-            allowed = e.allowed_methods
-            if ('GET' in allowed and 'HEAD' not in allowed
-                    and getattr(conn._receive, '_head_fallback', False) is True):
-                allowed += _IMPLICIT_HEAD
-            if _DEBUG:
-                self._logger.debug("%s: path=%r method=%r allowed=%r",
-                             HTTPStatus.METHOD_NOT_ALLOWED.phrase, path, method, allowed)
-            conn.state.update({
-                'error_status': HTTPStatus.METHOD_NOT_ALLOWED,
-                'allowed_methods': allowed,
-            })
-            handler = self._error_router[HTTPStatus.METHOD_NOT_ALLOWED]
-            if handler is not None:
-                await handler(conn, receive, send)
-            return
-        except PathNotRegistered:
-            if _DEBUG:
-                self._logger.debug("%s: path=%r", HTTPStatus.NOT_FOUND.phrase, path)
-            conn.state['error_status'] = HTTPStatus.NOT_FOUND
-            handler = self._error_router[HTTPStatus.NOT_FOUND]
-            if handler is not None:
-                await handler(conn, receive, send)
+        except (MethodNotApplicable, PathNotRegistered) as miss:
+            await self._answer_miss(conn, receive, send, path, method, miss)
             return
 
         # Per-route hooks, applied uniformly: this block names no method and no
@@ -897,6 +876,28 @@ class BlackBull(EventHooks):
                 continue
             return False
         return True
+
+    async def _answer_miss(self, conn, receive, send, path, method, miss) -> None:
+        """Render the routing miss: 501 for a method this app does not recognize
+        (RFC 9110 §9.1), else 405 with Allow, else 404."""
+        state = conn.state
+        if not self._router.recognizes(method):
+            status = HTTPStatus.NOT_IMPLEMENTED
+        elif isinstance(miss, MethodNotApplicable):
+            status = HTTPStatus.METHOD_NOT_ALLOWED
+            allowed = miss.allowed_methods
+            if ('GET' in allowed and 'HEAD' not in allowed
+                    and getattr(conn._receive, '_head_fallback', False) is True):
+                allowed += _IMPLICIT_HEAD
+            state['allowed_methods'] = allowed
+        else:
+            status = HTTPStatus.NOT_FOUND
+        if _DEBUG:
+            self._logger.debug("%s: path=%r method=%r", status.phrase, path, method)
+        state['error_status'] = status
+        handler = self._error_router[status]
+        if handler is not None:
+            await handler(conn, receive, send)
 
     def _static_miss(self):
         async def _static_not_found(conn, receive, send):

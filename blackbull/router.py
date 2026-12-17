@@ -5,7 +5,7 @@ Handler and middleware contracts are in docs/guide/routing.md.
 """
 from collections import OrderedDict
 from collections.abc import Iterable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
@@ -949,7 +949,18 @@ def _binder(plan: tuple, has_query: bool, fn):
     return checked
 
 
-async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack) -> dict:
+_NO_TEARDOWN = nullcontext()
+
+
+def _teardown_scope(depends_plan: tuple):
+    """The per-request context factory: an AsyncExitStack when a provider
+    needs teardown (an async generator), else one shared no-op context."""
+    if any(dep._kind == Depends._ASYNC_GEN for _, dep in depends_plan):
+        return AsyncExitStack
+    return lambda: _NO_TEARDOWN
+
+
+async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | None) -> dict:
     cache: dict = {}
     for name, dep in depends_plan:
         kwargs[name] = await _resolve_depends(dep, stack, cache)
@@ -993,6 +1004,7 @@ def _adapt_websocket_handler(fn, path: str = ''):
         return _ws_wrapper
 
     bind = _binder(bind_plan, has_query, fn)
+    teardown_scope = _teardown_scope(depends_plan)
 
     @wraps(fn)
     async def _ws_plan_wrapper(conn, receive, send):
@@ -1009,7 +1021,7 @@ def _adapt_websocket_handler(fn, path: str = ''):
             return
         # Teardown is bound to the ``async with``, so it runs on an exception
         # out of the handler exactly as on a clean return.
-        async with AsyncExitStack() as stack:
+        async with teardown_scope() as stack:
             await fn(**await _resolved(depends_plan, kwargs, stack))
 
     return _ws_plan_wrapper
@@ -1072,6 +1084,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None):
             return None
         return _wrapper
 
+    teardown_scope = _teardown_scope(depends_plan)
+
     @wraps(fn)
     async def _depends_wrapper(conn, receive, send):
         try:
@@ -1087,7 +1101,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None):
                 raise exc.http from exc.__cause__
             if body is not None:
                 kwargs[body[0]] = _body_value(body, await conn.body(), fn_name)
-        async with AsyncExitStack() as stack:
+        async with teardown_scope() as stack:
             kwargs = await _resolved(depends_plan, kwargs, stack)
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
@@ -1266,6 +1280,11 @@ class Router:
         # and shared by reference with every adapted handler, so a converter
         # registered after a route is still honoured.
         self._converters: dict[type, Callable] = {}
+        self._methods: set[str] = set(HTTPMethod)
+
+    def recognizes(self, method: str) -> bool:
+        """*method* is a standard method or one a route registers (RFC 9110 §9.1)."""
+        return method in self._methods
 
     @property
     def cache_max(self) -> int:
@@ -1317,6 +1336,8 @@ class Router:
         for m in methods:
             if isinstance(m, str):
                 _validate_method_token(m)
+        if not isinstance(methods, _AllMethods):
+            self._methods.update(methods)
         scheme  = _ANY_SCHEME if scheme is None or isinstance(scheme, _AnyScheme) \
                   else _to_tuple(scheme)
 
