@@ -22,10 +22,15 @@ def _app():
     async def flag(on: bool):
         return {'on': on}
 
+    @app.route(path='/mixed/{n}')
+    async def mixed(n: int, flag: bool):
+        return {'n': n, 'flag': flag}
+
     return app
 
 
 CASES = [
+    ('/mixed/7?flag=false', 200, b'{"n": 7, "flag": false}'),
     ('/bare/abc', 404, None),
     ('/typed/abc', 404, None),
     ('/bare/7', 200, b'{"id": 7}'),
