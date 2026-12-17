@@ -260,27 +260,6 @@ _ACCEPT_RESOURCE_ERRNOS = frozenset(
     {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
 
 
-class _Admission:
-    """One accepted descriptor's place in the gate's count, released once.
-
-    Released by whichever comes first: the connect failing, or the protocol's
-    ``connection_lost``.  Either may come alone, or both.
-    """
-
-    __slots__ = ('_gate', 'transport', 'state')
-
-    def __init__(self, gate) -> None:
-        self._gate = gate
-        #: The transport the gate made for this descriptor, once it exists.
-        self.transport = None
-        gate._hold(self)
-
-    def release(self) -> None:
-        gate, self._gate = self._gate, None
-        if gate is not None:
-            gate._release(self)
-
-
 class _Listening:
     """One listening socket accepting through the public loop API.
 
@@ -385,8 +364,8 @@ class _AcceptGate:
         #: Preparing plus serving: what the service cap counts.
         self._occupied = 0
         #: Not reset by close(): transport releases arrive after it.
-        self._held: set[_Admission] = set()
-        self._closing: dict[_Admission, float] = {}
+        self._held: set[asyncio.BaseProtocol] = set()
+        self._closing: dict[asyncio.BaseProtocol, float] = {}
         self._close_timer: asyncio.TimerHandle | None = None
         self._watch_closures = False
         self._closing_timeout = _CLEANUP_TIMEOUT
@@ -438,55 +417,52 @@ class _AcceptGate:
 
     def connect(self, conn, factory, ssl_context) -> None:
         """Hand one accepted socket to the loop, counted until it closes."""
-        admission = _Admission(self)
         try:
-            protocol = factory()
-            protocol.admission = admission
+            protocol = self.hold(factory())
         except BaseException:
             conn.close()
-            admission.release()
             raise
         loop = self._loop or asyncio.get_running_loop()
         if _EAGER_TASKS:
             task = create_eager_task(
-                self._connected(loop, conn, protocol, ssl_context, admission),
+                self._connected(loop, conn, protocol, ssl_context),
                 loop=loop)
         else:
             started: list = []
             task = loop.create_task(self._connected(
-                loop, conn, protocol, ssl_context, admission, started))
+                loop, conn, protocol, ssl_context, started))
             # Cancelled before its first step, the coroutine never runs its
             # own cleanup.
             task.add_done_callback(
-                lambda done: self._never_started(done, conn, admission, started))
+                lambda done: self._never_started(done, conn, protocol, started))
         if not task.done():
             self._connecting.add(task)
 
-    def _never_started(self, task, conn, admission: _Admission,
+    def _never_started(self, task, conn, protocol: asyncio.BaseProtocol,
                        started: list) -> None:
         if task.cancelled() and not started:
-            self._abandon(task, conn, admission)
+            self._abandon(task, conn, protocol)
 
-    def _abandon(self, task, conn, admission: _Admission) -> None:
+    def _abandon(self, task, conn, protocol: asyncio.BaseProtocol) -> None:
         self._connecting.discard(task)
         # A transport closes the socket it was given; this one never got one.
         conn.close()
-        admission.release()
+        self.release(protocol)
 
     async def _connected(self, loop, conn, protocol, ssl_context,
-                         admission: _Admission, started: list | None = None) -> None:
+                         started: list | None = None) -> None:
         if started is not None:
             started.append(True)
         task = asyncio.current_task()
         try:
-            admission.transport, _ = await loop.connect_accepted_socket(
+            await loop.connect_accepted_socket(
                 lambda: protocol, conn, ssl=ssl_context,
                 ssl_handshake_timeout=(self._handshake_timeout
                                        if ssl_context is not None else None),
                 ssl_shutdown_timeout=(self._closing_timeout
                                       if ssl_context is not None else None))
         except Exception as exc:
-            self._abandon(task, conn, admission)
+            self._abandon(task, conn, protocol)
             # Swallowed, as the loop's own accept does: a raise here would
             # surface as "Task exception was never retrieved".
             if loop.get_debug():
@@ -497,7 +473,7 @@ class _AcceptGate:
                 })
             return
         except BaseException:
-            self._abandon(task, conn, admission)
+            self._abandon(task, conn, protocol)
             raise
         # The transport exists: stop() now drains this task, it no longer
         # cancels it.
@@ -527,29 +503,30 @@ class _AcceptGate:
     def held_limit(self) -> int:
         return self._limit
 
-    def admit(self, admission: _Admission) -> bool:
-        if admission._gate is None:
+    def admit(self, protocol: asyncio.BaseProtocol) -> bool:
+        if protocol not in self._held:
             return False
-        if admission.state == 'preparing':
-            admission.state = 'serving'
+        if protocol.service_state == 'preparing':
+            protocol.service_state = 'serving'
             self._active += 1
-        return admission.state == 'serving'
+            return True
+        return protocol.service_state == 'serving'
 
-    def finish(self, admission: _Admission) -> None:
-        if admission.state == 'serving':
-            admission.state = 'finished'
+    def finish(self, protocol: asyncio.BaseProtocol) -> None:
+        if protocol.service_state == 'serving':
+            protocol.service_state = 'finished'
             self._active -= 1
             self._occupied -= 1
-            if self._paused and not self._full():
-                self._resume()
+            if self._paused:
+                self._resume_if_room()
 
-    def watch_close(self, admission: _Admission) -> None:
+    def watch_close(self, protocol: asyncio.BaseProtocol) -> None:
         if (not self._watch_closures
-                or admission._gate is None
-                or admission.state == 'serving'
-                or admission in self._closing):
+                or protocol not in self._held
+                or protocol.service_state == 'serving'
+                or protocol in self._closing):
             return
-        self._closing[admission] = self._loop.time() + self._closing_timeout
+        self._closing[protocol] = self._loop.time() + self._closing_timeout
         self._schedule_closures()
 
     def _schedule_closures(self) -> None:
@@ -560,38 +537,39 @@ class _AcceptGate:
     def _expire_closures(self) -> None:
         self._close_timer = None
         now = self._loop.time()
-        for admission, deadline in list(self._closing.items()):
+        for protocol, deadline in list(self._closing.items()):
             if deadline <= now:
-                del self._closing[admission]
-                if admission.transport is not None:
-                    admission.transport.abort()
+                del self._closing[protocol]
+                if protocol.transport is not None:
+                    protocol.transport.abort()
         self._schedule_closures()
 
-    def _hold(self, admission: _Admission) -> None:
-        admission.state = 'preparing'
+    def hold(self, protocol):
+        protocol.accept_gate = self
+        protocol.service_state = 'preparing'
+        self._held.add(protocol)
         self._occupied += 1
-        held = self._held
-        held.add(admission)
-        # _full(), inlined for the accept path: keep the two in step.
-        if (self._limit and not self._paused
-                and (len(held) >= self._limit
-                     or self._occupied >= self._service_limit)):
+        if not self._paused and self._full():
             self._pause()
+        return protocol
 
     def _full(self) -> bool:
-        # Both limits are set together, or both zero.
-        return bool(self._limit) and (len(self._held) >= self._limit
-                                      or self._occupied >= self._service_limit)
+        return self._limit != 0 and (len(self._held) >= self._limit
+                                     or self._occupied >= self._service_limit)
 
-    def _release(self, admission: _Admission) -> None:
-        if self._closing:
-            self._closing.pop(admission, None)
-        if admission.state == 'preparing':
-            self._occupied -= 1
+    def release(self, protocol: asyncio.BaseProtocol) -> None:
+        # Setup failure and connection_lost can both release the same socket.
         held = self._held
-        held.discard(admission)
-        if self._paused and not self._full():
-            self._resume()
+        try:
+            held.remove(protocol)
+        except KeyError:
+            return
+        if self._closing:
+            self._closing.pop(protocol, None)
+        if protocol.service_state == 'preparing':
+            self._occupied -= 1
+        if self._paused:
+            self._resume_if_room()
         if not held and self._all_released is not None:
             self._all_released.set_result(None)
             self._all_released = None
@@ -606,9 +584,9 @@ class _AcceptGate:
 
     def abort(self) -> None:
         """Close every held descriptor now, discarding what it has not sent."""
-        for admission in list(self._held):
-            if admission.transport is not None:
-                admission.transport.abort()
+        for protocol in list(self._held):
+            if (transport := getattr(protocol, 'transport', None)) is not None:
+                transport.abort()
 
     def close(self) -> list[asyncio.Task]:
         """Stop accepting and cancel the connects still in progress.
@@ -645,7 +623,9 @@ class _AcceptGate:
         for entry in self._listening:
             entry.stop_reading()
 
-    def _resume(self) -> None:
+    def _resume_if_room(self) -> None:
+        if self._full():
+            return
         self._paused = False
         for entry in self._listening:
             entry.start_reading()
@@ -770,17 +750,24 @@ def _fit_to_open_descriptors(cap: int) -> int:
 class _ServedConnection(ConnectionProtocol):
     """The protocol a ``Server`` accepts with; ``served`` is (server, binding, write timeout)."""
 
+    accept_gate: _AcceptGate
+    service_state: str
+
     async def serve(self):
         server, bound_binding, write_timeout = self.served
+        gate = self.accept_gate
         try:
-            await server._serve_connection(
-                self.reader,
-                (TLSWriter if self.tls else AsyncioWriter)(
-                    self, write_timeout=write_timeout),
-                self.transport,
-                admission=self.admission,
-                bound_binding=bound_binding,
-            )
+            if not gate.admit(self):
+                return
+            try:
+                await server._serve_connection(
+                    self.reader,
+                    (TLSWriter if self.tls else AsyncioWriter)(
+                        self, write_timeout=write_timeout),
+                    self.transport, bound_binding=bound_binding,
+                )
+            finally:
+                gate.finish(self)
         finally:
             try:
                 # A bare close would RST away the response a peer that is
@@ -790,7 +777,7 @@ class _ServedConnection(ConnectionProtocol):
             finally:
                 try:
                     if not self.tls and self.transport.get_write_buffer_size():
-                        server._accept_gate.watch_close(self.admission)
+                        gate.watch_close(self)
                 finally:
                     self._end()
 
@@ -798,7 +785,7 @@ class _ServedConnection(ConnectionProtocol):
         try:
             super().connection_lost(exc)
         finally:
-            self.admission.release()
+            self.accept_gate.release(self)
             self._end()
 
 
@@ -996,7 +983,6 @@ class Server:
         return _tls_context(self.certfile, self.keyfile)
 
     async def _serve_connection(self, reader, writer, transport, *,
-                                admission: _Admission,
                                 bound_binding=None):
         """Run one ``ConnectionActor``.
 
@@ -1028,23 +1014,16 @@ class Server:
 
         aggregator = self._cached_aggregator
 
-        if not self._accept_gate.admit(admission):
-            await writer.close()
-            return
-
-        try:
-            actor = self._connection_actor(
-                reader, writer, self.app, aggregator,
-                peername=peername, sockname=sockname, ssl=ssl_flag,
-                alpn=alpn,
-                stream_queue_depth=self._stream_queue_depth,
-                ws_queue_depth=self._ws_queue_depth,
-                bound_binding=bound_binding,
-                connection_id=new_connection_id(),
-            )
-            await actor.run()
-        finally:
-            self._accept_gate.finish(admission)
+        actor = self._connection_actor(
+            reader, writer, self.app, aggregator,
+            peername=peername, sockname=sockname, ssl=ssl_flag,
+            alpn=alpn,
+            stream_queue_depth=self._stream_queue_depth,
+            ws_queue_depth=self._ws_queue_depth,
+            bound_binding=bound_binding,
+            connection_id=new_connection_id(),
+        )
+        await actor.run()
 
     def open_socket(self, port=0, unix_path: str | None = None,
                     inherited_fd: int | None = None):

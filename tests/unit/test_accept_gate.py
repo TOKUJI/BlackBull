@@ -16,11 +16,11 @@ import sys
 import pytest
 
 from blackbull.server import server as server_mod
-from blackbull.server.server import _AcceptGate, _Admission
+from blackbull.server.server import _AcceptGate
 
 
 class _Quiet(asyncio.Protocol):
-    admission = None
+    accept_gate = None
     made = 0
     lost = 0
 
@@ -32,8 +32,8 @@ class _Quiet(asyncio.Protocol):
 
     def connection_lost(self, exc):
         type(self).lost += 1
-        if self.admission is not None:
-            self.admission.release()
+        if self.accept_gate is not None:
+            self.accept_gate.release(self)
 
 
 @pytest.fixture
@@ -46,9 +46,9 @@ def listener():
     sock.close()
 
 
-def _closing(gate: _AcceptGate) -> _Admission:
+def _closing(gate: _AcceptGate) -> _Quiet:
     """A descriptor whose service has ended and whose close is still pending."""
-    admission = _Admission(gate)
+    admission = gate.hold(_Quiet())
     assert gate.admit(admission)
     gate.finish(admission)
     return admission
@@ -72,26 +72,37 @@ async def _settle(gate: _AcceptGate) -> None:
 
 def test_an_admission_releases_once():
     gate = _AcceptGate()
-    admission = _Admission(gate)
+    admission = gate.hold(_Quiet())
     assert gate.held == 1
-    admission.release()
-    admission.release()
+    gate.release(admission)
+    gate.release(admission)
     assert gate.held == 0
 
 
 @pytest.mark.asyncio
-async def test_connection_loss_and_service_end_release_once():
+async def test_connection_loss_and_service_end_release_once(listener):
     gate = _AcceptGate()
-    gate.arm([], 1, 16)
-    admission = _Admission(gate)
+    protocols = []
+    gate.arm([((_recording(protocols), None), listener)], 1, 16)
+    admission = gate.hold(_Quiet())
     try:
         assert gate.admit(admission)
         assert gate.admit(admission)
         assert gate.active == 1
-        admission.release()
+        gate.release(admission)
         assert (gate.active, gate.held) == (1, 0)
-        gate.finish(admission)
-        admission.release()
+        with socket.create_connection(listener.getsockname(), timeout=2):
+            await asyncio.sleep(0.05)
+            assert not protocols
+            gate.finish(admission)
+            gate.finish(admission)
+            async with asyncio.timeout(2):
+                while not protocols:
+                    await asyncio.sleep(0.01)
+        async with asyncio.timeout(2):
+            while gate.held:
+                await asyncio.sleep(0.01)
+        gate.release(admission)
         assert not gate.admit(admission)
         assert (gate.active, gate.held) == (0, 0)
     finally:
@@ -100,8 +111,8 @@ async def test_connection_loss_and_service_end_release_once():
 
 def test_a_failed_preparation_cannot_be_admitted_or_watched():
     gate = _AcceptGate()
-    admission = _Admission(gate)
-    admission.release()
+    admission = gate.hold(_Quiet())
+    gate.release(admission)
     assert not gate.admit(admission)
     gate.finish(admission)
     gate.watch_close(admission)
@@ -112,7 +123,7 @@ def test_a_failed_preparation_cannot_be_admitted_or_watched():
 async def test_stalled_closure_is_aborted_without_releasing_early():
     gate = _AcceptGate()
     gate.arm([], 1, 16, closing_timeout=0.01)
-    admission = _Admission(gate)
+    admission = gate.hold(_Quiet())
     aborted = asyncio.Event()
 
     class Transport:
@@ -127,10 +138,10 @@ async def test_stalled_closure_is_aborted_without_releasing_early():
         assert (gate.active, gate.held) == (0, 1)
         await asyncio.wait_for(aborted.wait(), 1)
         assert gate.held == 1
-        admission.release()
+        gate.release(admission)
         assert gate.held == 0
     finally:
-        admission.release()
+        gate.release(admission)
         gate.close()
 
 
@@ -138,7 +149,7 @@ async def test_stalled_closure_is_aborted_without_releasing_early():
 async def test_service_finishing_during_stop_does_not_restart_close_watch():
     gate = _AcceptGate()
     gate.arm([], 1, 16, closing_timeout=0.01)
-    admission = _Admission(gate)
+    admission = gate.hold(_Quiet())
     aborted = asyncio.Event()
 
     class Transport:
@@ -156,7 +167,7 @@ async def test_service_finishing_during_stop_does_not_restart_close_watch():
         gate.abort()
         assert aborted.is_set()
     finally:
-        admission.release()
+        gate.release(admission)
         gate.close()
 
 
@@ -166,9 +177,9 @@ async def test_the_service_pause_logs_one_max_connections_cap_hit(caplog):
     gate.arm([], 1, 16)
 
     with caplog.at_level(logging.WARNING, logger='blackbull.caps'):
-        first = _Admission(gate)
-        first.release()
-        _Admission(gate).release()
+        first = gate.hold(_Quiet())
+        gate.release(first)
+        gate.release(gate.hold(_Quiet()))
 
     records = [record for record in caplog.records
                if record.name == 'blackbull.caps'
@@ -186,16 +197,16 @@ async def test_the_admission_pause_logs_one_held_connections_cap_hit(caplog):
     closing = [_closing(gate) for _ in range(limit - 1)]
 
     with caplog.at_level(logging.WARNING, logger='blackbull.caps'):
-        first = _Admission(gate)
-        first.release()
-        _Admission(gate).release()
+        first = gate.hold(_Quiet())
+        gate.release(first)
+        gate.release(gate.hold(_Quiet()))
 
     records = [record for record in caplog.records
                if record.name == 'blackbull.caps'
                and getattr(record, 'cap', None) == 'max_held_connections']
     gate.close()
     for admission in closing:
-        admission.release()
+        gate.release(admission)
     assert len(records) == 1, [record.getMessage() for record in records]
     # The arrival that exceeded, as at every other cap site.
     assert (records[0].limit, records[0].requested) == (limit, limit + 1)
@@ -220,12 +231,12 @@ async def test_accepting_pauses_at_the_service_cap_and_resumes_when_service_ends
         await arrive(1, 'the first arrival')
         await arrive(2, 'the second arrival')
         await arrive(2, 'accepted past the service cap')
-        first, second = (protocol.admission for protocol in protocols)
+        first, second = protocols
         assert gate.admit(first)
         await asyncio.sleep(0.2)
         assert gate.held == 2, 'admission moved a slot but freed one'
 
-        second.release()
+        gate.release(second)
         await asyncio.sleep(0.2)
         assert gate.held == 2, 'a failed preparation did not free its slot'
 
@@ -260,7 +271,7 @@ async def test_accepting_pauses_at_the_held_limit_and_resumes_below_it(listener)
         await asyncio.sleep(0.2)
         assert gate.held == limit, 'accepted while paused'
 
-        held.pop().release()
+        gate.release(held.pop())
         await asyncio.sleep(0.2)
         assert gate.held == limit, 'did not resume below the limit'
     finally:
@@ -270,7 +281,7 @@ async def test_accepting_pauses_at_the_held_limit_and_resumes_below_it(listener)
         for entry in accepting:
             entry.close()
         for admission in held:
-            admission.release()
+            gate.release(admission)
         await _settle(gate)
 
 
@@ -284,7 +295,7 @@ async def test_a_stopped_gate_is_not_restarted_by_service_ending(listener):
     clients = [socket.create_connection(('127.0.0.1', port))]
     try:
         await asyncio.sleep(0.2)
-        (first,) = (protocol.admission for protocol in protocols)
+        (first,) = protocols
         assert gate.admit(first)
         gate.close()
         clients.append(socket.create_connection(('127.0.0.1', port)))
@@ -527,7 +538,7 @@ async def test_one_accept_tick_stops_at_the_limit(listener, cap):
         for entry in accepting:
             entry.close()
         for admission in held:
-            admission.release()
+            gate.release(admission)
         await _settle(gate)
 
 
@@ -583,7 +594,7 @@ async def test_a_connect_that_fails_before_a_transport_closes_the_socket(
 class _Idle(asyncio.Protocol):
     """Holds its admission for the connection's life, like a served client."""
 
-    admission = None
+    accept_gate = None
 
     async def serve(self):
         pass
@@ -653,7 +664,7 @@ async def test_a_resume_during_the_back_off_waits_for_the_retry(
     gate, accepting, held, clients = await _backed_off_then_paused(
         two_listeners, monkeypatch)
     try:
-        held.pop().release()              # resume, inside A's back-off
+        gate.release(held.pop())              # resume, inside A's back-off
         await asyncio.sleep(0.1)
         assert gate.held == gate._limit - 1, (
             "A read again before its back-off ended")
@@ -822,7 +833,7 @@ class _Slotted(asyncio.Protocol):
 
 class _ReadOnlyAdmission(asyncio.Protocol):
     @property
-    def admission(self):
+    def accept_gate(self):
         return None
 
 
@@ -855,7 +866,7 @@ class _Serving(asyncio.Protocol):
     """Records the task its ``serve()`` runs in, and whether the gate still
     counts that task as connecting."""
 
-    admission = None
+    accept_gate = None
     seen: list = []
     fail = False
 
@@ -863,13 +874,13 @@ class _Serving(asyncio.Protocol):
         self.transport = transport
 
     def connection_lost(self, exc):
-        if self.admission is not None:
-            self.admission.release()
+        if self.accept_gate is not None:
+            self.accept_gate.release(self)
 
     async def serve(self):
         task = asyncio.current_task()
-        type(self).seen.append((task, task in self.gate._connecting,
-                                task in self.gate._serving))
+        type(self).seen.append((task, task in self.accept_gate._connecting,
+                                task in self.accept_gate._serving))
         await asyncio.sleep(0)
         self.transport.close()
         if type(self).fail:
@@ -888,13 +899,8 @@ async def test_the_accept_task_serves_the_connection(listener, monkeypatch, eage
     client = socket.create_connection(listener.getsockname())
     conn, _ = listener.accept()
 
-    def factory():
-        protocol = _Serving()
-        protocol.gate = gate
-        return protocol
-
     try:
-        gate.connect(conn, factory, None)
+        gate.connect(conn, _Serving, None)
         [accept_task] = gate._connecting
         await _settle(gate)
         for _ in range(50):
@@ -925,14 +931,9 @@ async def test_a_serve_failure_in_the_accept_task_is_logged_once(
     client = socket.create_connection(listener.getsockname())
     conn, _ = listener.accept()
 
-    def factory():
-        protocol = _Serving()
-        protocol.gate = gate
-        return protocol
-
     try:
         with caplog.at_level(logging.ERROR, logger='blackbull.server.server'):
-            gate.connect(conn, factory, None)
+            gate.connect(conn, _Serving, None)
             [accept_task] = gate._connecting
             for _ in range(50):
                 if accept_task.done():
@@ -954,14 +955,14 @@ async def test_a_serve_failure_in_the_accept_task_is_logged_once(
 
 
 class _ParkedServe(asyncio.Protocol):
-    admission = None
+    accept_gate = None
 
     def connection_made(self, transport):
         self.transport = transport
 
     def connection_lost(self, exc):
-        if self.admission is not None:
-            self.admission.release()
+        if self.accept_gate is not None:
+            self.accept_gate.release(self)
 
     async def serve(self):
         await asyncio.Event().wait()

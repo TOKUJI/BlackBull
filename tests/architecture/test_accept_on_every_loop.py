@@ -462,7 +462,7 @@ def test_an_accepted_connection_is_non_blocking(loop):
         transports = []
 
         class Keep(asyncio.Protocol):
-            admission = None
+            accept_gate = None
 
             def connection_made(self, transport):
                 transports.append(transport)
