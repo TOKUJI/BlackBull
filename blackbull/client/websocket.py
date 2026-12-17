@@ -16,6 +16,7 @@ from .._cleanup import wait_for_cleanup
 
 from ..headers import Headers
 from ..protocol.field_grammar import TCHAR_OCTETS
+from ..request import ClientDisconnected
 from ..server.recipient import (_WS_EVENT_QUEUE_DEPTH, AbstractReader,
                                 ProtocolError as RecipientProtocolError,
                                 WebSocketRecipient)
@@ -26,7 +27,7 @@ from ..utils import create_eager_task
 from ..websocket import _Messages
 from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportOwner,
                        close_connection, open_connection as _open_connection)
-from .exceptions import HandshakeError, ProtocolError
+from .exceptions import ConnectionError, HandshakeError, ProtocolError
 from .http1 import HTTP1RequestSender, HTTP1ResponseHeadReader
 
 
@@ -228,7 +229,16 @@ class WebSocketSession(_Messages):
     async def _send_frame(self, payload: bytes, opcode: WSOpcode) -> None:
         if self._closed or self._recipient.closing:
             raise RuntimeError('session is closed')
-        await self._write(encode_frame(payload, opcode=opcode, mask=True))
+        frame = encode_frame(payload, opcode=opcode, mask=True)
+        try:
+            # A closing transport drops writes without raising.
+            if self._writer.peer_is_gone():
+                raise ConnectionResetError
+            await self._write(frame)
+        except TimeoutError:
+            raise
+        except (OSError, ClientDisconnected) as exc:
+            raise ConnectionError('the WebSocket connection is gone') from exc
 
     async def __aenter__(self) -> 'WebSocketSession':
         """Return the already-connected session; the handshake ran before this."""

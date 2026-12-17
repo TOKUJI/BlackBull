@@ -10,6 +10,7 @@ from ..native import NativeResponse
 from ..protocol.frame import FrameFactory
 from ..protocol.frame_types import (ErrorCodes, FrameTypes, HeaderFrameFlags,
                                     PseudoHeaders)
+from ..request import ClientDisconnected
 from ..server.http2_ws import HTTP2StreamReader, HTTP2WSWriter
 from ._connect import DEFAULT_CONNECT_TIMEOUT
 from .client import Client
@@ -171,6 +172,8 @@ def _stream_session(client: HTTP2Client, stream_id: int,
 
     async def write(data: bytes) -> None:
         await sender(NativeResponse(body=data, more_body=True))
+        if sender.lost:  # the sender drops the write that found the peer gone
+            raise ClientDisconnected
 
     async def end_send(data: bytes) -> None:
         await sender(NativeResponse(body=data))
@@ -179,7 +182,7 @@ def _stream_session(client: HTTP2Client, stream_id: int,
         client.unregister_raw_stream(stream_id)
 
     # Replies the read side sends go through HTTP2WSWriter, which drops them
-    # on a gone peer; application sends raise, as on HTTP/1.1.
+    # on a gone peer; application sends raise.
     return WebSocketSession(reader, HTTP2WSWriter(sender), write=write,
                             release=release, end_send=end_send)
 

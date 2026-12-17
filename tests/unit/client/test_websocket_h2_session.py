@@ -10,11 +10,11 @@ import asyncio
 
 import pytest
 
+from blackbull.client.exceptions import ConnectionError as ClientConnectionError
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket_h2 import _stream_session
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import DataFrameFlags, FrameTypes
-from blackbull.request import ClientDisconnected
 from blackbull.server.sender import AbstractWriter, HTTP2Sender
 from blackbull.server.ws_codec import WSFrameBits, WSOpcode, encode_frame
 from blackbull.websocket import WebSocketDisconnect
@@ -87,14 +87,21 @@ def _fragment(payload: bytes, opcode: WSOpcode | int, fin: bool) -> bytes:
 # 1.20b / F.2 — shared-codec receive path
 # ═══════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
-async def test_a_send_on_a_stream_the_peer_is_gone_from_raises():
-    """As on HTTP/1.1, where the transport raises: a lost send is not silent."""
-    class _Gone(_Wire):
-        peer_gone = True
+class _Gone(_Wire):
+    peer_gone = True
 
-    session, _, _, _ = await _make_session(wire=_Gone())
-    with pytest.raises(ClientDisconnected):
+
+class _Reset(_Wire):
+    async def write(self, data: bytes) -> None:
+        raise ConnectionResetError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('wire', [_Gone, _Reset])
+async def test_a_send_on_a_lost_connection_raises_connection_error(wire):
+    """The same error as on HTTP/1.1, from the first lost send."""
+    session, _, _, _ = await _make_session(wire=wire())
+    with pytest.raises(ClientConnectionError):
         await session.send_text('lost')
 
 

@@ -179,7 +179,7 @@ ROWS = [
     Row('client_write_timeout', 'http1', 'ConnectionResetError', setting='client_write_timeout',
         documented='client socket drain', env={'BB_CLIENT_WRITE_TIMEOUT': '0.2'},
         provoke=lambda: _client_write_stall(HTTP1Client, 'http1')),
-    Row('client_write_timeout', 'ws', 'ConnectionResetError', setting='client_write_timeout',
+    Row('client_write_timeout', 'ws', 'ConnectionError', setting='client_write_timeout',
         documented='client socket drain', env={'BB_CLIENT_WRITE_TIMEOUT': '0.2'},
         provoke=_client_ws_write_stall),
     Row('client_write_timeout', 'http2', 'FlowControlStalled', setting='client_write_timeout',

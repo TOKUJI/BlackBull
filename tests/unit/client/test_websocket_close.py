@@ -12,9 +12,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from blackbull.client.exceptions import ConnectionError as ClientConnectionError
 from blackbull.client.websocket import WebSocketSession
-from blackbull.server.recipient import (_WS_EVENT_QUEUE_DEPTH, AbstractReader,
-                                        WebSocketRecipient)
+from blackbull.server.recipient import (
+    _WS_EVENT_QUEUE_DEPTH,
+    AbstractReader,
+    WebSocketRecipient,
+)
 from blackbull.server.sender import AbstractWriter
 from blackbull.server.ws_codec import WSOpcode, encode_frame
 from blackbull.websocket import WebSocketDisconnect
@@ -103,3 +107,26 @@ class TestRecipientShutdown:
         recv.cancel()
         with pytest.raises(asyncio.CancelledError):
             await recv
+
+
+class _ResetWriter(_CaptureWriter):
+    async def write(self, data: bytes) -> None:
+        raise ConnectionResetError
+
+
+class _ClosingWriter(_CaptureWriter):
+    """A transport that recorded the loss: its write would drop silently."""
+
+    def peer_is_gone(self) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('writer', [_ResetWriter, _ClosingWriter])
+async def test_a_send_on_a_lost_connection_raises_connection_error(writer):
+    """The same error as on HTTP/2, from the first lost send."""
+    out = writer()
+    session = WebSocketSession(_ScriptedReader(b''), out, release=AsyncMock())
+    with pytest.raises(ClientConnectionError):
+        await session.send_text('lost')
+    assert not out.data

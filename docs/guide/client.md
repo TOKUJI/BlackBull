@@ -211,7 +211,8 @@ as on the server, and `ping()` sends a PING. Bound a read with
 `asyncio.timeout`.
 
 WebSocket sends raise `RuntimeError('session is closed')` once local closing
-starts or the reader detects peer closure. Concurrent `session.close()` calls
+starts or the reader detects peer closure, and client `ConnectionError` on both
+transports from the first send that finds the connection gone. Concurrent `session.close()` calls
 wait for reader and transport/stream cleanup, including when cancelled.
 
 ### A stall is not a `ClientError`, on purpose

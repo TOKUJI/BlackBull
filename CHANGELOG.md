@@ -38,8 +38,11 @@ metadata; reinstall an editable checkout after changing that version.
   a `websocket.disconnect` event or a `CLOSE` tuple becomes
   `except WebSocketDisconnect as closed: closed.code`;
   `receive(timeout=t)` becomes `async with asyncio.timeout(t): await receive()`;
-  `send_text(text=...)` becomes `send_text(data=...)`. Sessions are built by
-  the two clients; the constructor changed.
+  `send_text(text=...)` becomes `send_text(data=...)`. A send on a lost
+  connection raises `blackbull.client.ConnectionError` on both transports,
+  instead of `ConnectionResetError` (HTTP/1.1) or `ClientDisconnected`, or
+  nothing for the first lost send (HTTP/2). Sessions are built by the two
+  clients; the constructor changed.
   The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
   `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
 
