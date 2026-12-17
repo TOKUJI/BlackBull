@@ -512,7 +512,11 @@ class HTTP2Client(HTTP2Connection):
             for name, value in headers:
                 h_frame.headers.append((_to_str(name).lower(), _to_str(value)))
             sender = self._make_sender(stream_id)
-            await sender(h_frame)
+            try:
+                await sender(h_frame)
+            except asyncio.CancelledError:
+                sent = True  # nothing suspends before the transport holds the frame
+                raise
             sent = True
 
             if body:
@@ -700,12 +704,11 @@ class HTTP2Client(HTTP2Connection):
         self._unregister_raw_stream(stream_id, cancel=True)
 
     def _unregister_raw_stream(self, stream_id: int, *, cancel: bool = False) -> None:
-        """With *cancel*, reset a stream the peer has not ended (RFC 9113 §8.7)."""
+        """With *cancel*, reset a stream the peer answered and has not ended
+        (RFC 9113 §8.7): only an attached reader proves the first."""
         self._raw_streams.pop(stream_id, None)
         reader = self._stream_readers.pop(stream_id, None)
-        stream = self.root_stream.children.get(stream_id)
-        if (cancel and stream is not None and stream.state is StreamState.OPEN
-                and (reader is None or not reader.ended)):
+        if cancel and reader is not None and not reader.ended:
             self._cancel_stream(stream_id)
         if reader is not None:
             reader.put_disconnect()
@@ -788,9 +791,6 @@ class HTTP2Client(HTTP2Connection):
             await self._credit_connection(frame.length)
         elif ftype == FrameTypes.RST_STREAM:
             self._stream_readers.pop(frame.stream_id, None)
-            stream = self.root_stream.children.get(frame.stream_id)
-            if stream is not None:  # never answered with our own reset (§5.4.2)
-                stream.state = StreamState.CLOSED
             reader.put_disconnect()
             await self._credit_connection(reader.take_uncredited())
         return False
@@ -984,10 +984,6 @@ class HTTP2Client(HTTP2Connection):
                             raw_q.put_nowait(frame)
                         except asyncio.QueueFull:
                             await self._refuse_raw_stream(frame)
-                            continue
-                        if stream is not None and (frame_type is FrameTypes.RST_STREAM
-                                                   or frame.end_stream):
-                            stream.state = StreamState.HALF_CLOSED_REMOTE
                         continue
                 try:
                     await self._dispatch(frame, frame_type, stream)

@@ -113,6 +113,16 @@ async def test_a_request_refused_before_its_headers_left_sends_nothing():
     assert [(type_, sid) for type_, _, sid, _ in seen if type_ in (_HEADERS, _RST)] == [(_HEADERS, 3)]
 
 
+async def test_a_raw_stream_left_before_its_headers_is_not_reset():
+    cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'204', end=True)))
+    async with cm as port, HTTP2Client('127.0.0.1', port) as client:
+        client.register_raw_stream(1)
+        client.unregister_raw_stream(1)
+        response = await client.request('GET', '/')
+    assert response.status == 204
+    assert _resets(seen) == []
+
+
 async def test_an_upload_left_on_a_spent_window_is_cancelled():
     cm, seen = await _origin(lambda f: None)
     async with cm as port, HTTP2Client('127.0.0.1', port) as client:

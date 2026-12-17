@@ -123,10 +123,14 @@ class WebSocketH2Client:
 
         try:
             frame = await asyncio.wait_for(queue.get(), response_timeout)
-        except asyncio.TimeoutError as e:
+        except BaseException as e:
+            # Unanswered, so unregistering alone would not reset it.
+            client._cancel_stream(self._stream_id)
             client.unregister_raw_stream(self._stream_id)
-            raise TimeoutError(
-                f'no CONNECT response within {response_timeout}s') from e
+            if isinstance(e, asyncio.TimeoutError):
+                raise TimeoutError(
+                    f'no CONNECT response within {response_timeout}s') from e
+            raise
 
         if frame.FrameType() != FrameTypes.HEADERS:
             client.unregister_raw_stream(self._stream_id)
