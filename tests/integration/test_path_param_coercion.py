@@ -30,6 +30,9 @@ CASES = [
     ('/typed/abc', 404, None),
     ('/bare/7', 200, b'{"id": 7}'),
     ('/flag/false', 200, b'{"on": false}'),
+    ('/flag/0', 200, b'{"on": false}'),
+    ('/flag/True', 200, b'{"on": true}'),
+    ('/flag/on', 200, b'{"on": true}'),
     ('/flag/maybe', 404, None),
 ]
 

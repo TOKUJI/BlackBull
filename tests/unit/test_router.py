@@ -717,15 +717,6 @@ class TestSimplifiedHandlerPathParams:
         assert info.value.status == HTTPStatus.NOT_FOUND
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('raw, expected', [('false', False), ('0', False), ('True', True), ('on', True)])
-    async def test_path_param_bool_parses_like_a_query_param(self, raw, expected):
-        captured = {}
-        async def fn(flag: bool): captured['flag'] = flag
-        wrapper = _adapt_handler(fn, '/x/{flag}')
-        await wrapper({'path_params': {'flag': raw}}, None, AsyncMock())
-        assert captured['flag'] is expected
-
-    @pytest.mark.asyncio
     async def test_conn_escape_hatch(self):
         # The escape hatch to the raw request is ``conn``: the native
         # Connection, not an ASGI scope dict.  It was reachable as ``scope``
