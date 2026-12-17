@@ -121,7 +121,7 @@ async def _client_ws_write_stall() -> str:
         async with WebSocketClient('127.0.0.1', port) as client:
             session = await client.connect('/')
             try:
-                await session.send_bytes(b'x' * (16 << 20))   # masking 64 MiB takes seconds
+                await session.send_bytes(b'x' * (16 << 20))   # beyond the socket buffers
             except Exception as exc:
                 return type(exc).__name__
     return 'ok'
