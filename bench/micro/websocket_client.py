@@ -128,10 +128,7 @@ async def probe(args):
         payload = b'x' * 128 if binary else 'x' * 128
         await (session.send_bytes(payload) if binary else session.send_text(payload))
         response = await session.receive()
-        if protocol == 'h2tls':
-            assert response == (2 if binary else 1, b'x' * 128), response
-        else:
-            assert response['bytes' if binary else 'text'] == payload, response
+        assert response == payload, response
 
     baseline_tasks = asyncio.all_tasks()
     (gc.enable if args.gc == 'on' else gc.disable)()
@@ -235,9 +232,8 @@ async def probe(args):
     methods = {f'{cls.__name__}.{name}': getattr(cls, name)
                for cls in (WebSocketClient, WebSocketH2Client)
                for name in ('connect', '__aexit__')}
-    from blackbull.client import WebSocketSession, WebSocketH2Session
-    methods.update({f'{cls.__name__}.{name}': getattr(cls, name)
-                    for cls in (WebSocketSession, WebSocketH2Session)
+    from blackbull.client import WebSocketSession
+    methods.update({f'WebSocketSession.{name}': getattr(WebSocketSession, name)
                     for name in ('send_text', 'send_bytes', 'receive', 'close')})
     compiled = {name: hashlib.sha256(json.dumps([(i.opname, i.argrepr)
                 for i in dis.get_instructions(method)]).encode()).hexdigest()

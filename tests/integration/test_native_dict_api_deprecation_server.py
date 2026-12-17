@@ -83,7 +83,7 @@ async def _echo(port, path):
     async with WebSocketClient('127.0.0.1', port) as c:
         ws = await c.connect(path)
         await ws.send_text('hi')
-        reply = (await ws.receive())['text']
+        reply = await ws.receive()
         await ws.close()
         return reply
 

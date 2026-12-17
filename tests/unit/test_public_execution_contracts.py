@@ -175,7 +175,6 @@ def test_legacy_middleware_predicate_is_the_current_predicate():
 @pytest.mark.parametrize('http2', [False, True])
 async def test_websocket_sessions_support_their_own_context_manager(http2, monkeypatch):
     from blackbull.client import WebSocketClient, WebSocketH2Client
-    from blackbull.server.ws_codec import WSOpcode
     from blackbull.utils import Scheme
     from tests.harness import served
 
@@ -203,11 +202,7 @@ async def test_websocket_sessions_support_their_own_context_manager(http2, monke
             async with session as opened:
                 assert opened is session
                 await opened.send_text('hello')
-                event = await opened.receive()
-                if http2:
-                    assert event == (WSOpcode.TEXT, b'hello')
-                else:
-                    assert event['text'] == 'hello'
+                assert await opened.receive() == 'hello'
             with pytest.raises(RuntimeError, match='closed'):
                 await session.send_text('after closing')
 

@@ -5,129 +5,18 @@ factory and flow control; a second HPACK context corrupts sibling streams.
 """
 import asyncio
 import ssl as _ssl
-import struct
 
-from ..asgi import ASGIEvent
-from ..env import get_settings
 from ..native import NativeResponse
 from ..protocol.frame import FrameFactory
 from ..protocol.frame_types import (ErrorCodes, FrameTypes, HeaderFrameFlags,
                                     PseudoHeaders)
 from ..server.http2_ws import HTTP2StreamReader, HTTP2WSWriter
-from ..server.sender import HTTP2Sender
-from ..server.recipient import _WS_EVENT_QUEUE_DEPTH
-from ..server.ws_codec import WSOpcode, encode_frame
 from ._connect import DEFAULT_CONNECT_TIMEOUT
 from .client import Client
 from .exceptions import HandshakeError
 from .http2 import HTTP2Client
-from .websocket import (_ClientWebSocketRecipient, _WebSocketSession,
-                        _validate_negotiation, _WEBSOCKET_VERSION_HEADER)
-
-
-class WebSocketH2Session(_WebSocketSession):
-    """Frame-level WebSocket session over one HTTP/2 stream.
-
-    Outgoing frames are masked (RFC 6455 §5.1) and wrapped in H2 DATA
-    frames.  Incoming DATA payloads feed the shared
-    ``WebSocketRecipient`` stack through ``HTTP2StreamReader`` —
-    fragmentation reassembly, FIN/RSV/mask
-    validation, UTF-8 checks, and auto-PONG all come from the same
-    codec the server and the H1 client use.
-    """
-
-    def __init__(self, http2_client: HTTP2Client,
-                 stream_id: int, reader: HTTP2StreamReader, *,
-                 sender: HTTP2Sender | None = None) -> None:
-        self._client = http2_client
-        self._stream_id = stream_id
-        self._closed = False
-        # Per-stream HTTP2Sender so outgoing WS payloads larger than
-        # ``max_frame_size`` are split into multiple DATA frames and
-        # respect the peer's send window — same machinery the server
-        # uses for response bodies.
-        self._sender = (http2_client._make_sender(stream_id)
-                        if sender is None else sender)
-        # Shared WS decode stack: DATA → byte stream → WebSocketRecipient.  ``require_masked=False`` because server
-        # frames are unmasked — which also makes recipient-generated
-        # PONG / echo-CLOSE frames masked, as a client's must be.
-        # Recipient writes ride the per-stream sender via HTTP2WSWriter,
-        # inheriting H2 flow control.
-        # Read-ahead stays on for clients — see the note in client/websocket.py.
-        self._recipient = _ClientWebSocketRecipient(
-            reader,
-            HTTP2WSWriter(self._sender),
-            require_masked=False,
-            ws_queue_depth=_WS_EVENT_QUEUE_DEPTH,
-            max_frame_payload=(get_settings().client_ws_max_frame_payload),
-            max_message_size=(get_settings().client_ws_max_message_size),
-            frame_cap_name='client_ws_max_frame_payload',
-            message_cap_name='client_ws_max_message_size')
-        # Skip the synthetic 'websocket.connect' first-call event — the
-        # Extended CONNECT handshake already established the session.
-        self._recipient._connect_sent = True
-
-    async def send_text(self, text: str) -> None:
-        await self._send_ws(text.encode('utf-8'), WSOpcode.TEXT)
-
-    async def send_bytes(self, data: bytes) -> None:
-        await self._send_ws(data, WSOpcode.BINARY)
-
-    async def receive(self, timeout: float = 5.0) -> tuple[int, bytes]:
-        """Return ``(opcode, payload)`` for the next complete WebSocket
-        **message** on this stream (fragmented messages are reassembled;
-        PING is answered transparently).
-
-        Raises ``TimeoutError`` if no message arrives within
-        *timeout*.  Returned opcodes match
-        [`blackbull.server.ws_codec.WSOpcode`][blackbull.server.ws_codec.WSOpcode]; a peer CLOSE (or
-        stream end) is surfaced as ``(WSOpcode.CLOSE, 2-byte code)``.
-        """
-        try:
-            event = await asyncio.wait_for(self._recipient(), timeout)
-        except asyncio.TimeoutError as e:
-            raise TimeoutError(
-                f'no WebSocket frame within {timeout}s on stream '
-                f'{self._stream_id}') from e
-        if event.get('type') == ASGIEvent.WS_RECEIVE:
-            text = event.get('text')
-            if text is not None:
-                return WSOpcode.TEXT, text.encode('utf-8')
-            return WSOpcode.BINARY, event.get('bytes') or b''
-        # websocket.disconnect — peer CLOSE (echoed by the recipient) or
-        # abnormal stream end (1006).
-        code = event.get('code', 1006)
-        return WSOpcode.CLOSE, struct.pack('>H', code)
-
-    async def _send_close(self, payload: bytes) -> None:
-        if not await self._recipient.write_close(payload, self._end_stream):
-            # The recipient's automatic reply leaves the HTTP/2 stream open.
-            await self._end_stream(b'')
-
-    async def _end_stream(self, body: bytes) -> None:
-        await self._sender(NativeResponse(body=body))
-
-    async def _release_resources(self) -> None:
-        try:
-            await self._recipient.shutdown()
-        finally:
-            self._client.unregister_raw_stream(self._stream_id)
-
-    async def _send_ws(self, payload: bytes, opcode: int) -> None:
-        if self._closed or self._recipient.closing:
-            raise RuntimeError('session is closed')
-        ws_bytes = encode_frame(payload, opcode=opcode, mask=True)
-        # Route through the per-stream HTTP2Sender so payloads larger
-        # than max_frame_size are split into multiple DATA frames and
-        # send-side flow control is honoured.  ``more_body=True``
-        # leaves END_STREAM unset so the WS session stays open.
-        await self._sender(NativeResponse(body=ws_bytes, more_body=True))
-
-    async def __aenter__(self) -> 'WebSocketH2Session':
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb) -> None:
-        await self.close()
+from .websocket import (WebSocketSession, _validate_negotiation,
+                        _WEBSOCKET_VERSION_HEADER)
 
 
 class WebSocketH2Client:
@@ -135,8 +24,8 @@ class WebSocketH2Client:
 
     Owns the HTTP/2 connection; performs the Extended CONNECT
     handshake (``:method=CONNECT``, ``:protocol=websocket``) on
-    [`connect`][] and returns a [`WebSocketH2Session`][] for
-    post-handshake frame I/O.
+    [`connect`][] and returns a
+    [`WebSocketSession`][blackbull.client.WebSocketSession].
 
     The peer server must advertise ``SETTINGS_ENABLE_CONNECT_PROTOCOL=1``;
     BlackBull's server does so when ``BB_H2_ENABLE_WEBSOCKET=1``.
@@ -152,7 +41,7 @@ class WebSocketH2Client:
         self._connect_timeout = connect_timeout
         self._stream_id = stream_id
         self._client: HTTP2Client | None = None
-        self._session: WebSocketH2Session | None = None
+        self._session: WebSocketSession | None = None
         self._connect_status: int | None = None
 
     async def __aenter__(self) -> 'WebSocketH2Client':
@@ -200,10 +89,10 @@ class WebSocketH2Client:
         return self._require_client().frame_factory
 
     async def connect(self, path: str = '/',
-                      *, response_timeout: float = 5.0) -> WebSocketH2Session:
+                      *, response_timeout: float = 5.0) -> WebSocketSession:
         """Run the RFC 8441 Extended CONNECT handshake on this connection.
 
-        Returns a [`WebSocketH2Session`][] bound to the new H2 stream.
+        Returns a [`WebSocketSession`][blackbull.client.WebSocketSession] bound to the new H2 stream.
         Raises [`HandshakeError`][] on a non-200 ``:status`` response
         or ``TimeoutError`` if no response arrives within
         *response_timeout*.
@@ -270,6 +159,29 @@ class WebSocketH2Client:
                 client.unregister_raw_stream(self._stream_id)
             raise
 
-        self._session = WebSocketH2Session(client, self._stream_id, reader,
-                                           sender=sender)
+        self._session = _stream_session(client, self._stream_id, reader, sender)
         return self._session
+
+
+def _stream_session(client: HTTP2Client, stream_id: int,
+                    reader: HTTP2StreamReader, sender=None) -> WebSocketSession:
+    """A session on *stream_id* of *client*; closing it unregisters the stream."""
+    if sender is None:
+        sender = client._make_sender(stream_id)
+
+    async def end_send(data: bytes) -> None:
+        await sender(NativeResponse(body=data))
+
+    async def release() -> None:
+        client.unregister_raw_stream(stream_id)
+
+    return WebSocketSession(reader, HTTP2WSWriter(sender),
+                            release=release, end_send=end_send)
+
+
+def __getattr__(name):
+    if name == 'WebSocketH2Session':
+        from ..deprecations import _warn_deprecated  # noqa: PLC0415
+        _warn_deprecated('BBD018', f'{__name__}.{name}', stacklevel=None)
+        return WebSocketSession
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

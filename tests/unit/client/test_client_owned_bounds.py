@@ -10,7 +10,6 @@ from blackbull.client import Client, ClientConnection
 from blackbull.client.http1 import HTTP1Client
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket import WebSocketSession
-from blackbull.client.websocket_h2 import WebSocketH2Session
 from blackbull.env import get_settings, reset_settings_cache
 from blackbull.protocol.frame import FrameFactory
 from blackbull.server.http2_ws import HTTP2StreamReader
@@ -184,22 +183,16 @@ async def _no_credit(n: int) -> None:
     pass
 
 
-def test_h2_websocket_session_injects_client_caps(monkeypatch):
-    monkeypatch.setenv('BB_CLIENT_WS_MAX_FRAME_PAYLOAD', '123')
-    monkeypatch.setenv('BB_CLIENT_WS_MAX_MESSAGE_SIZE', '456')
-    client = HTTP2Client('localhost', 80)
-    client._writer = _Writer()
-    session = WebSocketH2Session(client, 1, HTTP2StreamReader(1, _no_credit))
-    assert session._recipient._max_frame_payload == 123
-    assert session._recipient._max_message_size == 456
-    assert session._recipient._frame_cap_name == 'client_ws_max_frame_payload'
-    assert session._recipient._message_cap_name == 'client_ws_max_message_size'
+async def _released() -> None:
+    pass
 
 
-def test_direct_websocket_session_none_uses_client_caps(monkeypatch):
+@pytest.mark.parametrize('reader', [_Reader(), HTTP2StreamReader(1, _no_credit)],
+                         ids=['h1', 'h2'])
+def test_websocket_session_uses_client_caps(monkeypatch, reader):
     monkeypatch.setenv('BB_CLIENT_WS_MAX_FRAME_PAYLOAD', '123')
     monkeypatch.setenv('BB_CLIENT_WS_MAX_MESSAGE_SIZE', '456')
-    session = WebSocketSession(_Reader(), _Writer(), ClientConnection(), None)
+    session = WebSocketSession(reader, _Writer(), release=_released)
     assert session._recipient._max_frame_payload == 123
     assert session._recipient._max_message_size == 456
     assert session._recipient._frame_cap_name == 'client_ws_max_frame_payload'

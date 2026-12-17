@@ -13,16 +13,21 @@ from ..utils import create_eager_task
 DEFAULT_CONNECT_TIMEOUT: float = 30.0
 
 
+async def close_connection(connection) -> None:
+    """Close *connection* and wait for it, also when cancelled."""
+    connection.close()
+    try:
+        await connection.wait_closed()
+    except asyncio.CancelledError:
+        await wait_for_cleanup(create_eager_task(connection.wait_closed()))
+        raise
+
+
 class _TransportClose:
     async def _close_transport(self) -> None:
         connection, self._raw_writer = self._raw_writer, None
         if connection is not None:
-            connection.close()
-            try:
-                await connection.wait_closed()
-            except asyncio.CancelledError:
-                await wait_for_cleanup(create_eager_task(connection.wait_closed()))
-                raise
+            await close_connection(connection)
 
 
 class _TransportOwner(_TransportClose):

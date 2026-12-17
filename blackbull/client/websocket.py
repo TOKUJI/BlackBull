@@ -3,6 +3,7 @@ server frames must not be. The returned session owns post-handshake reads.
 """
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from contextlib import suppress
 import os
 import ssl as _ssl
@@ -11,7 +12,6 @@ from hashlib import sha1
 from http import HTTPStatus
 from typing import Iterable
 
-from ..asgi import WebSocketDisconnectEvent, WebSocketReceiveEvent
 from .._cleanup import wait_for_cleanup
 
 from ..headers import Headers
@@ -23,8 +23,9 @@ from ..server.sender import AbstractWriter, AsyncioWriter
 from ..env import get_settings
 from ..server.ws_codec import WSOpcode, encode_frame
 from ..utils import create_eager_task
-from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportClose, _TransportOwner,
-                       open_connection as _open_connection)
+from ..websocket import _Messages
+from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportOwner,
+                       close_connection, open_connection as _open_connection)
 from .exceptions import HandshakeError, ProtocolError
 from .http1 import HTTP1RequestSender, HTTP1ResponseHeadReader
 
@@ -100,16 +101,63 @@ def _validate_negotiation(fields: Iterable[tuple[bytes, bytes]],
     return chosen
 
 
-class _WebSocketSession:
-    _recipient: _ClientWebSocketRecipient
-    _closed: bool
-    _close_waiter: asyncio.Event | None = None
-    _release_started = False
-    _release_done = False
+class WebSocketSession(_Messages):
+    """A client WebSocket session over HTTP/1.1 or one HTTP/2 stream.
+
+    Its messages API is the server [`WebSocket`][blackbull.websocket.WebSocket]'s:
+    ``receive()`` returns ``str`` or ``bytes`` and raises
+    [`WebSocketDisconnect`][blackbull.websocket.WebSocketDisconnect] when the
+    peer closes.  Outgoing frames are masked (RFC 6455 §5.1); a server PING is
+    answered and a PONG dropped while reading ahead.
+    """
+
+    def __init__(self, reader: AbstractReader, writer: AbstractWriter, *,
+                 release: Callable[[], Awaitable[None]],
+                 end_send: Callable[[bytes], Awaitable[None]] | None = None,
+                 subprotocol: bytes | None = None) -> None:
+        settings = get_settings()
+        self._writer = writer
+        #: Releases the transport (or stream); must be safe to retry.
+        self._release_transport = release
+        #: Writes its bytes and ends the send side, where the transport has one
+        #: to end apart from the connection (an HTTP/2 stream).
+        self._end_send = end_send
+        # Read-ahead stays on for clients: a client typically awaits its
+        # application between reads, and read-ahead answers a server PING then.
+        self._recipient = _ClientWebSocketRecipient(
+            reader, writer, require_masked=False,
+            ws_queue_depth=_WS_EVENT_QUEUE_DEPTH,
+            max_frame_payload=settings.client_ws_max_frame_payload,
+            max_message_size=settings.client_ws_max_message_size,
+            frame_cap_name='client_ws_max_frame_payload',
+            message_cap_name='client_ws_max_message_size')
+        # The handshake already established the session.
+        self._recipient._connect_sent = True
+        self.subprotocol = subprotocol
+        self._closed = False
+        self._close_waiter: asyncio.Event | None = None
+        self._release_started = False
+        self._release_done = False
+
+    async def send_text(self, data: str) -> None:
+        """Send one complete text message."""
+        await self._send_frame(data.encode('utf-8'), WSOpcode.TEXT)
+
+    async def send_bytes(self, data: bytes) -> None:
+        """Send one complete binary message."""
+        await self._send_frame(data, WSOpcode.BINARY)
+
+    async def ping(self, data: bytes = b'') -> None:
+        """Send a PING carrying *data*; the peer's PONG is not surfaced."""
+        await self._send_frame(data, WSOpcode.PING)
+
+    async def receive(self) -> str | bytes:
+        """Await one complete message: ``str`` for text, ``bytes`` for binary."""
+        return await self._recipient.next_message()
 
     async def close(self, code: int = _CLOSE_CODE_NORMAL, *,
                     drain_timeout: float = 5.0) -> None:
-        """Close the session and release its reader and transport/stream.
+        """Close the session and release its reader and transport or stream.
 
         Peer draining is bounded by *drain_timeout*. Concurrent calls wait
         for cleanup; cancellation propagates after cleanup finishes.
@@ -122,17 +170,20 @@ class _WebSocketSession:
             payload = code.to_bytes(2, 'big')
             try:
                 try:
-                    await self._send_close(payload)
+                    end = self._end_send
+                    if (not await self._recipient.write_close(
+                            payload, end or self._writer.write)
+                            and end is not None):
+                        # The automatic reply to the peer's CLOSE left it open.
+                        await end(b'')
                 except Exception:
                     pass  # The peer may already have disconnected.
                 if self._recipient.terminal_code is None:
                     async with asyncio.timeout(drain_timeout):
                         while True:
-                            event = await self._recipient()
-                            if event.get('type') == 'websocket.disconnect':
-                                break
+                            await self._recipient.next_message()
             except Exception:
-                pass  # A timeout or protocol error ends draining.
+                pass  # The disconnect, a timeout or a protocol error ends draining.
         finally:
             await self._release()
 
@@ -165,102 +216,16 @@ class _WebSocketSession:
             if self._close_waiter is not None:
                 self._close_waiter.set()
 
-    async def _send_close(self, payload: bytes) -> None:
-        raise NotImplementedError
-
-    async def _release_resources(self) -> None:
-        """Must be safe to retry after cancellation."""
-        raise NotImplementedError
-
-
-class WebSocketSession(_WebSocketSession, _TransportClose):
-    """Frame-level WebSocket session over an established connection.
-
-    Always masks outgoing frames (RFC 6455 §5.1).  Reads use
-    ``WebSocketRecipient(require_masked=False)`` because servers MUST NOT
-    mask their outgoing frames.
-    """
-
-    def __init__(self, reader: AbstractReader, writer: AbstractWriter,
-                 raw_writer: ClientConnection,
-                 subprotocol: bytes | None,
-                 *, max_frame_payload: int | None = None,
-                 max_message_size: int | None = None) -> None:
-        settings = get_settings()
-        if max_frame_payload is None:
-            max_frame_payload = settings.client_ws_max_frame_payload
-        if max_message_size is None:
-            max_message_size = settings.client_ws_max_message_size
-        self._reader = reader
-        self._writer = writer
-        self._raw_writer = raw_writer
-        # Read-ahead stays on for clients.  The server default is inline
-        # (no reader task) because a server handler drives receive() in a
-        # tight loop; a client typically awaits an application response
-        # between reads, and read-ahead is what answers a server PING in
-        # that gap.
-        self._recipient = _ClientWebSocketRecipient(reader,
-                                             writer,
-                                             require_masked=False,
-                                             ws_queue_depth=_WS_EVENT_QUEUE_DEPTH,
-                                             max_frame_payload=max_frame_payload,
-                                             max_message_size=max_message_size,
-                                             frame_cap_name=(
-                                                 'client_ws_max_frame_payload'),
-                                             message_cap_name=(
-                                                 'client_ws_max_message_size'))
-        # Skip the synthetic 'websocket.connect' first-call event — the
-        # handshake (HTTP 101) already established the connection.
-        self._recipient._connect_sent = True
-        self.subprotocol = subprotocol
-        self._closed = False
-
-    # ---- public API ------------------------------------------------------
-
-    async def send_text(self, text: str) -> None:
-        """Send *text* as a UTF-8 text message."""
-        await self._send_frame(text.encode('utf-8'), WSOpcode.TEXT)
-
-    async def send_bytes(self, data: bytes) -> None:
-        """Send *data* as a binary message."""
-        await self._send_frame(data, WSOpcode.BINARY)
-
-    async def ping(self, data: bytes = b'') -> None:
-        """Send a PING carrying *data*; the peer's PONG arrives on the read path."""
-        await self._send_frame(data, WSOpcode.PING)
-
-    async def receive(self) -> WebSocketReceiveEvent | WebSocketDisconnectEvent:
-        """Read one ASGI ``websocket.*`` event from the connection.
-
-        Returns one of:
-          - ``{'type': 'websocket.receive', 'text': str, 'bytes': None}``
-          - ``{'type': 'websocket.receive', 'text': None, 'bytes': bytes}``
-          - ``{'type': 'websocket.disconnect', 'code': int}``
-
-        Server-initiated PING frames are auto-PONGed by the underlying
-        ``WebSocketRecipient`` (with masking, since this session is the
-        client).  Server PONG frames are silently dropped.
-        """
-        return await self._recipient()
-
-    # ---- internal --------------------------------------------------------
-
-    async def _send_close(self, payload: bytes) -> None:
-        await self._recipient.write_close(payload, self._writer.write)
-
     async def _release_resources(self) -> None:
         try:
             await self._recipient.shutdown()
         finally:
-            await self._close_transport()
+            await self._release_transport()
 
     async def _send_frame(self, payload: bytes, opcode: WSOpcode) -> None:
         if self._closed or self._recipient.closing:
             raise RuntimeError('session is closed')
-        frame = encode_frame(payload, opcode=opcode, mask=True)
-        await self._writer.write(frame)
-
-    # ---- async context manager (optional usage) --------------------------
+        await self._writer.write(encode_frame(payload, opcode=opcode, mask=True))
 
     async def __aenter__(self) -> 'WebSocketSession':
         """Return the already-connected session; the handshake ran before this."""
@@ -278,7 +243,7 @@ class WebSocketClient(_TransportOwner):
         async with WebSocketClient('localhost', 8000) as c:
             ws = await c.connect('/path', subprotocols=[b'chat'])
             await ws.send_text('hello')
-            msg = await ws.receive()
+            message = await ws.receive()
             await ws.close()
 
     The transport is held open between ``connect()`` and ``__aexit__``;
@@ -367,11 +332,10 @@ class WebSocketClient(_TransportOwner):
                 headers.getlist(b'sec-websocket-protocol'), offered,
                 has_extensions=b'sec-websocket-extensions' in headers)
 
-            self._session = self._handoff(WebSocketSession, subprotocol=chosen,
-                                    max_frame_payload=(
-                                        get_settings().client_ws_max_frame_payload),
-                                    max_message_size=(
-                                        get_settings().client_ws_max_message_size))
+            self._session = WebSocketSession(
+                self._reader, self._writer, subprotocol=chosen,
+                release=partial(close_connection, self._raw_writer))
+            self._raw_writer = None
             return self._session
         except BaseException as exc:
             await self.__aexit__(None, None, None)

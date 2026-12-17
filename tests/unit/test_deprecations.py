@@ -107,6 +107,7 @@ TRIGGERS = {
     'BBD015': (lambda: asyncio.run(CORS()({'type': 'http'}, _request, _discard,
                                           _downstream)), False),
     'BBD016': (lambda: blackbull.fault_injection.StepOp, True),
+    'BBD018': (lambda: blackbull.client.WebSocketH2Session, True),
 }
 
 

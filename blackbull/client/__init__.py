@@ -20,7 +20,7 @@ from blackbull.fault_injection.scenario_h1 import (
     Step,
 )
 from .websocket import WebSocketClient, WebSocketSession
-from .websocket_h2 import WebSocketH2Client, WebSocketH2Session
+from .websocket_h2 import WebSocketH2Client
 from .exceptions import (
     ClientError,
     ConnectionError,
@@ -48,7 +48,6 @@ __all__ = [
     'Step',
     'WebSocketClient',
     'WebSocketH2Client',
-    'WebSocketH2Session',
     'WebSocketSession',
     'ClientError',
     'ConnectionError',
@@ -61,10 +60,13 @@ __all__ = [
 
 # Unannotated: see tests/unit/test_deprecated_send_bytes_spellings.py::test_the_warning_is_attributed_to_the_callers_line.
 def __getattr__(name):
-    """Deprecated SendBytes alias for SendRawBytes (BBD005).
+    """Deprecated aliases: SendBytes (BBD005), WebSocketH2Session (BBD018).
     """
-    if name == 'SendBytes':
+    if name in ('SendBytes', 'WebSocketH2Session'):
         from ..deprecations import _warn_deprecated  # noqa: PLC0415
-        _warn_deprecated('BBD005', f'{__name__}.SendBytes', 'SendRawBytes')
-        return SendRawBytes
+        if name == 'SendBytes':
+            _warn_deprecated('BBD005', f'{__name__}.SendBytes', 'SendRawBytes')
+            return SendRawBytes
+        _warn_deprecated('BBD018', f'{__name__}.{name}')
+        return WebSocketSession
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

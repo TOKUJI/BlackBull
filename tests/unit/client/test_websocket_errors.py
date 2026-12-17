@@ -18,6 +18,7 @@ from blackbull.server import recipient
 from blackbull.server.connection_protocol import BufferReader
 from blackbull.server.http2_ws import HTTP2StreamReader
 from blackbull.server.sender import AsyncioWriter, HTTP2Sender
+from blackbull.websocket import WebSocketDisconnect
 from tests.conformance.http2._harness import _make_h2_frame
 from tests.harness import Wire, peer, read_h2_frame
 
@@ -112,11 +113,10 @@ async def _receive(session):
     return await asyncio.wait_for(session.receive(), 1)
 
 
-def _assert_disconnect(transport, event, code):
-    if transport == 'h1':
-        assert event == {'type': 'websocket.disconnect', 'code': code}
-    else:
-        assert event == (8, code.to_bytes(2, 'big'))
+async def _assert_disconnect(session, code):
+    with pytest.raises(WebSocketDisconnect) as closed:
+        await _receive(session)
+    assert closed.value.code == code
 
 
 @pytest.mark.asyncio
@@ -141,7 +141,7 @@ async def test_receive_protocol_errors_are_client_errors(monkeypatch, transport,
         assert error.__cause__.close_code == code
         assert message.lower() in str(error).lower()
         assert str(error) == str(error.__cause__)
-        _assert_disconnect(transport, await _receive(session), code)
+        await _assert_disconnect(session, code)
 
 
 @pytest.mark.asyncio
@@ -152,13 +152,8 @@ async def test_valid_messages_at_limits_and_close_keep_their_result(monkeypatch,
     async with _session(transport, b'\x81\x04text\x02\x02ab\x80\x02cd'
                         b'\x88\x02\x03\xe8') as session:
         text, binary = await _receive(session), await _receive(session)
-        if transport == 'h1':
-            assert text == {'type': 'websocket.receive', 'text': 'text', 'bytes': None}
-            assert binary == {'type': 'websocket.receive', 'text': None, 'bytes': b'abcd'}
-        else:
-            assert text == (1, b'text')
-            assert binary == (2, b'abcd')
-        _assert_disconnect(transport, await _receive(session), 1000)
+        assert (text, binary) == ('text', b'abcd')
+        await _assert_disconnect(session, 1000)
 
 
 @pytest.mark.asyncio
@@ -166,10 +161,7 @@ async def test_valid_messages_at_limits_and_close_keep_their_result(monkeypatch,
 async def test_receive_timeout_is_not_translated(transport):
     async with _session(transport, b'') as session:
         with pytest.raises(TimeoutError):
-            if transport == 'h1':
-                await asyncio.wait_for(session.receive(), 0.01)
-            else:
-                await session.receive(timeout=0.01)
+            await asyncio.wait_for(session.receive(), 0.01)
 
 
 @pytest.mark.asyncio
@@ -211,7 +203,7 @@ async def test_masked_server_frames_are_rejected_before_body(transport, first,
         with pytest.raises(ProtocolError, match='masked server frame') as error:
             await _receive(session)
         assert error.value.__cause__.close_code == 1002
-        _assert_disconnect(transport, await _receive(session), 1002)
+        await _assert_disconnect(session, 1002)
     outgoing = _control_replies(replies)
     assert outgoing and outgoing[0] == (8, b'\x03\xea')
     assert all(opcode == 8 for opcode, _ in outgoing)
@@ -224,7 +216,7 @@ async def test_masked_server_header_does_not_wait_for_extended_length(transport,
     async with _session(transport, bytes([0x82, 128 | length_code])) as session:
         with pytest.raises(ProtocolError, match='masked server frame'):
             await _receive(session)
-        _assert_disconnect(transport, await _receive(session), 1002)
+        await _assert_disconnect(session, 1002)
 
 
 @pytest.mark.asyncio
@@ -243,9 +235,8 @@ async def test_client_control_replies_keep_mask_on_every_path(monkeypatch, trans
             with pytest.raises(ProtocolError):
                 await _receive(session)
         elif reply[0] == 10:
-            event = await _receive(session)
-            assert event['text'] == 'x' if transport == 'h1' else event == (1, b'x')
-        _assert_disconnect(transport, await _receive(session), code)
+            assert await _receive(session) == 'x'
+        await _assert_disconnect(session, code)
     outgoing = _control_replies(replies)
     assert outgoing and outgoing[0] == reply
 
@@ -255,8 +246,6 @@ async def test_client_control_replies_keep_mask_on_every_path(monkeypatch, trans
 @pytest.mark.parametrize('operation', ['send_text', 'send_bytes', 'ping'])
 @pytest.mark.parametrize('closed_by', ['local', 'peer', 'read-ahead'])
 async def test_no_application_frames_after_close(transport, operation, closed_by):
-    if transport == 'h2' and operation == 'ping':
-        pytest.skip('H2 session has no public ping method')
     frames = b'\x81\x01x\x88\x02\x03\xe8' if closed_by != 'local' else b''
     replies = bytearray()
     echoed = asyncio.Event() if closed_by == 'read-ahead' else None
@@ -266,7 +255,7 @@ async def test_no_application_frames_after_close(transport, operation, closed_by
         else:
             await _receive(session)
             if closed_by == 'peer':
-                await _receive(session)
+                await _assert_disconnect(session, 1000)
             else:
                 await asyncio.wait_for(echoed.wait(), 1)
         argument = 'late' if operation == 'send_text' else b'late'
@@ -518,7 +507,7 @@ async def test_close_writes_one_masked_close_and_one_h2_end(transport, initiator
     async with _session(transport, b'\x88\x02\x03\xe8', replies,
                         end_streams=ends) as session:
         if initiator == 'peer':
-            await _receive(session)
+            await _assert_disconnect(session, 1000)
         await session.close()
         await session.close()
     assert _control_replies(replies) == [(8, b'\x03\xe8')]
@@ -560,7 +549,8 @@ async def test_peer_close_blocks_sends_before_echo_finishes(monkeypatch, transpo
             assert not closing.done() and len(writes) == 1
         finally:
             finish.set()
-            await asyncio.gather(receiving, *([closing] if closing else []))
+            await asyncio.gather(receiving, *([closing] if closing else []),
+                                 return_exceptions=True)
     assert len(writes) == 1
     assert _control_replies(replies) == ([] if write_error else [(8, b'\x03\xe8')])
     assert len(ends) == (1 if transport == 'h2' else 0)

@@ -87,8 +87,7 @@ class _ConnectionFailed(Exception):
 
 # Batching keeps this off the per-DATA-frame path while still reopening the
 # peer's window long before the 65535-byte initial one is spent (RFC 9113
-# §6.9).  ``WebSocketH2Session`` keeps its own copy of this number; the two
-# have to move together.
+# §6.9).
 _WINDOW_UPDATE_THRESHOLD = 32768
 
 #: Largest value SETTINGS_MAX_HEADER_LIST_SIZE can express (RFC 9113 §6.5.2,

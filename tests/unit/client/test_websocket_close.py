@@ -8,16 +8,16 @@ closing handshake to complete; a leaked task warns at loop shutdown).
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
-from blackbull.client import ClientConnection
 from blackbull.client.websocket import WebSocketSession
 from blackbull.server.recipient import (_WS_EVENT_QUEUE_DEPTH, AbstractReader,
                                         WebSocketRecipient)
 from blackbull.server.sender import AbstractWriter
 from blackbull.server.ws_codec import WSOpcode, encode_frame
+from blackbull.websocket import WebSocketDisconnect
 
 
 class _ScriptedReader(AbstractReader):
@@ -46,9 +46,7 @@ class _CaptureWriter(AbstractWriter):
 def _session(peer_bytes: bytes = b'') -> WebSocketSession:
     reader = _ScriptedReader(peer_bytes)
     writer = _CaptureWriter()
-    raw_writer = MagicMock(spec=ClientConnection)
-    return WebSocketSession(reader, writer, raw_writer=raw_writer,
-                            subprotocol=None)
+    return WebSocketSession(reader, writer, release=AsyncMock())
 
 
 class TestSessionClose:
@@ -73,8 +71,8 @@ class TestSessionClose:
         peer_close = encode_frame((1000).to_bytes(2, 'big'),
                                   opcode=WSOpcode.CLOSE)
         ws = _session(peer_close)
-        event = await ws.receive()
-        assert event['type'] == 'websocket.disconnect'
+        with pytest.raises(WebSocketDisconnect):
+            await ws.receive()
         await asyncio.wait_for(ws.close(drain_timeout=30.0), 2)
 
 
