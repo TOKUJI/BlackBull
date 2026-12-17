@@ -21,9 +21,10 @@ because which cell you need depends on which side you are testing:
 | **gRPC** | — | ⚠ transport only, via `H2FaultServer` |
 | **MQTT** | — | — out of scope |
 
-Step names carry a role prefix: `H1C` and `H2C` for a client, `H1S` and
-`H2S` for a server. `H2C` names that role only; it is not the `h2c` upgrade
-token that RFC 9113 §3.1 deprecates.
+Role prefixes tell same-named steps apart: `H1S` and `H2S` (or `H2`) for a
+server, `H2C` for an HTTP/2 client; HTTP/1.1 client steps are mostly
+unprefixed. `H2C` names that role only; it is not the `h2c` upgrade token
+that RFC 9113 §3.1 deprecates.
 
 * **Broken client → your server** drives a target server through
   slowloris-style misbehaviour: on HTTP/1.1 trickled bytes, partial
