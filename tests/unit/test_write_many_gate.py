@@ -194,10 +194,10 @@ class TestGateOverARealSocket:
             async with WebSocketClient('127.0.0.1', srv.port) as client:
                 ws = await client.connect('/ws')
                 await ws.send_text(str(size))
-                event = await asyncio.wait_for(ws.receive(), timeout=10)
+                message = await asyncio.wait_for(ws.receive(), timeout=10)
 
-        assert len(event.get('bytes') or b'') == size, (
+        assert len(message) == size, (
             f'a {size} B WebSocket message came back '
-            f'{len(event.get("bytes") or b"")} B — the '
+            f'{len(message)} B — the '
             f'{"vectored" if size > _VECTORED_JOIN_THRESHOLD else "join"} '
             f'branch of the gate drops frames on the real transport')

@@ -19,6 +19,7 @@ from blackbull.client.http1 import HTTP1Client
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket import WebSocketClient
 from blackbull.client.exceptions import HandshakeError
+from blackbull.websocket import WebSocketDisconnect
 
 
 # Sleep budget after `server.run()` is scheduled, before the fixture yields.
@@ -383,12 +384,16 @@ class _EventSpyRecipient:
 
     def __init__(self, inner):
         self._inner = inner
-        self.seen: list[dict] = []
+        self.seen: list = []
 
-    async def __call__(self):
-        event = await self._inner()
-        self.seen.append(event)
-        return event
+    async def next_message(self):
+        try:
+            message = await self._inner.next_message()
+        except WebSocketDisconnect as closed:
+            self.seen.append(closed)
+            raise
+        self.seen.append(message)
+        return message
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -407,20 +412,18 @@ class TestWebSocketClient:
         async with WebSocketClient('127.0.0.1', server_port) as c:
             ws = await c.connect('/ws')
             await ws.send_text('hello')
-            event = await ws.receive()
+            message = await ws.receive()
             await ws.close()
-        assert event['type'] == 'websocket.receive'
-        assert event['text'] == 'hello'
+        assert message == 'hello'
 
     @pytest.mark.asyncio
     async def test_binary_echo(self, server_port):
         async with WebSocketClient('127.0.0.1', server_port) as c:
             ws = await c.connect('/ws')
             await ws.send_bytes(b'\x00\x01\x02')
-            event = await ws.receive()
+            message = await ws.receive()
             await ws.close()
-        assert event['type'] == 'websocket.receive'
-        assert event['bytes'] == b'\x00\x01\x02'
+        assert message == b'\x00\x01\x02'
 
     @pytest.mark.asyncio
     async def test_close_handshake(self, server_port):
@@ -443,7 +446,7 @@ class TestWebSocketClient:
         assert len(close_frames) == 1, (
             f'ws.close() must write exactly one CLOSE frame; wrote {len(close_frames)}'
         )
-        assert any(e.get('type') == 'websocket.disconnect' for e in events.seen), (
+        assert any(isinstance(e, WebSocketDisconnect) for e in events.seen), (
             "the peer's Close reply must be drained within the bound"
         )
 

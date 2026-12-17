@@ -125,7 +125,92 @@ class WebSocketDisconnect(Exception):
         super().__init__(f'WebSocket closed by peer: {detail}')
 
 
-class WebSocket:
+class _Messages:
+    """What both WebSocket ends build on ``send_text``, ``send_bytes`` and
+    ``receive``."""
+
+    async def send_text(self, data: str) -> None:
+        raise NotImplementedError
+
+    async def send_bytes(self, data: bytes) -> None:
+        raise NotImplementedError
+
+    async def receive(self) -> str | bytes:
+        raise NotImplementedError
+
+    async def send_json(self, data: Any, *, binary: bool = False) -> None:
+        """JSON-serialise *data* and send it as one message.
+
+        Text by default, which is what browsers and most clients expect; pass
+        ``binary=True`` to send the UTF-8 encoding as a binary frame instead.
+        """
+        payload = json.dumps(data)
+        if binary:
+            await self.send_bytes(payload.encode())
+        else:
+            await self.send_text(payload)
+
+    async def send(self, data: str | bytes) -> None:
+        """Send *data* as text or binary, chosen by its Python type."""
+        if isinstance(data, str):
+            await self.send_text(data)
+        elif isinstance(data, (bytes, bytearray, memoryview)):
+            await self.send_bytes(bytes(data))
+        else:
+            raise TypeError(
+                f'send() takes str or bytes, not {type(data).__name__} '
+                f'— use send_json() for structured data.')
+
+    async def receive_text(self) -> str:
+        """Await one message, requiring it to be text."""
+        message = await self.receive()
+        if not isinstance(message, str):
+            raise TypeError(
+                f'expected a text message, got {len(message)} bytes of binary '
+                f'— use receive() to accept either.')
+        return message
+
+    async def receive_bytes(self) -> bytes:
+        """Await one message, requiring it to be binary."""
+        message = await self.receive()
+        if not isinstance(message, bytes):
+            raise TypeError(
+                'expected a binary message, got text '
+                '— use receive() to accept either.')
+        return message
+
+    async def receive_json(self) -> Any:
+        """Await one message and parse it as JSON (text or binary).
+
+        Raises ``ValueError`` for a message that is not UTF-8 or not JSON,
+        including JSON nested too deeply to decode.
+        """
+        message = await self.receive()
+        if isinstance(message, bytes):
+            message = message.decode()
+        try:
+            return json.loads(message)
+        except RecursionError:
+            raise ValueError('JSON message nested too deeply to decode') from None
+
+    def __aiter__(self) -> AsyncIterator[str | bytes]:
+        """Iterate messages until the peer disconnects.
+
+        The disconnect ends the loop rather than raising, so the common shape
+        is just ``async for message in ws:``.
+        """
+        return self._iter_messages()
+
+    async def _iter_messages(self) -> AsyncIterator[str | bytes]:
+        while True:
+            try:
+                message = await self.receive()
+            except WebSocketDisconnect:
+                return
+            yield message
+
+
+class WebSocket(_Messages):
     """One WebSocket connection, as an object.
 
     Constructed by the framework and handed to handlers that ask for it by
@@ -395,29 +480,6 @@ class WebSocket:
         self._check_sendable()
         await self._send(NativeWSMessage.binary_message(data))
 
-    async def send_json(self, data: Any, *, binary: bool = False) -> None:
-        """JSON-serialise *data* and send it as one message.
-
-        Text by default, which is what browsers and most clients expect; pass
-        ``binary=True`` to send the UTF-8 encoding as a binary frame instead.
-        """
-        payload = json.dumps(data)
-        if binary:
-            await self.send_bytes(payload.encode())
-        else:
-            await self.send_text(payload)
-
-    async def send(self, data: str | bytes) -> None:
-        """Send *data* as text or binary, chosen by its Python type."""
-        if isinstance(data, str):
-            await self.send_text(data)
-        elif isinstance(data, (bytes, bytearray, memoryview)):
-            await self.send_bytes(bytes(data))
-        else:
-            raise TypeError(
-                f'WebSocket.send() takes str or bytes, not {type(data).__name__} '
-                f'— use send_json() for structured data.')
-
     # ---- receiving -------------------------------------------------------
 
     def _note_disconnect(self, event: dict) -> None:
@@ -474,51 +536,3 @@ class WebSocket:
             # websocket.connect can only appear first and _consume_connect
             # has already taken it; anything else is not ours to interpret.
             logger.debug('WebSocket.receive: ignoring unexpected event %r', etype)
-
-    async def receive_text(self) -> str:
-        """Await one message, requiring it to be text."""
-        message = await self.receive()
-        if not isinstance(message, str):
-            raise TypeError(
-                f'expected a text message, got {len(message)} bytes of binary '
-                f'— use receive() to accept either.')
-        return message
-
-    async def receive_bytes(self) -> bytes:
-        """Await one message, requiring it to be binary."""
-        message = await self.receive()
-        if not isinstance(message, bytes):
-            raise TypeError(
-                'expected a binary message, got text '
-                '— use receive() to accept either.')
-        return message
-
-    async def receive_json(self) -> Any:
-        """Await one message and parse it as JSON (text or binary).
-
-        Raises ``ValueError`` for a message that is not UTF-8 or not JSON,
-        including JSON nested too deeply to decode.
-        """
-        message = await self.receive()
-        if isinstance(message, bytes):
-            message = message.decode()
-        try:
-            return json.loads(message)
-        except RecursionError:
-            raise ValueError('JSON message nested too deeply to decode') from None
-
-    def __aiter__(self) -> AsyncIterator[str | bytes]:
-        """Iterate messages until the peer disconnects.
-
-        The disconnect ends the loop rather than raising, so the common shape
-        is just ``async for message in ws:``.
-        """
-        return self._iter_messages()
-
-    async def _iter_messages(self) -> AsyncIterator[str | bytes]:
-        while True:
-            try:
-                message = await self.receive()
-            except WebSocketDisconnect:
-                return
-            yield message

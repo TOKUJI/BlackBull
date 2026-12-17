@@ -121,7 +121,7 @@ async def _client_ws_write_stall() -> str:
         async with WebSocketClient('127.0.0.1', port) as client:
             session = await client.connect('/')
             try:
-                await session.send_bytes(b'x' * (16 << 20))   # masking 64 MiB takes seconds
+                await session.send_bytes(b'x' * (16 << 20))   # beyond the socket buffers
             except Exception as exc:
                 return type(exc).__name__
     return 'ok'
@@ -179,7 +179,7 @@ ROWS = [
     Row('client_write_timeout', 'http1', 'ConnectionResetError', setting='client_write_timeout',
         documented='client socket drain', env={'BB_CLIENT_WRITE_TIMEOUT': '0.2'},
         provoke=lambda: _client_write_stall(HTTP1Client, 'http1')),
-    Row('client_write_timeout', 'ws', 'ConnectionResetError', setting='client_write_timeout',
+    Row('client_write_timeout', 'ws', 'ConnectionError', setting='client_write_timeout',
         documented='client socket drain', env={'BB_CLIENT_WRITE_TIMEOUT': '0.2'},
         provoke=_client_ws_write_stall),
     Row('client_write_timeout', 'http2', 'FlowControlStalled', setting='client_write_timeout',

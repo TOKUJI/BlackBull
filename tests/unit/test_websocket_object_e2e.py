@@ -16,7 +16,6 @@ import pytest
 from blackbull import BlackBull, WebSocket
 from blackbull.client import WebSocketClient, WebSocketH2Client
 from blackbull.env import reset_settings_cache
-from blackbull.server.ws_codec import WSOpcode
 from blackbull.testing import TestClient, WebSocketDisconnect
 from blackbull.utils import Scheme
 from tests.harness import served
@@ -175,12 +174,12 @@ async def test_receive_json_raises_value_error_for_malformed_or_too_deep_json(re
                 async with WebSocketH2Client('127.0.0.1', server.server.port, ssl=tls) as client:
                     ws = await client.connect('/object-json-checked')
                     await ws.send_text(message)
-                    assert await ws.receive() == (WSOpcode.TEXT, b'invalid')
+                    assert await ws.receive() == 'invalid'
             else:
                 async with WebSocketClient('127.0.0.1', server.server.port) as client:
                     ws = await client.connect('/object-json-checked')
                     await ws.send_text(message)
-                    assert (await ws.receive())['text'] == 'invalid'
+                    assert await ws.receive() == 'invalid'
     finally:
         reset_settings_cache()
 

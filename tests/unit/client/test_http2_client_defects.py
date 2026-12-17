@@ -13,7 +13,6 @@ a connection window that never reopens, a coroutine that never returns.
 from __future__ import annotations
 
 import asyncio
-import struct
 
 import pytest
 
@@ -22,7 +21,9 @@ from hpack import Encoder
 from blackbull.client.exceptions import ConnectionError as ClientConnectionError
 from blackbull.client.exceptions import HandshakeError
 from blackbull.client.http2 import HTTP2Client
-from blackbull.client.websocket_h2 import WebSocketH2Client, WebSocketH2Session
+from blackbull.client import WebSocketSession
+from blackbull.client.websocket_h2 import WebSocketH2Client
+from blackbull.websocket import WebSocketDisconnect
 from blackbull.protocol.frame_types import (ErrorCodes, FrameTypes,
                                             HeaderFrameFlags, PseudoHeaders,
                                             SettingFrameFlags)
@@ -328,10 +329,14 @@ class TestRawStreamTeardown:
     """
 
     @staticmethod
-    async def _session(client: HTTP2Client, stream_id: int = 1) -> WebSocketH2Session:
+    async def _session(client: HTTP2Client, stream_id: int = 1) -> WebSocketSession:
         client.register_raw_stream(stream_id)
         reader = await client.attach_stream_reader(stream_id)
-        return WebSocketH2Session(client, stream_id, reader)
+
+        async def release() -> None:
+            client.unregister_raw_stream(stream_id)
+
+        return WebSocketSession(reader, _RecordingWriter(), release=release)
 
     async def test_a_parked_consumer_is_woken_when_the_loop_ends(self):
         """The peer vanishes; the session must surface abnormal closure."""
@@ -345,8 +350,9 @@ class TestRawStreamTeardown:
 
         # The bound is the assertion: unsignalled, this waits out the
         # caller's deadline instead of ending on the disconnect.
-        opcode, payload = await session.receive(timeout=1.0)
-        assert (opcode, payload) == (WSOpcode.CLOSE, struct.pack('>H', 1006))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await asyncio.wait_for(session.receive(), 1.0)
+        assert closed.value.code == 1006
 
     async def test_a_parked_consumer_is_woken_by_deliberate_teardown(self):
         """``__aexit__`` cancels a running loop, whose ``finally`` signals;
@@ -360,8 +366,9 @@ class TestRawStreamTeardown:
 
         await c.__aexit__(None, None, None)
 
-        opcode, payload = await session.receive(timeout=1.0)
-        assert (opcode, payload) == (WSOpcode.CLOSE, struct.pack('>H', 1006))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await asyncio.wait_for(session.receive(), 1.0)
+        assert closed.value.code == 1006
 
     async def test_a_consumer_is_woken_when_no_loop_ever_ran(self):
         """A client whose receive loop never started — adopted, or torn down
@@ -372,8 +379,9 @@ class TestRawStreamTeardown:
 
         await c.__aexit__(None, None, None)
 
-        opcode, payload = await session.receive(timeout=1.0)
-        assert (opcode, payload) == (WSOpcode.CLOSE, struct.pack('>H', 1006))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await asyncio.wait_for(session.receive(), 1.0)
+        assert closed.value.code == 1006
 
     async def test_the_handshake_stops_waiting_when_the_connection_ends(self):
         """The other queue consumer: Extended CONNECT awaiting its response.
@@ -957,8 +965,7 @@ class TestRawStreamFrameFilter:
                                       mask=False), 1))
 
         session = await asyncio.wait_for(task, timeout=2.0)
-        opcode, payload = await session.receive(timeout=2.0)
-        assert (opcode, payload) == (WSOpcode.TEXT, b'pong')
+        assert await asyncio.wait_for(session.receive(), 2.0) == 'pong'
         await self._end(c, loop_task)
 
     # ---- the whitelist: where the excluded types go ---------------------

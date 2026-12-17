@@ -26,7 +26,6 @@ from blackbull.client import HandshakeError
 from blackbull.client.websocket_h2 import WebSocketH2Client
 from blackbull.router import Scheme
 from blackbull.server import ASGIServer
-from blackbull.server.ws_codec import WSOpcode
 
 
 # ---------------------------------------------------------------------------
@@ -160,9 +159,8 @@ class TestRFC8441DataExchange:
             ws = await c.connect(path='/ws')
             payload = b'Hello from BlackBull client!'
             await ws.send_text(payload.decode())
-            opcode, echoed = await ws.receive(timeout=3.0)
-            assert opcode == WSOpcode.TEXT
-            assert echoed == payload
+            echoed = await asyncio.wait_for(ws.receive(), 3.0)
+            assert echoed == payload.decode()
             await ws.close()
 
     async def test_echo_binary_frame(self, rfc8441_server_port):
@@ -174,8 +172,7 @@ class TestRFC8441DataExchange:
             ws = await c.connect(path='/ws')
             payload = bytes(range(256))
             await ws.send_bytes(payload)
-            opcode, echoed = await ws.receive(timeout=3.0)
-            assert opcode == WSOpcode.BINARY
+            echoed = await asyncio.wait_for(ws.receive(), 3.0)
             assert echoed == payload
             await ws.close()
 
@@ -189,7 +186,7 @@ class TestRFC8441DataExchange:
             for msg in messages:
                 await ws.send_bytes(msg)
             for msg in messages:
-                opcode, echoed = await ws.receive(timeout=3.0)
+                echoed = await asyncio.wait_for(ws.receive(), 3.0)
                 assert echoed == msg
             await ws.close()
 
@@ -216,8 +213,7 @@ class TestRFC8441DataExchange:
             ws = await c.connect(path='/ws')
             payload = os.urandom(size)
             await ws.send_bytes(payload)
-            opcode, echoed = await ws.receive(timeout=5.0)
-            assert opcode == WSOpcode.BINARY
+            echoed = await asyncio.wait_for(ws.receive(), 5.0)
             assert echoed == payload
             await ws.close()
 
@@ -240,7 +236,7 @@ class TestRFC8441Close:
         ) as c:
             ws = await c.connect(path='/ws')
             await ws.send_bytes(b'ping')
-            _, echoed = await ws.receive(timeout=3.0)
+            echoed = await asyncio.wait_for(ws.receive(), 3.0)
             assert echoed == b'ping'
             await ws.close()
 

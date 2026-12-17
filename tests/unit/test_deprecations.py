@@ -108,6 +108,7 @@ TRIGGERS = {
                                           _downstream)), False),
     'BBD016': (lambda: blackbull.fault_injection.StepOp, True),
     'BBD017': (lambda: blackbull.fault_injection.scenario_h2_to_json, True),
+    'BBD018': (lambda: blackbull.client.WebSocketH2Session, True),
 }
 
 

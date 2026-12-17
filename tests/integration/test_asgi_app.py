@@ -14,7 +14,6 @@ from blackbull.router import ConfigurationError, HTTPException
 from blackbull.protocol.frame_types import ErrorCodes
 from blackbull.server import Server
 from blackbull.protocol.http1 import ChunkedDecoder, MessageError
-from blackbull.server.ws_codec import WSOpcode
 from blackbull.utils import Scheme
 from blackbull.websocket import WebSocket
 from tests.conformance.http2._harness import h2_connect, h2_section, h2_terminal
@@ -426,11 +425,7 @@ async def test_foreign_websocket_can_accept_and_exchange_messages(client_type, h
         async with client_type('127.0.0.1', server.server.port, ssl=tls) as client:
             ws = await asyncio.wait_for(client.connect('/ws'), 5)
             await ws.send_text('hello')
-            message = await asyncio.wait_for(ws.receive(), 5)
-            if tls:
-                assert message == (WSOpcode.TEXT, b'hello')
-            else:
-                assert message['text'] == 'hello'
+            assert await asyncio.wait_for(ws.receive(), 5) == 'hello'
 
 
 @pytest.fixture
@@ -510,7 +505,7 @@ async def test_a_wrapped_blackbull_app_keeps_its_websockets():
             ws = await client.connect('/ws', subprotocols=[b'chat'])
             assert ws.subprotocol == b'chat'
             await ws.send_text('hi')
-            reply = (await ws.receive())['text']
+            reply = await ws.receive()
             await ws.close()
 
     assert reply == 'hi'

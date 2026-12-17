@@ -107,8 +107,17 @@ def encode_frame(payload: bytes, opcode: WSOpcode | int = WSOpcode.TEXT,
     else:
         header += bytes([mask_bit | 127]) + length.to_bytes(8, 'big')
     mask_key = os.urandom(4)
-    masked_payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
-    return header + mask_key + masked_payload
+    return header + mask_key + _mask(mask_key, payload, length)
+
+
+def _mask(key: bytes, data: bytes, length: int) -> bytes:
+    """XOR the *length* bytes of *data* with the repeated 4-byte *key*; masks
+    and unmasks (RFC 6455 §5.3)."""
+    extended = key * ((length + 3) // 4)
+    if len(extended) > length:
+        extended = extended[:length]
+    return (int.from_bytes(data, 'big')
+            ^ int.from_bytes(extended, 'big')).to_bytes(length, 'big')
 
 
 async def read_frame_header(reader) -> WSFrameHeader:
@@ -231,15 +240,7 @@ async def read_payload(
         return await reader.readexactly(length)
 
     mask = await reader.readexactly(4)
-    raw = await reader.readexactly(length)
-    if length == 0:
-        return raw
-    extended_mask = mask * ((length + 3) // 4)
-    if len(extended_mask) > length:
-        extended_mask = extended_mask[:length]
-    return (int.from_bytes(raw, 'big')
-            ^ int.from_bytes(extended_mask, 'big')
-            ).to_bytes(length, 'big')
+    return _mask(mask, await reader.readexactly(length), length)
 
 
 async def read_frame(reader) -> tuple[int, bytes]:

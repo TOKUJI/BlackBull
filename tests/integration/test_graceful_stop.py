@@ -19,8 +19,8 @@ from blackbull.client import WebSocketClient, WebSocketH2Client
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse, NativeWSMessage
 from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
-from blackbull.server.ws_codec import WSOpcode
 from blackbull.utils import Scheme
+from blackbull.websocket import WebSocketDisconnect
 from tests.caps._drive import WS_UPGRADE
 from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
 from tests.harness import read_h2_frame, served
@@ -160,12 +160,10 @@ async def test_a_websocket_is_told_the_server_is_going_away(client_type, h2_ws):
         async with client_type('127.0.0.1', server.server.port, ssl=tls) as client:
             ws = await asyncio.wait_for(client.connect('/ws'), 5)
             stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
-            message = await asyncio.wait_for(ws.receive(), 5)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                await asyncio.wait_for(ws.receive(), 5)
             await stop
-    if client_type is WebSocketH2Client:
-        assert message == (WSOpcode.CLOSE, struct.pack('>H', 1001))
-    else:
-        assert message == {'type': 'websocket.disconnect', 'code': 1001}
+    assert closed.value.code == 1001
 
 
 def _blocked_sender_app(payload: bytes, sending: asyncio.Event, sent: asyncio.Event) -> BlackBull:
@@ -198,8 +196,10 @@ async def test_a_send_in_progress_finishes_before_going_away(h2, h2_ws):
                 assert not sent.is_set()
                 stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
                 await asyncio.sleep(0.2)
-                assert await ws.receive() == (WSOpcode.BINARY, payload)
-                assert await ws.receive() == (WSOpcode.CLOSE, struct.pack('>H', 1001))
+                assert await ws.receive() == payload
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    await ws.receive()
+                assert closed.value.code == 1001
                 await stop
             return
         wire = await server.wire()

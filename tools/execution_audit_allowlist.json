@@ -2,7 +2,6 @@
   "binding:blackbull/client/client.py:NegotiatedClient": "Return-type union for the negotiated client; consumed by static typing rather than the uninstrumented protocol loop.",
   "binding:blackbull/client/http2.py:_InboundFrame": "Private type union for frame annotations; the decoder dispatches on concrete frame classes at runtime.",
   "function:blackbull/client/http2.py:HTTP2Client._open_peer_stream": "Shared-core refusal hook for unsolicited peer streams; normal server push is registered through PUSH_PROMISE first.",
-  "function:blackbull/client/websocket.py:_WebSocketSession._send_close": "Abstract session hook; the H1 and H2 session implementations own the concrete close write.",
   "function:blackbull/extension.py:Extension.init_app": "Abstract extension registration contract; subclasses must supply their own implementation.",
   "function:blackbull/fault_injection/_scenario.py:_out": "Nested-byte scenario encoder fallback; built-in vocabularies do not currently select it. Retained pending a separate codec-scope decision.",
   "function:blackbull/fault_injection/_scenario.py:_FaultServer._connection": "Abstract fault-server connection factory; role-specific servers provide the concrete connection.",
@@ -41,5 +40,8 @@
   "binding:blackbull/testing/native.py:_HeaderInput": "Public helper header annotation alias; runtime header conversion handles concrete mappings and sequences.",
   "function:blackbull/connection.py:Connection.form": "typing.overload signature for form(); never called at runtime.",
   "function:blackbull/connection.py:Connection.form#2": "typing.overload signature for form(model); never called at runtime.",
-  "binding:blackbull/connection.py:_T": "TypeVar of the form() overloads; read by static typing, not at runtime."
+  "binding:blackbull/connection.py:_T": "TypeVar of the form() overloads; read by static typing, not at runtime.",
+  "function:blackbull/websocket.py:_Messages.receive": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method.",
+  "function:blackbull/websocket.py:_Messages.send_bytes": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method.",
+  "function:blackbull/websocket.py:_Messages.send_text": "Abstract message-transport hook; WebSocket and WebSocketSession supply the concrete method."
 }

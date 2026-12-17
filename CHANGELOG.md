@@ -35,10 +35,32 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- `WebSocketClient` and `WebSocketH2Client` now both return one
+  `WebSocketSession` with the server `WebSocket`'s message API (BLA-556).
+  `receive()` returns `str` or `bytes` and raises
+  `blackbull.websocket.WebSocketDisconnect` when the peer closes, instead of an
+  ASGI event dict (HTTP/1.1) or an `(opcode, payload)` tuple (HTTP/2). Migrate:
+  `event['text']` / `event['bytes']` and `payload` become the returned value;
+  a `websocket.disconnect` event or a `CLOSE` tuple becomes
+  `except WebSocketDisconnect as closed: closed.code`;
+  `receive(timeout=t)` becomes `async with asyncio.timeout(t): await receive()`;
+  `send_text(text=...)` becomes `send_text(data=...)`. A send on a lost
+  connection raises `blackbull.client.ConnectionError` on both transports,
+  instead of `ConnectionResetError` (HTTP/1.1) or `ClientDisconnected`, or
+  nothing for the first lost send (HTTP/2). Sessions are built by the two
+  clients; the constructor changed.
+  The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
+  `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
+
 - At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener until
   a slot frees, instead of answering HTTP/1.1 and h2c with `503`. New
   connections wait unanswered in the OS backlog and may time out. TLS
   preparation counts against the cap (BLA-693).
+
+### Deprecated
+
+- `blackbull.client.WebSocketH2Session` is an alias of `WebSocketSession`; it
+  warns on access and is removed no earlier than 2027-12-17 (BBD018, BLA-556).
 
 ## [0.84.1] — 2026-12-16
 

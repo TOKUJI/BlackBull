@@ -10,7 +10,7 @@ import pytest
 from blackbull.native import NativeResponse
 from blackbull.client.exceptions import StreamReset
 from blackbull.client.http2 import HTTP2Client
-from blackbull.client.websocket_h2 import WebSocketH2Session
+from blackbull.client.websocket_h2 import _stream_session
 from blackbull.server.http2_ws import HTTP2StreamReader
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import ErrorCodes
@@ -327,10 +327,8 @@ async def test_websocket_close_waits_for_credit_and_ends_stream(reuse_sender):
     client._control_sender = HTTP2Sender(writer, client.frame_factory, 0)
     window = client._conn_window
     window.size = 0
-    kwargs = {'sender': client._make_sender(1)} if reuse_sender else {}
-    session = WebSocketH2Session(client, 1, HTTP2StreamReader(1, _no_credit),
-                                 **kwargs)
-    session._disconnect_seen = True
+    sender = client._make_sender(1) if reuse_sender else None
+    session = _stream_session(client, 1, HTTP2StreamReader(1, _no_credit), sender)
     task = asyncio.create_task(session.close())
     try:
         await _turn()
@@ -396,9 +394,9 @@ async def test_websocket_close_cleans_up_when_flow_control_wait_ends(outcome):
     client = HTTP2Client('localhost', 1)
     client._writer = writer
     client._conn_window.size = 0
-    session = WebSocketH2Session(client, 1, HTTP2StreamReader(1, _no_credit))
-    session._disconnect_seen = True
-    session._sender._flow_control_timeout = 0.01 if outcome == 'timeout' else 0.0
+    sender = client._make_sender(1)
+    sender._flow_control_timeout = 0.01 if outcome == 'timeout' else 0.0
+    session = _stream_session(client, 1, HTTP2StreamReader(1, _no_credit), sender)
     task = asyncio.create_task(session.close())
     try:
         await _turn()

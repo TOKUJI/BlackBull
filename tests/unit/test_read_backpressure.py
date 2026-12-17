@@ -176,9 +176,9 @@ async def test_websocket_frame_past_the_mark_round_trips():
         async with WebSocketClient('127.0.0.1', srv.port) as client:
             ws = await client.connect('/ws')
             await ws.send_bytes(b'z' * _OVER)
-            event = await asyncio.wait_for(ws.receive(), timeout=15)
+            message = await asyncio.wait_for(ws.receive(), timeout=15)
 
-    assert len(event.get('bytes') or b'') == _OVER, (
+    assert len(message) == _OVER, (
         'a WebSocket frame larger than the high-water mark never came back — '
         'the read paused waiting for bytes it had refused to read')
 

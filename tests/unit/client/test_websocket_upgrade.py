@@ -10,6 +10,7 @@ from blackbull import BlackBull
 from blackbull.client import ClientConnection, HandshakeError, WebSocketClient
 from blackbull.server.sender import AsyncioWriter
 from blackbull.utils import Scheme
+from blackbull.websocket import WebSocketDisconnect
 from tests.harness import Wire, peer, served
 
 
@@ -61,9 +62,9 @@ async def test_valid_upgrade_preserves_negotiation_and_buffered_frames(changes, 
         async with WebSocketClient('127.0.0.1', origin.port) as client:
             session = await client.connect('/ws', subprotocols=iter(offered))
             assert session.subprotocol == chosen
-            event = await session.receive()
-            assert event['type'] == 'websocket.receive' and event['text'] == 'ok'
-            assert (await session.receive())['type'] == 'websocket.disconnect'
+            assert await session.receive() == 'ok'
+            with pytest.raises(WebSocketDisconnect):
+                await session.receive()
         await asyncio.wait_for(origin.closed.wait(), 1)
 
 
@@ -74,7 +75,7 @@ async def test_session_owns_transport_after_upgrade():
             session = await client.connect('/ws')
             with pytest.raises(HandshakeError):
                 await client.connect('/second-upgrade')
-            assert (await session.receive())['text'] == 'ok'
+            assert await session.receive() == 'ok'
             await session.close()
             await session.close()
             await asyncio.wait_for(origin.closed.wait(), 1)
@@ -294,8 +295,9 @@ async def test_interim_head_before_upgrade(fields, accepted):
         async with WebSocketClient('127.0.0.1', origin.port) as client:
             if accepted:
                 session = await client.connect('/ws')
-                assert (await session.receive())['text'] == 'ok'
-                assert (await session.receive())['type'] == 'websocket.disconnect'
+                assert await session.receive() == 'ok'
+                with pytest.raises(WebSocketDisconnect):
+                    await session.receive()
             else:
                 with pytest.raises(HandshakeError):
                     await client.connect('/ws')

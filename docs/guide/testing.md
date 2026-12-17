@@ -668,14 +668,13 @@ async def test_ws_echo(server_port):
     async with WebSocketClient('localhost', server_port) as client:
         session = await client.connect('/ws')
         await session.send_text('hello')
-        event = await session.receive()
-        assert event['text'] == 'hello'
+        assert await session.receive() == 'hello'
         await session.close()
 ```
 
-`send_text` / `send_bytes` cover both frame types and `receive`
-returns the next event; fragmented messages are reassembled
-transparently (matching the server-side semantics — see
+The session has the server `WebSocket`'s message API: `receive()` returns
+`str` or `bytes` and raises `WebSocketDisconnect` when the peer closes;
+fragmented messages are reassembled (see
 [WebSockets](websockets.md#fragmented-messages)).
 
 `connect()` takes its own `response_timeout` (default **5 s**): a

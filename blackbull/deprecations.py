@@ -87,6 +87,9 @@ DEPRECATIONS: dict[str, Deprecation] = {
         'the scenario_*_to_json and scenario_*_from_json functions',
         'the scenario class methods to_json() and from_json()', 'v0.85.0',
         'no earlier than 2027-12-17', 'BLA-403'),
+    'BBD018': Deprecation(
+        'blackbull.client.WebSocketH2Session', 'blackbull.client.WebSocketSession',
+        'v0.85.0', 'no earlier than 2027-12-17', 'BLA-556'),
 }
 
 

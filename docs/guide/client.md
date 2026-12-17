@@ -202,8 +202,17 @@ closes the transport on `close()`; leaving the client context also closes it.
 HTTP/2 Extended CONNECT sends `Sec-WebSocket-Version: 13`. It rejects unoffered
 subprotocols or extensions by resetting the stream while keeping the connection open.
 
+Both WebSocket clients return one `WebSocketSession` with the server
+[`WebSocket`](websockets.md)'s message API: `receive()` returns `str` for text
+and `bytes` for binary and raises `WebSocketDisconnect` carrying the peer's
+close code; `receive_text()`, `receive_bytes()`, `receive_json()`,
+`send_text()`, `send_bytes()`, `send_json()`, `send()` and `async for` behave
+as on the server, and `ping()` sends a PING. Bound a read with
+`asyncio.timeout`.
+
 WebSocket sends raise `RuntimeError('session is closed')` once local closing
-starts or the reader detects peer closure. Concurrent `session.close()` calls
+starts or the reader detects peer closure, and client `ConnectionError` on both
+transports from the first send that finds the connection gone. Concurrent `session.close()` calls
 wait for reader and transport/stream cleanup, including when cancelled.
 
 ### A stall is not a `ClientError`, on purpose
