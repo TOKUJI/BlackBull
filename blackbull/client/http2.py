@@ -788,6 +788,9 @@ class HTTP2Client(HTTP2Connection):
             await self._credit_connection(frame.length)
         elif ftype == FrameTypes.RST_STREAM:
             self._stream_readers.pop(frame.stream_id, None)
+            stream = self.root_stream.children.get(frame.stream_id)
+            if stream is not None:  # never answered with our own reset (§5.4.2)
+                stream.state = StreamState.CLOSED
             reader.put_disconnect()
             await self._credit_connection(reader.take_uncredited())
         return False

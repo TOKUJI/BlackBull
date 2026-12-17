@@ -163,6 +163,21 @@ async def test_a_websocket_closed_by_both_sides_is_not_reset():
     assert _resets(seen) == []
 
 
+async def test_a_websocket_the_peer_reset_is_not_reset_back():
+    def answer(f):
+        if f[0] == _HEADERS:
+            return _head(1, b'200', end=False)
+        if f[0] == _DATA:
+            return _frame(_RST, 0, 1, _CANCEL)
+        return None
+
+    cm, seen = await _origin(answer)
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        session = await ws.connect('/ws')
+        await session.close(drain_timeout=2.0)
+    assert _resets(seen) == []
+
+
 async def test_an_unanswered_websocket_handshake_is_cancelled():
     cm, seen = await _origin(lambda f: None)
     async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
