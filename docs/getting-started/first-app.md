@@ -43,8 +43,9 @@ async def get_task(task_id: int):  # str captured, int() applied
 ```
 
 `int`, `float`, `bool` and `str` parse as query parameters do (`bool`
-takes `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`), and a value that
-fails, such as `/tasks/abc`, is answered 404.  To leave such a URL to
+takes `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`); other classes are
+called with the string.  A value the annotation refuses, such as
+`/tasks/abc`, is answered 404.  To leave such a URL to
 another route instead, use a path converter, which matches only that
 type:
 
