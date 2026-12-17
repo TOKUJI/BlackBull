@@ -6319,7 +6319,8 @@ listing it in the route declaration. A 405 response advertises both
 <p>Any valid method token is accepted, as a string or an <code>HTTPMethod</code>
 member — extension methods (<code>PROPFIND</code>, vendor tokens) route the same
 way as the standard ones, and appear in the 405 <code>Allow</code> header when
-another method hits the path.</p>
+another method hits the path. A method that is neither standard nor
+registered on any route is answered 501, whatever the path.</p>
 <h3 id="the-query-method-rfc-10008">The QUERY method (RFC 10008)<a class="headerlink" href="#the-query-method-rfc-10008" title="Permanent link">&para;</a></h3>
 <p>QUERY — the first new standard HTTP method since PATCH — is a <strong>safe,
 idempotent, cacheable</strong> request that carries a <strong>request body</strong>, closing

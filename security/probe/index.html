@@ -6835,8 +6835,7 @@ row and does not fail the run.  A failure that does not match stays
 <code>FAIL</code>, marked <code>new failure, not the BLA-… shape</code>.  A <code>fixed_issue</code>
 pass is <code>FIXED</code> (the fix holds, the row guards the regression); a
 <code>fixed_issue</code> failure stays <code>FAIL</code>, prefixed <code>REGRESSION, fixed in
-BLA-…</code>.  H1-ROBUST-001 carries <code>known_issue='BLA-527'</code> with signature
-<code>('answered 405', 'answered 501')</code>; its oracle is untouched.</p>
+BLA-…</code>.  H1-ROBUST-001 carries <code>fixed_issue='BLA-527'</code>.</p>
 <p>The severity column is the rank a <em>failure</em> of that check
 carries, per <a href="../severity/">severity criteria</a>; a hang or crash escalates the
 H1-ROBUST/H2-ROBUST/CHUNK checks to High, as that document's defaults table
@@ -6891,7 +6890,7 @@ open.</p>
 </tr>
 <tr>
 <td>H1-ROBUST-001</td>
-<td>request line <code>FOO / HTTP/1.1</code> → 4xx or 501/505 or connection close; 2xx/3xx and other 5xx = FAIL</td>
+<td>request line <code>FOO / HTTP/1.1</code> → 501 or connection close; anything else = FAIL</td>
 </tr>
 <tr>
 <td>H1-ROBUST-002</td>

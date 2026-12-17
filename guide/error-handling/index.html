@@ -6157,6 +6157,10 @@ them with <code>@app.on_error(...)</code>.</p>
 </thead>
 <tbody>
 <tr>
+<td>Method neither standard nor registered on any route</td>
+<td>501</td>
+</tr>
+<tr>
 <td>Path not registered</td>
 <td>404</td>
 </tr>
@@ -6247,7 +6251,7 @@ code or exception type:</p>
 <li>The framework default.</li>
 </ol>
 <p>An explicit <code>@app.on_error(Exception)</code> takes priority over status handlers.
-Route lookup 404/405 uses status handlers directly.</p>
+Route lookup 404/405/501 uses status handlers directly.</p>
 <h2 id="whats-in-connstate">What's in <code>conn.state</code><a class="headerlink" href="#whats-in-connstate" title="Permanent link">&para;</a></h2>
 <p>The framework populates <code>conn.state</code> with information about
 the error before calling your handler:</p>
