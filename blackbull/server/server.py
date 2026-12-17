@@ -368,8 +368,8 @@ class _Listening:
 
 class _AcceptGate:
     """Accept for every listener, counting each descriptor from ``accept()``
-    until it is closed.  Accepting pauses while preparing plus serving
-    connections fill the service cap, or held descriptors fill their limit.
+    until it is closed.  Accepting pauses while connections not yet finished
+    fill the service cap, or held descriptors fill their limit.
 
     Public loop API only, so the bound holds on every event loop.
     """
@@ -382,7 +382,8 @@ class _AcceptGate:
         self._limit = 0
         self._service_limit = 0
         self._active = 0
-        self._preparing = 0
+        #: Preparing plus serving: what the service cap counts.
+        self._occupied = 0
         #: Not reset by close(): transport releases arrive after it.
         self._held: set[_Admission] = set()
         self._closing: dict[_Admission, float] = {}
@@ -412,7 +413,7 @@ class _AcceptGate:
         self._service_limit = max_connections
         self._limit = (max_connections + _CLOSING_RESERVE
                        if max_connections else 0)
-        self._paused = self._full() is not None
+        self._paused = self._full()
         self._schedule_closures()
         listening: list[_Listening] = []
         try:
@@ -531,15 +532,16 @@ class _AcceptGate:
             return False
         if admission.state == 'preparing':
             admission.state = 'serving'
-            self._preparing -= 1
             self._active += 1
         return admission.state == 'serving'
 
     def finish(self, admission: _Admission) -> None:
         if admission.state == 'serving':
-            self._active -= 1
             admission.state = 'finished'
-            self._resume_if_room()
+            self._active -= 1
+            self._occupied -= 1
+            if self._paused and not self._full():
+                self._resume()
 
     def watch_close(self, admission: _Admission) -> None:
         if (not self._watch_closures
@@ -547,7 +549,6 @@ class _AcceptGate:
                 or admission.state == 'serving'
                 or admission in self._closing):
             return
-        self._vacate(admission)
         self._closing[admission] = self._loop.time() + self._closing_timeout
         self._schedule_closures()
 
@@ -568,38 +569,29 @@ class _AcceptGate:
 
     def _hold(self, admission: _Admission) -> None:
         admission.state = 'preparing'
-        self._preparing += 1
-        self._held.add(admission)
-        if not self._paused:
-            cap = self._full()
-            if cap is not None:
-                self._pause(cap)
+        self._occupied += 1
+        held = self._held
+        held.add(admission)
+        # _full(), inlined for the accept path: keep the two in step.
+        if (self._limit and not self._paused
+                and (len(held) >= self._limit
+                     or self._occupied >= self._service_limit)):
+            self._pause()
 
-    def _vacate(self, admission: _Admission) -> None:
-        if admission.state == 'preparing':
-            self._preparing -= 1
-        admission.state = 'finished'
-
-    def _full(self) -> str | None:
-        """The cap that accepting must pause for, if any."""
-        if self._limit and len(self._held) >= self._limit:
-            return 'max_held_connections'
-        if self._service_limit and self._active + self._preparing >= self._service_limit:
-            return 'max_connections'
-        return None
-
-    def _resume_if_room(self) -> None:
-        if self._paused and self._full() is None:
-            self._resume()
+    def _full(self) -> bool:
+        # Both limits are set together, or both zero.
+        return bool(self._limit) and (len(self._held) >= self._limit
+                                      or self._occupied >= self._service_limit)
 
     def _release(self, admission: _Admission) -> None:
         if self._closing:
             self._closing.pop(admission, None)
         if admission.state == 'preparing':
-            self._vacate(admission)
+            self._occupied -= 1
         held = self._held
         held.discard(admission)
-        self._resume_if_room()
+        if self._paused and not self._full():
+            self._resume()
         if not held and self._all_released is not None:
             self._all_released.set_result(None)
             self._all_released = None
@@ -639,16 +631,16 @@ class _AcceptGate:
             task.cancel()
         return connecting
 
-    def _pause(self, cap: str) -> None:
+    def _pause(self) -> None:
         self._paused = True
-        if cap == 'max_connections':
-            log_cap_hit('max_connections',
-                        requested=self._active + self._preparing + 1,
-                        limit=self._service_limit,
-                        counter=self._cap_hits, protocol='tcp')
-        else:
+        if self.held >= self._limit:
             log_cap_hit('max_held_connections',
                         requested=self.held + 1, limit=self._limit,
+                        counter=self._cap_hits, protocol='tcp')
+        else:
+            log_cap_hit('max_connections',
+                        requested=self._occupied + 1,
+                        limit=self._service_limit,
                         counter=self._cap_hits, protocol='tcp')
         for entry in self._listening:
             entry.stop_reading()

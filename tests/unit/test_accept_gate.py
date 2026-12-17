@@ -181,21 +181,24 @@ async def test_the_service_pause_logs_one_max_connections_cap_hit(caplog):
 @pytest.mark.asyncio
 async def test_the_admission_pause_logs_one_held_connections_cap_hit(caplog):
     gate = _AcceptGate()
-    gate._limit = 2
+    gate.arm([], 1, 16)
+    limit = gate.held_limit
+    closing = [_closing(gate) for _ in range(limit - 1)]
 
     with caplog.at_level(logging.WARNING, logger='blackbull.caps'):
         first = _Admission(gate)
-        _Admission(gate)
         first.release()
-        _Admission(gate)
+        _Admission(gate).release()
 
     records = [record for record in caplog.records
                if record.name == 'blackbull.caps'
                and getattr(record, 'cap', None) == 'max_held_connections']
+    gate.close()
+    for admission in closing:
+        admission.release()
     assert len(records) == 1, [record.getMessage() for record in records]
-    assert records[0].limit == 2, records[0].limit
     # The arrival that exceeded, as at every other cap site.
-    assert records[0].requested == 3, records[0].requested
+    assert (records[0].limit, records[0].requested) == (limit, limit + 1)
 
 
 @pytest.mark.asyncio

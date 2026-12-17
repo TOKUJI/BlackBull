@@ -18,12 +18,10 @@ Each worker applies two limits across all its listeners:
 already open. The 16 closing slots come from the separate 64-descriptor
 reserve. `0` disables both limits. Neither limit evicts existing service work.
 
-When either limit is full, the worker pauses accept on every listener, before
-any protocol is detected, and resumes as soon as both have room. A finished
-service frees its slot while its descriptor is still closing. Arrivals wait in
-the OS backlog (`BB_SOCKET_BACKLOG`) unanswered: a client may wait, time out,
-or fail to connect, and no 503 is sent. These produce distinct
-`blackbull.caps` records: `max_connections` and `max_held_connections`. Startup logs show both
+When either limit is full, the worker pauses accept on every listener, for
+every protocol alike, until both have room. Arrivals wait unanswered in the OS
+backlog (`BB_SOCKET_BACKLOG`) and may time out; no 503 is sent. The pauses log
+`max_connections` and `max_held_connections` on `blackbull.caps`. Startup logs show both
 effective limits; `Server.active_connections` and `Server.held_connections`
 are read-only gauges. Active work can outlive its FD while its actor unwinds.
 
