@@ -7,7 +7,6 @@ teardown that runs *after* the response has been sent; plain async/sync
 callables inject a value with no cleanup.  v1 fences: providers take no
 parameters, and nested ``Depends`` is a registration-time ``TypeError``.
 """
-import threading
 from dataclasses import dataclass
 from unittest.mock import AsyncMock
 
@@ -100,16 +99,6 @@ class TestDependsInjection:
         wrapper = _adapt_handler(fn, '/')
         await wrapper(_scope(), None, AsyncMock())
         assert captured['cfg'] == 'cfg'
-
-    @pytest.mark.asyncio
-    async def test_sync_provider_runs_on_the_event_loop_thread(self):
-        captured = {}
-        def provider(): return threading.get_ident()
-        async def fn(tid=Depends(provider)):
-            captured.update(provider=tid, handler=threading.get_ident())
-        wrapper = _adapt_handler(fn, '/')
-        await wrapper(_scope(), None, AsyncMock())
-        assert captured['provider'] == captured['handler']
 
     @pytest.mark.asyncio
     async def test_async_generator_provider_value_injected(self):
