@@ -10,24 +10,39 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Any, Iterable
 
-from ..actor import Actor, Message as ActorMessage
+from ..actor import Actor
+from ..actor import Message as ActorMessage
 from .messages import MQTTPublish, topic_matches_filter
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TAP_QUEUE = 1024
-_NO_PROPERTIES: Mapping[str, Any] = MappingProxyType({})
+
+
+class _Properties(dict):
+    """A dict that refuses edits, so it still serializes and copies."""
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError('Message.properties is read-only; copy it with dict(...)')
+
+    __setitem__ = __delitem__ = __ior__ = _refuse
+    clear = pop = popitem = setdefault = update = _refuse
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+
+_NO_PROPERTIES: Mapping[str, Any] = _Properties()
 
 
 @dataclass(frozen=True)
 class Message:
     """A published message every matching tap shares.
 
-    ``properties`` is a read-only snapshot taken at construction: repeated
-    properties such as ``user_properties`` are tuples.  Copy to edit:
+    ``properties`` is a snapshot taken at construction, a dict that refuses
+    edits: repeated properties such as ``user_properties`` are tuples.  Copy to edit:
     ``dict(msg.properties)``.
     """
     topic: str
@@ -46,7 +61,7 @@ class Message:
             if isinstance(value, list):  # repeated: subscription ids, user pairs
                 frozen[key] = tuple([tuple(item) if isinstance(item, list) else item
                                      for item in value])
-        object.__setattr__(self, 'properties', MappingProxyType(frozen))
+        object.__setattr__(self, 'properties', _Properties(frozen))
 
 
 @dataclass(frozen=True)

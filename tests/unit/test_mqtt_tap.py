@@ -5,6 +5,10 @@ dispatch path, and the decoupled bounded :class:`TapActor` (drop-newest).
 """
 import asyncio
 import contextlib
+import copy
+import dataclasses
+import json
+import pickle
 
 import pytest
 
@@ -275,6 +279,26 @@ async def test_a_publish_keeps_its_own_properties(mode):
     [seen] = await _observed(mode, publish, count=1)
     assert seen == _FROZEN
     assert publish.properties == _PROPS
+
+
+@pytest.mark.parametrize('properties', [{}, _PROPS])
+def test_a_message_still_serializes_and_copies(properties):
+    message = Message(topic='a', payload=b'x', properties=properties)
+    assert json.loads(json.dumps(message.properties)) == json.loads(json.dumps(_FROZEN if properties else {}))
+    assert pickle.loads(pickle.dumps(message)) == message
+    assert copy.deepcopy(message) == message
+    assert dataclasses.asdict(message)['properties'] == message.properties
+
+
+def test_every_edit_is_refused():
+    properties = Message(topic='a', payload=b'x', properties=_PROPS).properties
+    for edit in (lambda: properties.update(k='v'), lambda: properties.pop('content_type'),
+                 lambda: properties.setdefault('k', 'v'), properties.clear, properties.popitem):
+        with pytest.raises(TypeError):
+            edit()
+    with pytest.raises(TypeError):
+        del properties['content_type']
+    assert properties == _FROZEN
 
 
 def test_nested_lists_are_frozen():

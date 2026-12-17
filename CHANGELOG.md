@@ -35,8 +35,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
-- `blackbull.mqtt.Message.properties` is a read-only mapping that every
-  matching `on_message` tap shares, instead of a `dict` copied per tap
+- `blackbull.mqtt.Message.properties` is a `dict` that refuses edits, shared
+  by every matching `on_message` tap, instead of a `dict` copied per tap
   (BLA-782). Repeated properties such as `user_properties` and
   `subscription_identifier` are tuples, and the snapshot is taken once per
   PUBLISH. A tap that edited its copy raises `TypeError` or `AttributeError`.

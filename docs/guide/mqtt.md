@@ -65,9 +65,9 @@ every subscribed MQTT client whether or not a handler matches. A handler that
 raises is isolated and logged — it never disturbs the broker or other handlers.
 
 Every matching tap receives the same `Message`. Its `properties` is a
-read-only snapshot taken when the PUBLISH is handed to the taps: assigning to
-it raises `TypeError`, and repeated properties (`user_properties`,
-`subscription_identifier`) are tuples. Copy before editing:
+snapshot taken when the PUBLISH is handed to the taps, a `dict` that refuses
+edits with `TypeError` but still serializes and copies; repeated properties
+(`user_properties`, `subscription_identifier`) are tuples. Copy before editing:
 
 ```python
 @mqtt.on_message(topic='#')
