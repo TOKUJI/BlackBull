@@ -48,16 +48,15 @@ def _identity_str(raw: str) -> str:
     return raw
 
 
-# What OpenAPI's integer and number mean in text, as the int path converter
-# matches: ASCII digits, no sign but '-', no '_' or spaces, finite.
-_INT_TEXT = re.compile(r'-?[0-9]+')
+# What OpenAPI's integer and number mean in text: ASCII digits, no sign but
+# '-', no '_' or spaces, and a finite float.
 _FLOAT_TEXT = re.compile(r'-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
 
 
 def _parse_int(raw: str) -> int:
-    if _INT_TEXT.fullmatch(raw) is None:
-        raise ValueError(f'not an integer: {raw!r}')
-    return int(raw)
+    if raw.isascii() and (raw.isdigit() or raw[:1] == '-' and raw[1:].isdigit()):
+        return int(raw)
+    raise ValueError(f'not an integer: {raw!r}')
 
 
 def _parse_float(raw: str) -> float:
