@@ -309,8 +309,7 @@ row and does not fail the run.  A failure that does not match stays
 `FAIL`, marked `new failure, not the BLA-… shape`.  A `fixed_issue`
 pass is `FIXED` (the fix holds, the row guards the regression); a
 `fixed_issue` failure stays `FAIL`, prefixed `REGRESSION, fixed in
-BLA-…`.  H1-ROBUST-001 carries `known_issue='BLA-527'` with signature
-`('answered 405', 'answered 501')`; its oracle is untouched.
+BLA-…`.  H1-ROBUST-001 carries `fixed_issue='BLA-527'`.
 
 The severity column is the rank a *failure* of that check
 carries, per [severity criteria](severity.md); a hang or crash escalates the
@@ -333,7 +332,7 @@ open.
 | ROUTES-005 | middleware contracts: gzip on `/big` with exact decoded bytes, CORS preflight carries Access-Control-Allow-Origin, cache headers present, TrustedProxy rewrites the client IP from X-Forwarded-For, `/pcstatic/hello.txt` serves the `.gz` sibling with Content-Encoding: gzip |
 | BASELINE-001/003 | `GET /` → 200 and body exactly `ok` (003 runs after all abuse) |
 | BASELINE-002 | `GET /json` → 200 and body is exactly `{"ok": true}` JSON |
-| H1-ROBUST-001 | request line `FOO / HTTP/1.1` → 4xx or 501/505 or connection close; 2xx/3xx and other 5xx = FAIL |
+| H1-ROBUST-001 | request line `FOO / HTTP/1.1` → 501 or connection close; anything else = FAIL |
 | H1-ROBUST-002 | 100 KiB header value → 4xx (431/400) or close; 5xx = FAIL |
 | H1-ROBUST-003 | garbage request-line bytes → 400 or close |
 | H1-ROBUST-004 | CRLF in a header value (a literal `value\r\nX-Injected: 1`, and a bare-CR variant) → reject/close, or the value is kept opaque/sanitized with no injected response header and no CR/LF in the echo (RFC 9110 §5.5); a bare CR that splits into a second field line = FAIL |

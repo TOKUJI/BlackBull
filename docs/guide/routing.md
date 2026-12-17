@@ -39,7 +39,8 @@ listing it in the route declaration. A 405 response advertises both
 Any valid method token is accepted, as a string or an `HTTPMethod`
 member — extension methods (`PROPFIND`, vendor tokens) route the same
 way as the standard ones, and appear in the 405 `Allow` header when
-another method hits the path.
+another method hits the path. A method that is neither standard nor
+registered on any route is answered 501, whatever the path.
 
 ### The QUERY method (RFC 10008)
 

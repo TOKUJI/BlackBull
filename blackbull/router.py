@@ -1266,6 +1266,11 @@ class Router:
         # and shared by reference with every adapted handler, so a converter
         # registered after a route is still honoured.
         self._converters: dict[type, Callable] = {}
+        self._methods: set[str] = set(HTTPMethod)
+
+    def recognizes(self, method: str) -> bool:
+        """*method* is a standard method or one a route registers (RFC 9110 §9.1)."""
+        return method in self._methods
 
     @property
     def cache_max(self) -> int:
@@ -1317,6 +1322,8 @@ class Router:
         for m in methods:
             if isinstance(m, str):
                 _validate_method_token(m)
+        if not isinstance(methods, _AllMethods):
+            self._methods.update(methods)
         scheme  = _ANY_SCHEME if scheme is None or isinstance(scheme, _AnyScheme) \
                   else _to_tuple(scheme)
 

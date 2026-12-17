@@ -9,6 +9,7 @@ them with `@app.on_error(...)`.
 
 | Condition | Default response |
 |---|---|
+| Method neither standard nor registered on any route | 501 |
 | Path not registered | 404 |
 | Method not allowed | 405 + `Allow` header listing valid methods |
 | Unhandled exception in handler | 500 |
@@ -107,7 +108,7 @@ Exceptions, including validation errors and route guards, select:
 3. The framework default.
 
 An explicit `@app.on_error(Exception)` takes priority over status handlers.
-Route lookup 404/405 uses status handlers directly.
+Route lookup 404/405/501 uses status handlers directly.
 
 ## What's in `conn.state`
 

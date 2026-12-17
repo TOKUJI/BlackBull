@@ -19,7 +19,7 @@ machinery — see the gate). Check IDs are validated against the registry by
 | Absolute-form request target is routed by authority | H1-ROBUST-009 |
 | NUL and overlong request targets are refused | H1-ROBUST-010 |
 | Absurd request lines are refused without parsing a request | H1-ROBUST-005 |
-| Unknown methods are answered 501 Not Implemented | H1-ROBUST-001 records the fixture's 405; tracked as BLA-527 (unsupported list until fixed) |
+| Unknown methods are answered 501 Not Implemented | H1-ROBUST-001 |
 | Oversized header lines/fields earn 431 | H1-ROBUST-002 |
 | Content-Length + Transfer-Encoding together must be refused | SMUGGLE-001 (RFC 9112 §6.3) |
 | Obfuscated or duplicated Transfer-Encoding must be refused | SMUGGLE-002 |

@@ -35,6 +35,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- A request method that is neither a standard HTTP method nor registered on
+  any route is answered 501 Not Implemented instead of 405 or 404, on every
+  transport (RFC 9110 §9.1, BLA-527). Register a handler with
+  `@app.on_error(501)` to customise it.
 - `WebSocketClient` and `WebSocketH2Client` now both return one
   `WebSocketSession` with the server `WebSocket`'s message API (BLA-556).
   `receive()` returns `str` or `bytes` and raises

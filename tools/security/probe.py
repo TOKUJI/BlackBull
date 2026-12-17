@@ -725,7 +725,7 @@ def _reject_or_timeout(result: ScenarioResult, timeout: float) -> Verdict | None
 
 #: Acceptable rejection statuses, per check oracle (docs/security/probe.md).
 _ACCEPT_4XX = frozenset(range(400, 500))
-_ACCEPT_METHOD = _ACCEPT_4XX | {501, 505}
+_ACCEPT_METHOD = frozenset({501})
 _ACCEPT_400 = frozenset({400})
 
 
@@ -1299,7 +1299,7 @@ def _baseline_003(probe: Probe) -> Verdict:
 def _h1_robust_001(probe: Probe) -> Verdict:
     raw = b'FOO / HTTP/1.1\r\nHost: probe\r\nConnection: close\r\n\r\n'
     return _abuse_oracle(probe.raw_request('h1-robust-001', raw),
-                         probe.effective_timeout, _ACCEPT_METHOD, '4xx/501/505')
+                         probe.effective_timeout, _ACCEPT_METHOD, '501')
 
 
 def _h1_robust_002(probe: Probe) -> Verdict:
@@ -2833,7 +2833,7 @@ CHECKS: tuple[Check, ...] = (
     Check('ROUTES-003', 'JSON/dataclass and form parsing refuse invalid JSON with 4xx, never 5xx', 'Medium', 'CWE-20', _routes_003, 'h1'),
     Check('ROUTES-004', 'the error route answers 500 with no traceback in the body', 'Medium', 'CWE-209', _routes_004, 'h1'),
     Check('ROUTES-005', 'middleware contracts: compression, CORS preflight, cache headers, trusted proxy, precompressed static', 'Medium', 'CWE-400', _routes_005, 'h1'),
-    Check('H1-ROBUST-001', 'unknown method FOO answered with 4xx/501 or close', 'Info', 'CWE-755', _h1_robust_001, 'h1', 'High', known_issue='BLA-527', known_signature=('answered 405', 'answered 501')),
+    Check('H1-ROBUST-001', 'unknown method FOO answered with 501 or close (RFC 9110 §9.1)', 'Info', 'CWE-755', _h1_robust_001, 'h1', 'High', fixed_issue='BLA-527'),
     Check('H1-ROBUST-002', '100 KiB header value answered with 4xx or close', 'Medium', 'CWE-400', _h1_robust_002, 'h1', 'High'),
     Check('H1-ROBUST-003', 'garbage request-line bytes answered with 400 or close', 'Info', 'CWE-755', _h1_robust_003, 'h1', 'High'),
     Check('H1-ROBUST-004', 'CRLF in a header value rejected, sanitized, or kept opaque (RFC 9110 §5.5)', 'High', 'CWE-113', _h1_robust_004, 'h1'),

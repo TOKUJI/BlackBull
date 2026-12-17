@@ -525,15 +525,13 @@ class TestBlackBullErrorDispatch:
         assert caught == ['KeyError']
 
     @pytest.mark.asyncio
-    async def test_unknown_http_method_returns_405(self):
-        """An HTTP method not in HTTPMethod must return 405, not raise ValueError."""
+    async def test_unknown_http_method_returns_501(self):
+        """An unrecognized method is 501 (RFC 9110 §9.1), not a ValueError."""
         app = self._make_app()
         scope = _make_scope('/hello', method='NOTEXIST')
         send = _CaptureSend()
         await app(scope, None, send)
-        assert send.status == 405, (
-            f"Expected 405 for unknown method NOTEXIST, got {send.status}"
-        )
+        assert send.status == 501
 
 
 @pytest.mark.asyncio
