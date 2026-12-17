@@ -24,7 +24,9 @@ from http import HTTPMethod, HTTPStatus
 
 from blackbull import BlackBull, Response
 from blackbull.testing import TestClient
+from blackbull.client import HTTP1Client
 from blackbull.errors import HTTPException
+from tests.harness import served
 
 
 # ---------------------------------------------------------------------------
@@ -182,8 +184,9 @@ class TestInitAppConvention:
             assert ext._event_fired, (
                 'request_received event must have fired')
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('raises, called', [(False, False), (True, True)])
-    def test_extension_error_handler_fires_for_a_raised_status_only(self, raises, called):
+    async def test_extension_error_handler_fires_for_a_raised_status_only(self, raises, called):
         """A returned ``Response(status=403)`` is an ordinary response;
         the 403 handler fires for a raised ``HTTPException(403)``."""
         app = BlackBull()
@@ -195,10 +198,11 @@ class TestInitAppConvention:
                 raise HTTPException(HTTPStatus.FORBIDDEN)
             return Response(b'forbidden', status=HTTPStatus.FORBIDDEN)
 
-        with TestClient(app) as client:
-            resp = client.get('/secret')
-            assert resp.status_code == 403
-            assert ext._error_handler_called is called
+        async with (served(app) as server,
+                    HTTP1Client('127.0.0.1', server.server.port) as client):
+            resp = await client.request('GET', '/secret')
+        assert resp.status == 403
+        assert ext._error_handler_called is called
 
 
 # ---------------------------------------------------------------------------
