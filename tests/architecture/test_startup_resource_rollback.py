@@ -489,7 +489,7 @@ async def test_run_waits_for_in_progress_stop_despite_repeated_cancellation(
         admission = None
 
         def connection_lost(self, exc):
-            self.admission.release()
+            self.admission.release(self)
 
         def connection_made(self, transport):
             transports.append(transport)

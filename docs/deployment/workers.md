@@ -11,25 +11,22 @@ Each worker applies two limits across all its listeners:
 
 | Quantity | Limit | When its slot is released |
 |---|---|---|
-| Service work, including keep-alive and WebSocket | `BB_MAX_CONNECTIONS` | The connection actor finishes |
-| Held descriptors, including TLS preparation and closing | Service limit + 16 | The transport reports connection loss |
+| Service work, including TLS preparation, keep-alive and WebSocket | `BB_MAX_CONNECTIONS` | The connection actor finishes, or preparation fails |
+| Held descriptors, including closing | Service limit + 16 | The transport reports connection loss |
 
 `auto` derives the service limit from `RLIMIT_NOFILE` and the descriptors
-already open. The 16 preparation/refusal slots come from the separate
-64-descriptor reserve. `0` disables both limits. Neither limit evicts existing
-service work. A freed service slot can admit new work while refused
-connections are still closing, provided the held limit has room.
+already open. The 16 closing slots come from the separate 64-descriptor
+reserve. `0` disables both limits. Neither limit evicts existing service work.
 
-At the service limit, HTTP/1.1 and prior-knowledge h2c receive a best-effort 503
-with `Retry-After: 1` and the text `Service is busy. Please retry shortly.`;
-ALPN-h2 and raw connections close silently. At the held limit, accept pauses
-and arrivals wait in the OS backlog. These produce distinct `blackbull.caps`
-records: `max_connections` and `max_held_connections`. Startup logs show both
+When either limit is full, the worker pauses accept on every listener, for
+every protocol alike, until both have room. Arrivals wait unanswered in the OS
+backlog (`BB_SOCKET_BACKLOG`) and may time out; no 503 is sent. The pauses log
+`max_connections` and `max_held_connections` on `blackbull.caps`. Startup logs show both
 effective limits; `Server.active_connections` and `Server.held_connections`
 are read-only gauges. Active work can outlive its FD while its actor unwinds.
 
 TLS preparation is bounded by `BB_HEADER_TIMEOUT`, or the event loop's TLS
-handshake timeout when zero. Closing after service or refusal is bounded by
+handshake timeout when zero. Closing after service is bounded by
 `BB_WRITE_TIMEOUT`, with an 8-second closing budget when zero. The transport
 is aborted at that deadline; its held slot remains until connection loss.
 
@@ -282,7 +279,7 @@ The defaults match Apache's `LimitRequestLine` /
 
 | Limit | Default | Behaviour |
 |---|---|---|
-| `BB_MAX_CONNECTIONS` | `auto` per worker | Connections beyond the cap are refused at accept time.  Combine with `BB_SOCKET_BACKLOG` for graceful overload.  `0` = unlimited. |
+| `BB_MAX_CONNECTIONS` | `auto` per worker | At the cap, accept pauses and new connections wait in the OS backlog (`BB_SOCKET_BACKLOG`).  `0` = unlimited. |
 | `BB_REQUEST_TIMEOUT` | `0` (off) | Handler deadline in seconds. HTTP/1.1 answers 408 and closes, unless the response was already complete; HTTP/2 cancels the stream with `RST_STREAM CANCEL`. Set a positive budget compatible with long-lived requests. |
 
 ## Shutdown

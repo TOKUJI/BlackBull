@@ -27,6 +27,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener until
+  a slot frees, instead of answering HTTP/1.1 and h2c with `503`. New
+  connections wait unanswered in the OS backlog and may time out. TLS
+  preparation counts against the cap (BLA-693).
+
 ## [0.84.1] — 2026-12-16
 
 ### Changed

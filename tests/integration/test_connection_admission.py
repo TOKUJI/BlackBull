@@ -43,37 +43,16 @@ async def test_early_actor_exit_still_closes_the_connection(monkeypatch, error):
                 await asyncio.sleep(0.001)
 
 
-async def test_service_recovers_while_a_refusal_is_still_closing(monkeypatch):
-    waiting, release = asyncio.Event(), asyncio.Event()
-    linger = ConnectionProtocol.linger_close
-    first_close = True
-
-    async def held_close(conn, *args, **kwargs):
-        nonlocal first_close
-        if first_close:
-            first_close = False
-            waiting.set()
-            await release.wait()
-        await linger(conn, *args, **kwargs)
-
-    monkeypatch.setattr(ConnectionProtocol, 'linger_close', held_close)
-    async with served(make_app(), max_connections=1) as s:
-        try:
-            first = await s.wire()
-            await first.send(b'GET / HTTP/1.1\r\nhost: localhost\r\n\r\n')
-            assert (await first.response()).status == 200
-            refused = await s.wire()
-            assert (await refused.response()).status == 503
-            await asyncio.wait_for(waiting.wait(), 5)
-            first.writer.close()
-            await first.writer.wait_closed()
-            async with asyncio.timeout(5):
-                while s.server.active_connections:
-                    await asyncio.sleep(0.001)
-            assert s.server.held_connections >= 1
-            next_ = await s.wire()
-            await next_.send(b'GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n')
-            assert (await next_.response()).status == 200
-            assert not release.is_set()
-        finally:
-            release.set()
+async def test_accepting_resumes_while_a_finished_connection_is_still_closing():
+    async with served(make_app(), max_connections=1, tls=True) as s:
+        # Served, then never answering the server's close_notify: still held.
+        first = await s.lazy_tls_wire(alpn=['http/1.1'])
+        await first.send(b'GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n')
+        async with asyncio.timeout(5):
+            while s.server.active_connections or not s.server.held_connections:
+                await asyncio.sleep(0.001)
+        assert s.server.held_connections == 1
+        next_ = await asyncio.wait_for(s.wire(), 5)
+        await next_.send(b'GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n')
+        assert (await asyncio.wait_for(next_.response(), 5)).status == 200
+        assert s.server.held_connections == 2

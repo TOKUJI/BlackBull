@@ -28,22 +28,32 @@ async def _past_max_connections() -> str:
         held = await s.wire()
         await held.send(head())
         await held.response()
-        return (await (await s.wire()).recv_all()).split(b' ', 2)[1].decode()
+        waiting = await s.wire()
+        await waiting.send(head())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(waiting.response(), 0.3)
+        return 'queued'
+
+
+#: The service cap of 1 plus the 16-descriptor closing reserve.
+HELD_LIMIT = 1 + 16
 
 
 async def _past_held_connections() -> str:
     async with served(make_app(), max_connections=1, tls=True) as s:
-        clients = await asyncio.gather(*(
-            asyncio.open_connection('127.0.0.1', s.server.port) for _ in range(32)))
+        closing = []
         try:
+            for _ in range(HELD_LIMIT):
+                # Served, then never answering the server's close_notify.
+                wire = await s.lazy_tls_wire(alpn=['http/1.1'])
+                closing.append(wire)
+                await wire.send(head(b'Connection: close'))
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(s.wire(), 0.1)
+                await asyncio.wait_for(s.wire(), 0.3)
             return 'queued'
         finally:
-            for _, writer in clients:
-                writer.close()
-            await asyncio.gather(*(w.wait_closed() for _, w in clients),
-                                 return_exceptions=True)
+            for wire in closing:
+                wire.close()
 
 
 async def _under_held_connections() -> str:
@@ -166,7 +176,7 @@ async def _past_socket_backlog() -> str:
 
 
 ROWS = [
-    Row('max_connections', 'tcp', '503', setting='max_connections',
+    Row('max_connections', 'tcp', 'queued', setting='max_connections', documented='pauses accept',
         env={'BB_MAX_CONNECTIONS': '1'}, provoke=_past_max_connections),
     Row('max_held_connections', 'tcp', 'queued',
         env={'BB_MAX_CONNECTIONS': '1', 'BB_HEADER_TIMEOUT': '2'},

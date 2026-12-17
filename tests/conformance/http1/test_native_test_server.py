@@ -236,14 +236,14 @@ async def test_the_port_is_released_on_exit(app):
 @pytest.mark.asyncio
 async def test_a_connection_is_counted_from_accept_as_in_production(app):
     async with NativeTestServer(app) as server:
-        gate = server._bb_server._accept_gate
+        admission = server._bb_server._admission
         _reader, writer = await asyncio.open_connection('127.0.0.1', server.port)
         try:
             for _ in range(200):
-                if gate.held == 1:
+                if admission.held == 1:
                     break
                 await asyncio.sleep(0.01)
-            assert gate.held == 1
+            assert admission.held == 1
         finally:
             writer.close()
             await writer.wait_closed()
