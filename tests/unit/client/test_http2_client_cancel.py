@@ -197,6 +197,15 @@ async def test_an_unanswered_websocket_handshake_is_cancelled():
     assert _resets(seen) == [(1, _CANCEL)]
 
 
+async def test_a_refusal_the_peer_left_open_is_cancelled():
+    cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'403', end=False)))
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        with pytest.raises(Exception, match='403'):
+            await ws.connect('/ws')
+        await _settle(seen, 1)
+    assert _resets(seen) == [(1, _CANCEL)]
+
+
 async def test_a_refused_websocket_handshake_is_not_reset():
     cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'404', end=True)))
     async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
