@@ -1,7 +1,7 @@
 """WebSocketSession on one HTTP/2 stream, on the shared WS codec.
 
-Tests drive a real ``HTTP2Client`` (never connected; the stream's sender
-records what the session sends) and hand-feed
+Tests drive a real ``HTTP2Client`` (never connected) and a real stream
+sender, whose transport captures the HTTP/2 frames it emits, and hand-feed
 ``FrameFactory``-loaded DATA frames to the stream's reader.
 """
 from __future__ import annotations
@@ -12,38 +12,51 @@ import pytest
 
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket_h2 import _stream_session
-from blackbull.native import NativeResponse
 from blackbull.protocol.frame import FrameFactory
-from blackbull.request import ClientDisconnected
 from blackbull.protocol.frame_types import DataFrameFlags, FrameTypes
+from blackbull.request import ClientDisconnected
+from blackbull.server.sender import AbstractWriter, HTTP2Sender
 from blackbull.server.ws_codec import WSFrameBits, WSOpcode, encode_frame
 from blackbull.websocket import WebSocketDisconnect
 
 
-class _StreamSender:
-    """The stream's sender: records what the session sends on it."""
+class _Wire(AbstractWriter):
+    """The connection's transport: captures the HTTP/2 frames written to it."""
 
     def __init__(self) -> None:
-        self.sent: list[NativeResponse] = []
+        self.data = bytearray()
 
-    async def __call__(self, message: NativeResponse) -> None:
-        self.sent.append(message)
+    async def write(self, data: bytes) -> None:
+        self.data += data
+
+    @property
+    def sent(self) -> list:
+        """The DATA frames written, decoded."""
+        factory, buf, frames = FrameFactory(), bytes(self.data), []
+        while buf:
+            length = int.from_bytes(buf[:3], 'big')
+            frame = factory.load(buf[:9 + length])
+            if frame.FrameType() == FrameTypes.DATA:
+                frames.append(frame)
+            buf = buf[9 + length:]
+        return frames
 
     @property
     def ws_bytes(self) -> bytes:
-        return b''.join(message.body for message in self.sent)
+        return b''.join(frame.payload for frame in self.sent)
 
 
-async def _make_session(stream_id: int = 1, sender: _StreamSender | None = None):
+async def _make_session(stream_id: int = 1, wire: AbstractWriter | None = None):
     """A session on one stream of a never-connected client, wired as
     ``WebSocketH2Client.connect`` wires it."""
     client = HTTP2Client('localhost', 1)
+    wire = wire or _Wire()
     client.register_raw_stream(stream_id)
     reader = await client.attach_stream_reader(stream_id)
-    sender = sender or _StreamSender()
+    sender = HTTP2Sender(wire, FrameFactory(), stream_id)
     session = _stream_session(client, stream_id, reader, sender)
     # The peer's factory — this is what hand-feeds inbound DATA frames.
-    return session, reader, FrameFactory(), sender
+    return session, reader, FrameFactory(), wire
 
 
 async def _receive(session):
@@ -77,11 +90,10 @@ def _fragment(payload: bytes, opcode: WSOpcode | int, fin: bool) -> bytes:
 @pytest.mark.asyncio
 async def test_a_send_on_a_stream_the_peer_is_gone_from_raises():
     """As on HTTP/1.1, where the transport raises: a lost send is not silent."""
-    class _Gone(_StreamSender):
-        async def __call__(self, message: NativeResponse) -> None:
-            raise ClientDisconnected()
+    class _Gone(_Wire):
+        peer_gone = True
 
-    session, _, _, _ = await _make_session(sender=_Gone())
+    session, _, _, _ = await _make_session(wire=_Gone())
     with pytest.raises(ClientDisconnected):
         await session.send_text('lost')
 
@@ -92,7 +104,7 @@ class TestSharedCodecReceive:
         """RFC 6455 §5.4 — TEXT(FIN=0) + CONTINUATION(FIN=1) is one message.
         The old private parser ignored FIN and returned the first fragment
         as a complete message."""
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(
             factory, _fragment(b'Hel', WSOpcode.TEXT, fin=False)))
         reader.put_DATAFrame(_data_frame(
@@ -102,7 +114,7 @@ class TestSharedCodecReceive:
     @pytest.mark.asyncio
     async def test_ws_frame_split_across_data_frames(self):
         """One WS frame's bytes may span several H2 DATA frames."""
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         ws = encode_frame(b'spanning', opcode=WSOpcode.BINARY)
         reader.put_DATAFrame(_data_frame(factory, ws[:3]))
         reader.put_DATAFrame(_data_frame(factory, ws[3:]))
@@ -112,20 +124,20 @@ class TestSharedCodecReceive:
     async def test_ping_is_auto_ponged_masked(self):
         """RFC 6455 §5.5.2/§5.5.3 — PING answered with a PONG carrying the
         same payload; §5.1 — client frames MUST be masked."""
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(
             factory, encode_frame(b'probe', opcode=WSOpcode.PING)))
         reader.put_DATAFrame(_data_frame(
             factory, encode_frame(b'after', opcode=WSOpcode.TEXT)))
         assert await _receive(session) == 'after'
-        pong = sender.ws_bytes
+        pong = wire.ws_bytes
         assert pong, 'no PONG bytes written'
         assert pong[0] & 0x0F == WSOpcode.PONG
         assert pong[1] & WSFrameBits.MASK_BIT, 'client PONG must be masked'
 
     @pytest.mark.asyncio
     async def test_server_close_raises_its_code(self):
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(
             factory,
             encode_frame((1000).to_bytes(2, 'big'), opcode=WSOpcode.CLOSE)))
@@ -134,7 +146,7 @@ class TestSharedCodecReceive:
     @pytest.mark.asyncio
     async def test_end_stream_without_close_disconnects(self):
         """END_STREAM with no CLOSE frame = abnormal closure (1006)."""
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(factory, b'', end_stream=True))
         assert await _disconnect_code(session) == 1006
 
@@ -150,35 +162,36 @@ def _nothing_left_running() -> bool:
 class TestCloseDiscipline:
     @pytest.mark.asyncio
     async def test_close_completes_when_peer_echoes_close(self):
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(
             factory,
             encode_frame((1000).to_bytes(2, 'big'), opcode=WSOpcode.CLOSE)))
         await asyncio.wait_for(session.close(), 2)
         # The outgoing CLOSE rode the stream's last DATA, with END_STREAM.
-        [close] = sender.sent
-        assert not close.more_body and close.body[0] & 0x0F == WSOpcode.CLOSE
+        [close] = wire.sent
+        assert close.flags & DataFrameFlags.END_STREAM
+        assert close.payload[0] & 0x0F == WSOpcode.CLOSE
         assert _nothing_left_running()
 
     @pytest.mark.asyncio
     async def test_close_times_out_on_silent_peer(self):
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         await asyncio.wait_for(session.close(drain_timeout=0.1), 2)
         assert _nothing_left_running()
 
     @pytest.mark.asyncio
     async def test_close_is_idempotent(self):
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         await asyncio.wait_for(session.close(drain_timeout=0.1), 2)
-        first_close = list(sender.sent)
+        first_close = bytes(wire.data)
         await asyncio.wait_for(session.close(drain_timeout=0.1), 2)
-        assert sender.sent == first_close
+        assert wire.data == first_close
 
     @pytest.mark.asyncio
     async def test_close_skips_drain_after_disconnect_seen(self):
         """If receive() already surfaced the peer CLOSE, close() must not
         sit in the drain loop waiting for a second one."""
-        session, reader, factory, sender = await _make_session()
+        session, reader, factory, wire = await _make_session()
         reader.put_DATAFrame(_data_frame(
             factory,
             encode_frame((1000).to_bytes(2, 'big'), opcode=WSOpcode.CLOSE)))
