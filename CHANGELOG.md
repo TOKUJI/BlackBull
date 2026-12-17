@@ -56,6 +56,14 @@ metadata; reinstall an editable checkout after changing that version.
   The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
   `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
 
+- The HTTP/2 client resets a stream its caller abandons after its HEADERS
+  left — a `wait_for` timeout or cancellation around `request()`, or a
+  WebSocket-over-HTTP/2 session released before the server ended its side —
+  with `RST_STREAM(CANCEL)`, so the server stops producing it (RFC 9113 §8.7,
+  BLA-571). At most `BB_FRAME_RATE_LIMIT` per `BB_FRAME_RATE_WINDOW`; past
+  that the stream is only ignored locally, as before. A request whose header
+  fails to encode no longer consumes a stream id or leaves its pending entry.
+
 - At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener until
   a slot frees, instead of answering HTTP/1.1 and h2c with `503`. New
   connections wait unanswered in the OS backlog and may time out. TLS

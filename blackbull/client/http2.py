@@ -23,7 +23,7 @@ from ..protocol.framing import (is_informational, parse_content_length,
                                 parse_status, response_has_content)
 from ..server.cap_log import log_cap_hit
 from ..server.deadline import Deadline
-from ..server.rate_window import ByteRateFloor
+from ..server.rate_window import ByteRateFloor, RateWindow
 from ..server.http2_ws import HTTP2StreamReader
 from ..server.recipient import AbstractReader
 from ..server.sender import AbstractWriter, AsyncioWriter, HTTP2Sender
@@ -285,6 +285,8 @@ class HTTP2Client(HTTP2Connection):
         self._control_sender: HTTP2Sender | None = None
         #: Detached refusal tasks; ``_spawn`` says what holding them buys.
         self._detached: set[asyncio.Future] = set()
+        cfg = get_settings()
+        self._cancel_meter = RateWindow(cfg.frame_rate_limit, cfg.frame_rate_window)
 
         # Client-initiated streams use odd IDs starting at 1 (RFC 7540 §5.1.1).
         self._next_stream_id = 1
@@ -504,12 +506,14 @@ class HTTP2Client(HTTP2Connection):
         h_frame.pseudo_headers[PseudoHeaders.SCHEME] = self._scheme.encode('ascii')
         h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = (
             f'{self._host}:{self._port}'.encode('utf-8'))
-        for name, value in headers:
-            h_frame.headers.append((_to_str(name).lower(), _to_str(value)))
 
-        sender = self._make_sender(stream_id)
+        sent = False
         try:
+            for name, value in headers:
+                h_frame.headers.append((_to_str(name).lower(), _to_str(value)))
+            sender = self._make_sender(stream_id)
             await sender(h_frame)
+            sent = True
 
             if body:
                 # Splitting and flow control are ``_write_data``'s; the
@@ -540,7 +544,8 @@ class HTTP2Client(HTTP2Connection):
             # entry would sit in ``_responses`` until GOAWAY or __aexit__ —
             # a dict that grows once per failed send.  Anything the peer
             # still sends on it is ignored as after our own reset (§5.1).
-            self._drop_pending(stream_id, via_rst=True)
+            if self._drop_pending(stream_id, via_rst=True) is not None and sent:
+                self._cancel_stream(stream_id)
             raise
         finally:
             # Released on the last *send*, never on the last receive — the
@@ -574,7 +579,11 @@ class HTTP2Client(HTTP2Connection):
             # record against a peer that was never judged, and an exception
             # set on a future no one will retrieve.  The rest of the response
             # is ignored as after our own reset (§5.1).
-            self._drop_pending(stream_id, via_rst=True)
+            # Cancelling this await cancels *future*; the receive loop only ever
+            # sets a result or an exception on it.
+            if (self._drop_pending(stream_id, via_rst=True) is not None
+                    and (future.cancelled() or not future.done())):
+                self._cancel_stream(stream_id)
             raise
 
     async def execute_scenario(
@@ -688,8 +697,16 @@ class HTTP2Client(HTTP2Connection):
         turns an orderly shutdown into an error.  What the peer still sends
         on the stream is ignored as after our own reset (§5.1).
         """
+        self._unregister_raw_stream(stream_id, cancel=True)
+
+    def _unregister_raw_stream(self, stream_id: int, *, cancel: bool = False) -> None:
+        """With *cancel*, reset a stream the peer has not ended (RFC 9113 §8.7)."""
         self._raw_streams.pop(stream_id, None)
         reader = self._stream_readers.pop(stream_id, None)
+        stream = self.root_stream.children.get(stream_id)
+        if (cancel and stream is not None and stream.state is StreamState.OPEN
+                and (reader is None or not reader.ended)):
+            self._cancel_stream(stream_id)
         if reader is not None:
             reader.put_disconnect()
             uncredited = reader.take_uncredited()
@@ -789,7 +806,7 @@ class HTTP2Client(HTTP2Connection):
                     limit=limit, protocol='http2')
         displaced = self._signal_raw_stream(
             stream_id, queue, ErrorCodes.ENHANCE_YOUR_CALM)
-        self.unregister_raw_stream(stream_id)
+        self._unregister_raw_stream(stream_id)
         try:
             await self._send_raw_frame(self.factory.rst_stream(
                 stream_id, ErrorCodes.ENHANCE_YOUR_CALM))
@@ -889,7 +906,7 @@ class HTTP2Client(HTTP2Connection):
         displaced = 0
         if queue is not None:
             displaced = self._signal_raw_stream(stream_id, queue, code)
-            self.unregister_raw_stream(stream_id)
+            self._unregister_raw_stream(stream_id)
         reader = self._stream_readers.pop(stream_id, None)
         if reader is not None:
             reader.put_disconnect()
@@ -964,6 +981,10 @@ class HTTP2Client(HTTP2Connection):
                             raw_q.put_nowait(frame)
                         except asyncio.QueueFull:
                             await self._refuse_raw_stream(frame)
+                            continue
+                        if stream is not None and (frame_type is FrameTypes.RST_STREAM
+                                                   or frame.end_stream):
+                            stream.state = StreamState.HALF_CLOSED_REMOTE
                         continue
                 try:
                     await self._dispatch(frame, frame_type, stream)
@@ -1110,6 +1131,28 @@ class HTTP2Client(HTTP2Connection):
         self._detached.add(task)
         task.add_done_callback(self._detached.discard)
 
+    def _cancel_stream(self, stream_id: int) -> None:
+        """Tell the peer this client abandoned *stream_id*, whose HEADERS left.
+
+        Detached, so the caller's cancellation never waits on the write, and
+        within the frame-rate budget: a peer meters resets (CVE-2023-44487), and
+        a stream over budget stays ignored locally (§5.1) without one.
+        """
+        if self._closed or self._connection_lost or self._cancel_meter.hit():
+            return
+        self._spawn(create_eager_task(self._try_reset(stream_id, ErrorCodes.CANCEL)))
+
+    async def _try_reset(self, stream_id: int, code: ErrorCodes) -> None:
+        """Send RST_STREAM after the stream is already given up locally.
+
+        A peer that has gone away cannot also be told, and raising would
+        replace the caller's own error with a write error.
+        """
+        try:
+            await self._send_raw_frame(self.factory.rst_stream(stream_id, code))
+        except Exception:
+            logger.debug('could not send RST_STREAM for stream %d', stream_id)
+
     def _arm_deadline(self, stream_id: int, phase: _Phase) -> None:
         """Start or restart the stream phase clock.
 
@@ -1169,14 +1212,7 @@ class HTTP2Client(HTTP2Connection):
         log_cap_hit(cap, requested=seen, limit=limit, protocol='http2')
         if not pending.future.done():
             pending.future.set_exception(error)
-        try:
-            await self._send_raw_frame(
-                self.factory.rst_stream(stream_id, code))
-        except Exception:
-            # The refusal already happened; a peer that has gone away cannot
-            # also be told about it, and raising here would replace the
-            # caller's ResponseTooLarge with a write error.
-            logger.debug('could not send RST_STREAM for stream %d', stream_id)
+        await self._try_reset(stream_id, code)
 
     async def _reject_response(self, stream_id: int,
                                error: Exception) -> None:
@@ -1189,14 +1225,7 @@ class HTTP2Client(HTTP2Connection):
             return
         if not pending.future.done():
             pending.future.set_exception(error)
-        try:
-            await self._send_raw_frame(
-                self.factory.rst_stream(stream_id, ErrorCodes.PROTOCOL_ERROR))
-        except Exception:
-            # The refusal already happened; a peer that has gone away cannot
-            # also be told about it, and raising here would replace the
-            # caller's ProtocolError with a write error.
-            logger.debug('could not send RST_STREAM for stream %d', stream_id)
+        await self._try_reset(stream_id, ErrorCodes.PROTOCOL_ERROR)
 
     @staticmethod
     def _response_error(stream_id: int, reason: str) -> ProtocolError:
