@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Iterable
 
 from ..actor import Actor
@@ -21,30 +22,39 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TAP_QUEUE = 1024
 
 
-class _Properties(dict):
-    """A dict that refuses edits, so it still serializes and copies."""
+class _Properties(Mapping[str, Any]):
+    __slots__ = ('_data',)
 
-    def _refuse(self, *args, **kwargs):
-        raise TypeError('Message.properties is read-only; copy it with dict(...)')
+    def __getitem__(self, key):
+        return self._data[key]
 
-    __setitem__ = __delitem__ = __ior__ = _refuse
-    clear = pop = popitem = setdefault = update = _refuse
+    def __len__(self):
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
 
     def __reduce__(self):
-        return type(self), (dict(self),)
+        return _freeze, (self._data.copy(),)
 
 
-_NO_PROPERTIES: Mapping[str, Any] = _Properties()
+def _freeze(source: Mapping[str, Any]) -> _Properties:
+    data = dict(source)
+    if 'user_properties' in data:
+        data['user_properties'] = tuple(map(tuple, data['user_properties']))
+    if isinstance(data.get('subscription_identifier'), list):
+        data['subscription_identifier'] = tuple(data['subscription_identifier'])
+    view = _Properties()
+    view._data = MappingProxyType(data)
+    return view
+
+
+_NO_PROPERTIES = _freeze({})
 
 
 @dataclass(frozen=True)
 class Message:
-    """A published message every matching tap shares.
-
-    ``properties`` is a snapshot taken at construction, a dict that refuses
-    edits: repeated properties such as ``user_properties`` are tuples.  Copy to edit:
-    ``dict(msg.properties)``.
-    """
+    """A read-only snapshot shared by all matching taps."""
     topic: str
     payload: bytes
     qos: int = 0
@@ -52,16 +62,10 @@ class Message:
     properties: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        properties = self.properties
-        if not properties:
+        if self.properties:
+            object.__setattr__(self, 'properties', _freeze(self.properties))
+        else:
             object.__setattr__(self, 'properties', _NO_PROPERTIES)
-            return
-        frozen = _Properties(properties)
-        for key, value in frozen.items():
-            if isinstance(value, list):  # repeated: subscription ids, user pairs
-                dict.__setitem__(frozen, key, tuple(
-                    [tuple(item) if isinstance(item, list) else item for item in value]))
-        object.__setattr__(self, 'properties', frozen)
 
 
 @dataclass(frozen=True)
@@ -187,13 +191,14 @@ class TapActor(Actor):
 
     def offer(self, message: Message | MQTTPublish) -> None:
         """Queue a snapshot without blocking. Drop the newest message on overflow."""
-        try:
-            self._inbox.put_nowait(TapDeliver(message=_snapshot(message)))
-        except asyncio.QueueFull:
+        inbox = self._inbox
+        if inbox.full():
             self._dropped += 1
             logger.warning(
                 'MQTT tap queue full (size=%d); dropped newest message '
-                '(%d dropped total)', self._inbox.maxsize, self._dropped)
+                '(%d dropped total)', inbox.maxsize, self._dropped)
+            return
+        inbox.put_nowait(TapDeliver(message=_snapshot(message)))
 
     @property
     def dropped(self) -> int:

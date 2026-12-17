@@ -284,7 +284,7 @@ async def test_a_publish_keeps_its_own_properties(mode):
 @pytest.mark.parametrize('properties', [{}, _PROPS])
 def test_a_message_still_serializes_and_copies(properties):
     message = Message(topic='a', payload=b'x', properties=properties)
-    assert json.loads(json.dumps(message.properties)) == json.loads(json.dumps(_FROZEN if properties else {}))
+    assert json.loads(json.dumps(dict(message.properties))) == json.loads(json.dumps(_FROZEN if properties else {}))
     assert pickle.loads(pickle.dumps(message)) == message
     assert copy.deepcopy(message) == message
     assert dataclasses.asdict(message)['properties'] == message.properties
@@ -292,10 +292,8 @@ def test_a_message_still_serializes_and_copies(properties):
 
 def test_every_edit_is_refused():
     properties = Message(topic='a', payload=b'x', properties=_PROPS).properties
-    for edit in (lambda: properties.update(k='v'), lambda: properties.pop('content_type'),
-                 lambda: properties.setdefault('k', 'v'), properties.clear, properties.popitem):
-        with pytest.raises(TypeError):
-            edit()
+    for method in ('update', 'pop', 'setdefault', 'clear', 'popitem'):
+        assert not hasattr(properties, method)
     with pytest.raises(TypeError):
         del properties['content_type']
     assert properties == _FROZEN
@@ -327,3 +325,19 @@ async def test_queued_properties_are_a_snapshot():
         tap.offer(publish)
         properties['user_properties'].clear()
         assert await asyncio.wait_for(seen, 1) == {'user_properties': (('k', 'v'),)}
+
+
+def test_shared_empty_properties_cannot_be_reinitialized():
+    props = Message('a', b'').properties
+    with pytest.raises(TypeError):
+        props.__init__({'k': 123})
+    with pytest.raises(TypeError):
+        dict.update(props, k=123)
+    assert Message('b', b'').properties == {}
+
+
+def test_user_pairs_in_a_tuple_are_snapshotted():
+    pair = ['k', 'v']
+    msg = Message('a', b'', properties={'user_properties': (pair,)})
+    pair[1] = 'changed'
+    assert msg.properties['user_properties'] == (('k', 'v'),)

@@ -35,12 +35,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
-- `blackbull.mqtt.Message.properties` is a `dict` that refuses edits, shared
-  by every matching `on_message` tap, instead of a `dict` copied per tap
-  (BLA-782). Repeated properties such as `user_properties` and
-  `subscription_identifier` are tuples, and the snapshot is taken once per
-  PUBLISH. A tap that edited its copy raises `TypeError` or `AttributeError`.
-  Copy first: `properties = dict(msg.properties)`.
+- MQTT taps share one read-only `Message.properties` mapping per PUBLISH
+  (BLA-782). Repeated values are tuples. Use `dict(msg.properties)` before
+  editing or encoding as JSON.
 - A request method that is neither a standard HTTP method nor registered on
   any route is answered 501 Not Implemented instead of 405 or 404, on every
   transport (RFC 9110 §9.1, BLA-527). Register a handler with
