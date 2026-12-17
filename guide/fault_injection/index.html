@@ -6420,6 +6420,10 @@ because which cell you need depends on which side you are testing:</p>
 </tr>
 </tbody>
 </table>
+<p>Role prefixes tell same-named steps apart: <code>H1S</code> and <code>H2S</code> (or <code>H2</code>) for a
+server, <code>H2C</code> for an HTTP/2 client; HTTP/1.1 client steps are mostly
+unprefixed. <code>H2C</code> names that role only; it is not the <code>h2c</code> upgrade token
+that RFC 9113 §3.1 deprecates.</p>
 <ul>
 <li><strong>Broken client → your server</strong> drives a target server through
   slowloris-style misbehaviour: on HTTP/1.1 trickled bytes, partial

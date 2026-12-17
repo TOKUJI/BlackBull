@@ -6422,7 +6422,10 @@
 <p>BlackBull speaks HTTP/2 natively.  ALPN negotiates <code>h2</code> on the
 same TLS listener that serves HTTP/1.1; cleartext h2c is detected
 on first preface bytes (no separate port required, no upgrade
-dance).  This page covers what the framework does with HTTP/2's
+dance).  In these docs <em>h2c</em> means cleartext HTTP/2 with prior knowledge
+(RFC 9113 §3.3), as in curl and nghttp2. It is never negotiated through
+ALPN, which offers only <code>h2</code> and <code>http/1.1</code>, and BlackBull does not implement the <code>h2c</code> Upgrade token or <code>HTTP2-Settings</code>,
+both deprecated by RFC 9113 §3.1.  This page covers what the framework does with HTTP/2's
 extra knobs and what your app code can do with them.</p>
 <h2 id="activating-http2">Activating HTTP/2<a class="headerlink" href="#activating-http2" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="n">app</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">port</span><span class="o">=</span><span class="mi">8443</span><span class="p">,</span> <span class="n">certfile</span><span class="o">=</span><span class="s1">'cert.pem'</span><span class="p">,</span> <span class="n">keyfile</span><span class="o">=</span><span class="s1">'key.pem'</span><span class="p">)</span>
