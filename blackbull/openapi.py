@@ -249,6 +249,8 @@ def _dataclass_to_schema(cls: Any, _seen: frozenset | None = None, *, request: b
     }
     if required:
         schema['required'] = required
+    if request:  # the binder refuses an unknown key
+        schema['additionalProperties'] = False
     return schema
 
 
