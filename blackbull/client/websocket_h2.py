@@ -172,7 +172,7 @@ def _stream_session(client: HTTP2Client, stream_id: int,
 
     async def write(data: bytes) -> None:
         await sender(NativeResponse(body=data, more_body=True))
-        if sender.lost:  # the sender drops the write that found the peer gone
+        if sender.transport_gone:  # the sender drops the write that found it
             raise ClientDisconnected
 
     async def end_send(data: bytes) -> None:

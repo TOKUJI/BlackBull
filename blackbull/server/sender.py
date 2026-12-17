@@ -1220,6 +1220,11 @@ class HTTP2Sender(BaseSender):
         return self._end_stream_sent and not self._peer_lost
 
     @property
+    def transport_gone(self) -> bool:
+        """A write on this connection found its transport closed, by either side."""
+        return self._writer.peer_gone
+
+    @property
     def lost(self) -> bool:
         """The peer went away before this response reached it, without this
         server closing the connection."""

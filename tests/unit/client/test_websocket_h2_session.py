@@ -96,8 +96,16 @@ class _Reset(_Wire):
         raise ConnectionResetError
 
 
+class _TimedOut(_Wire):
+    """The write timeout: the client closes the transport itself."""
+
+    async def write(self, data: bytes) -> None:
+        self.closed_by_server = True
+        raise ConnectionResetError
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('wire', [_Gone, _Reset])
+@pytest.mark.parametrize('wire', [_Gone, _Reset, _TimedOut])
 async def test_a_send_on_a_lost_connection_raises_connection_error(wire):
     """The same error as on HTTP/1.1, from the first lost send."""
     session, _, _, _ = await _make_session(wire=wire())
