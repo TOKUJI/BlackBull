@@ -6469,8 +6469,16 @@ Only one upgrade is allowed per connection. The returned WebSocket session
 closes the transport on <code>close()</code>; leaving the client context also closes it.
 HTTP/2 Extended CONNECT sends <code>Sec-WebSocket-Version: 13</code>. It rejects unoffered
 subprotocols or extensions by resetting the stream while keeping the connection open.</p>
+<p>Both WebSocket clients return one <code>WebSocketSession</code> with the server
+<a href="../websockets/"><code>WebSocket</code></a>'s message API: <code>receive()</code> returns <code>str</code> for text
+and <code>bytes</code> for binary and raises <code>WebSocketDisconnect</code> carrying the peer's
+close code; <code>receive_text()</code>, <code>receive_bytes()</code>, <code>receive_json()</code>,
+<code>send_text()</code>, <code>send_bytes()</code>, <code>send_json()</code>, <code>send()</code> and <code>async for</code> behave
+as on the server, and <code>ping()</code> sends a PING. Bound a read with
+<code>asyncio.timeout</code>.</p>
 <p>WebSocket sends raise <code>RuntimeError('session is closed')</code> once local closing
-starts or the reader detects peer closure. Concurrent <code>session.close()</code> calls
+starts or the reader detects peer closure, and client <code>ConnectionError</code> on both
+transports from the first send that finds the connection gone. Concurrent <code>session.close()</code> calls
 wait for reader and transport/stream cleanup, including when cancelled.</p>
 <h3 id="a-stall-is-not-a-clienterror-on-purpose">A stall is not a <code>ClientError</code>, on purpose<a class="headerlink" href="#a-stall-is-not-a-clienterror-on-purpose" title="Permanent link">&para;</a></h3>
 <p>Every time bound in the client — the connect deadline, the head and body

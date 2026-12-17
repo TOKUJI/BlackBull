@@ -5229,6 +5229,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP1Sender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5280,6 +5291,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP2Sender.transport_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        transport_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.sender.HTTP2Sender.adjust_initial_window" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5295,6 +5317,17 @@
     <span class="md-ellipsis">
       
         apply_settings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP2Sender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
       
     </span>
   </a>
@@ -5359,6 +5392,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="TLSWriter">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.TLSWriter.sendfile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sendfile
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -5369,6 +5419,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="WebSocketSender">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.WebSocketSender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -6524,6 +6591,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP1Sender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6575,6 +6653,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP2Sender.transport_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        transport_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.sender.HTTP2Sender.adjust_initial_window" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6590,6 +6679,17 @@
     <span class="md-ellipsis">
       
         apply_settings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.HTTP2Sender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
       
     </span>
   </a>
@@ -6654,6 +6754,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="TLSWriter">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.TLSWriter.sendfile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sendfile
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -6664,6 +6781,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="WebSocketSender">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.sender.WebSocketSender.mark_client_gone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mark_client_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -7271,6 +7405,25 @@ Once a write has found the peer gone, raise ClientDisconnected.</p>
 
 </div>
 
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.sender.HTTP1Sender.mark_client_gone" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">mark_client_gone</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.sender.HTTP1Sender.mark_client_gone" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Drop further writes when the actor detects a dead peer.</p>
+<p>http.disconnect remains a receive-side event, never a send argument.</p>
+
+
+    </div>
+
+</div>
+
 
 
   </div>
@@ -7401,6 +7554,28 @@ server closing the connection.</p>
 
 </div>
 
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="blackbull.server.sender.HTTP2Sender.transport_gone" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">transport_gone</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#blackbull.server.sender.HTTP2Sender.transport_gone" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>A write on this connection found its transport closed, by either side.</p>
+
+    </div>
+
+</div>
+
 
 
 
@@ -7436,6 +7611,25 @@ announcement.  The window may legitimately become negative.</p>
     <div class="doc doc-contents ">
 
         <p>Apply SETTINGS parameters that do not require delta tracking.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.sender.HTTP2Sender.mark_client_gone" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">mark_client_gone</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.sender.HTTP2Sender.mark_client_gone" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Drop further writes when the actor detects a dead peer.</p>
+<p>http.disconnect remains a receive-side event, never a send argument.</p>
 
 
     </div>
@@ -7603,6 +7797,40 @@ between them (Send-path invariant).</p>
 
 
 
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.sender.TLSWriter.sendfile" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">sendfile</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="n">offset</span><span class="p">,</span> <span class="n">count</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.server.sender.TLSWriter.sendfile" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Zero-copy <code>loop.sendfile</code> against the underlying transport, in
+bounded chunks.</p>
+<p>Raises <code>NotImplementedError</code> (propagated from the loop) when the
+transport is SSL — TLS framing happens in user-space, so the kernel
+cannot see the plaintext to copy.  Callers must catch that and fall
+back to a read+write loop.  Support is a property of the transport, so
+it is decided on the first chunk: a later chunk cannot discover that
+sendfile was unavailable all along.</p>
+<p>Drains any pending writes first, under the write bound like every
+other drain, so buffered headers precede the file bytes in wire order.
+The chunking is what gives <code>BB_WRITE_TIMEOUT</code> somewhere to re-arm;
+the Internals page sizes it.  Returns the octets actually sent, short
+of <em>count</em> only when the peer stopped accepting.</p>
+
+
+    </div>
+
+</div>
+
 
 
   </div>
@@ -7658,6 +7886,25 @@ consistency but are unused for WebSocket connections.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.sender.WebSocketSender.mark_client_gone" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">mark_client_gone</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.sender.WebSocketSender.mark_client_gone" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Drop further writes when the actor detects a dead peer.</p>
+<p>http.disconnect remains a receive-side event, never a send argument.</p>
+
+
+    </div>
+
+</div>
 
 
 

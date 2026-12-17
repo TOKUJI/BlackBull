@@ -3871,6 +3871,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.tap.TapActor.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.tap.TapActor.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6208,6 +6230,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.tap.TapActor.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.tap.TapActor.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6541,6 +6585,54 @@ messages is preserved and tap latency never reaches the connection or broker.</p
     <div class="doc doc-contents ">
 
         <p>Queue a snapshot without blocking. Drop the newest message on overflow.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.tap.TapActor.run" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">run</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.tap.TapActor.run" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Consume the inbox until the task is cancelled.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.tap.TapActor.send" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">send</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.tap.TapActor.send" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Enqueue <em>msg</em> to this Actor's inbox.</p>
+<p>Returns immediately for an unbounded inbox (the default).  When the
+Actor was constructed with <code>inbox_maxsize &gt; 0</code> and the inbox is
+full, this awaits until a slot frees up — backpressure on the
+producer, per the bounded-inbox overflow policy.</p>
 
 
     </div>

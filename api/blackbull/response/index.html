@@ -4260,6 +4260,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="JSONResponse">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.JSONResponse.__call__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __call__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.JSONResponse.to_native" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_native
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -4270,6 +4298,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="RedirectResponse">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.RedirectResponse.__call__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __call__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.RedirectResponse.to_native" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_native
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -6125,6 +6181,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="JSONResponse">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.JSONResponse.__call__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __call__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.JSONResponse.to_native" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_native
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -6135,6 +6219,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="RedirectResponse">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.RedirectResponse.__call__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __call__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.response.RedirectResponse.to_native" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_native
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -6373,6 +6485,52 @@ Defaults to text/event-stream and Cache-Control: no-cache; headers may override.
 
 
 
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.response.JSONResponse.__call__" class="doc doc-heading">
+            <code class="highlight language-python"><span class="fm">__call__</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">receive</span><span class="p">,</span> <span class="n">send</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.response.JSONResponse.__call__" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Send a complete native response when invoked directly.</p>
+<p>Normalized Response sends use to_native and bypass this method.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.response.JSONResponse.to_native" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">to_native</span><span class="p">()</span></code>
+
+<a href="#blackbull.response.JSONResponse.to_native" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Convert this response to the unified native message (one send).</p>
+<p>The native-path serialiser: a complete <code>Response</code> becomes a single
+<a class="autorefs autorefs-internal" href="../native/#blackbull.native.NativeResponse"><code>NativeResponse</code></a> carrying status, headers,
+and body — one object, one <code>send</code>.  Symmetric with
+<a class="autorefs autorefs-internal" title="to_asgi()" href="../native/#blackbull.native.NativeResponse.to_asgi"><code>NativeResponse.to_asgi</code></a> (the boundary conversion); streaming
+response types drive themselves and are not converted here.</p>
+
+
+    </div>
+
+</div>
+
 
 
   </div>
@@ -6421,6 +6579,52 @@ Defaults to text/event-stream and Cache-Control: no-cache; headers may override.
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.response.RedirectResponse.__call__" class="doc doc-heading">
+            <code class="highlight language-python"><span class="fm">__call__</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">receive</span><span class="p">,</span> <span class="n">send</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.response.RedirectResponse.__call__" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Send a complete native response when invoked directly.</p>
+<p>Normalized Response sends use to_native and bypass this method.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.response.RedirectResponse.to_native" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">to_native</span><span class="p">()</span></code>
+
+<a href="#blackbull.response.RedirectResponse.to_native" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Convert this response to the unified native message (one send).</p>
+<p>The native-path serialiser: a complete <code>Response</code> becomes a single
+<a class="autorefs autorefs-internal" href="../native/#blackbull.native.NativeResponse"><code>NativeResponse</code></a> carrying status, headers,
+and body — one object, one <code>send</code>.  Symmetric with
+<a class="autorefs autorefs-internal" title="to_asgi()" href="../native/#blackbull.native.NativeResponse.to_asgi"><code>NativeResponse.to_asgi</code></a> (the boundary conversion); streaming
+response types drive themselves and are not converted here.</p>
+
+
+    </div>
+
+</div>
 
 
 

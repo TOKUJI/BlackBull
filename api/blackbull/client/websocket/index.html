@@ -2164,6 +2164,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.__aiter__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __aiter__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.websocket.WebSocketSession.ping" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2186,10 +2208,65 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_json
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_text
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.websocket.WebSocketSession.send_bytes" class="md-nav__link">
     <span class="md-ellipsis">
       
         send_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.send_json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send_json
       
     </span>
   </a>
@@ -6143,6 +6220,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.__aiter__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __aiter__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.websocket.WebSocketSession.ping" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6165,10 +6264,65 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_json
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.receive_text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_text
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.websocket.WebSocketSession.send_bytes" class="md-nav__link">
     <span class="md-ellipsis">
       
         send_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.websocket.WebSocketSession.send_json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send_json
       
     </span>
   </a>
@@ -6275,7 +6429,7 @@ server frames must not be. The returned session owns post-handshake reads.</p>
 <pre><code>async with WebSocketClient('localhost', 8000) as c:
     ws = await c.connect('/path', subprotocols=[b'chat'])
     await ws.send_text('hello')
-    msg = await ws.receive()
+    message = await ws.receive()
     await ws.close()
 </code></pre>
 <p>The transport is held open between <code>connect()</code> and <code>__aexit__</code>;
@@ -6346,14 +6500,16 @@ only one concurrent session per <code>WebSocketClient</code> is supported.</p>
 
     <div class="doc doc-contents ">
             <p class="doc doc-class-bases">
-              Bases: <code><span title="blackbull.client.websocket._WebSocketSession">_WebSocketSession</span></code>, <code><span title="blackbull.client._connect._TransportClose">_TransportClose</span></code></p>
+              Bases: <code><span title="blackbull.websocket._Messages">_Messages</span></code></p>
 
 
 
-        <p>Frame-level WebSocket session over an established connection.</p>
-<p>Always masks outgoing frames (RFC 6455 §5.1).  Reads use
-<code>WebSocketRecipient(require_masked=False)</code> because servers MUST NOT
-mask their outgoing frames.</p>
+        <p>A client WebSocket session over HTTP/1.1 or one HTTP/2 stream.</p>
+<p>Its messages API is the server <a class="autorefs autorefs-internal" href="../../websocket/#blackbull.websocket.WebSocket"><code>WebSocket</code></a>'s:
+<code>receive()</code> returns <code>str</code> or <code>bytes</code> and raises
+<a class="autorefs autorefs-internal" href="../../websocket/#blackbull.websocket.WebSocketDisconnect"><code>WebSocketDisconnect</code></a> when the
+peer closes.  Outgoing frames are masked (RFC 6455 §5.1); a server PING is
+answered and a PONG dropped while reading ahead.</p>
 
 
 
@@ -6401,6 +6557,50 @@ mask their outgoing frames.</p>
 <div class="doc doc-object doc-function">
 
 
+<h4 id="blackbull.client.websocket.WebSocketSession.__aiter__" class="doc doc-heading">
+            <code class="highlight language-python"><span class="fm">__aiter__</span><span class="p">()</span></code>
+
+<a href="#blackbull.client.websocket.WebSocketSession.__aiter__" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Iterate messages until the peer disconnects.</p>
+<p>The disconnect ends the loop rather than raising, so the common shape
+is just <code>async for message in ws:</code>.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.close" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">close</span><span class="p">(</span><span class="n">code</span><span class="o">=</span><span class="n">_CLOSE_CODE_NORMAL</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">drain_timeout</span><span class="o">=</span><span class="mf">5.0</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.close" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Close the session and release its reader and transport or stream.</p>
+<p>Peer draining is bounded by <em>drain_timeout</em>. Concurrent calls wait
+for cleanup; cancellation propagates after cleanup finishes.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="blackbull.client.websocket.WebSocketSession.ping" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">ping</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="sa">b</span><span class="s1">''</span><span class="p">)</span></code>
 
@@ -6413,7 +6613,7 @@ mask their outgoing frames.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Send a PING carrying <em>data</em>; the peer's PONG arrives on the read path.</p>
+        <p>Send a PING carrying <em>data</em>; the peer's PONG is not surfaced.</p>
 
 
     </div>
@@ -6435,19 +6635,97 @@ mask their outgoing frames.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Read one ASGI <code>websocket.*</code> event from the connection.</p>
+        <p>Await one complete message: <code>str</code> for text, <code>bytes</code> for binary.</p>
 
 
-<details class="returns-one-of" open>
-  <summary>Returns one of</summary>
-  <ul>
-<li><code>{'type': 'websocket.receive', 'text': str, 'bytes': None}</code></li>
-<li><code>{'type': 'websocket.receive', 'text': None, 'bytes': bytes}</code></li>
-<li><code>{'type': 'websocket.disconnect', 'code': int}</code></li>
-</ul>
-</details>        <p>Server-initiated PING frames are auto-PONGed by the underlying
-<code>WebSocketRecipient</code> (with masking, since this session is the
-client).  Server PONG frames are silently dropped.</p>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.receive_bytes" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">receive_bytes</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.receive_bytes" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Await one message, requiring it to be binary.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.receive_json" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">receive_json</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.receive_json" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Await one message and parse it as JSON (text or binary).</p>
+<p>Raises <code>ValueError</code> for a message that is not UTF-8 or not JSON,
+including JSON nested too deeply to decode.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.receive_text" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">receive_text</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.receive_text" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Await one message, requiring it to be text.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.send" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">send</span><span class="p">(</span><span class="n">data</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.send" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Send <em>data</em> as text or binary, chosen by its Python type.</p>
 
 
     </div>
@@ -6469,7 +6747,31 @@ client).  Server PONG frames are silently dropped.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Send <em>data</em> as a binary message.</p>
+        <p>Send one complete binary message.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.websocket.WebSocketSession.send_json" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">send_json</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">binary</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.websocket.WebSocketSession.send_json" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>JSON-serialise <em>data</em> and send it as one message.</p>
+<p>Text by default, which is what browsers and most clients expect; pass
+<code>binary=True</code> to send the UTF-8 encoding as a binary frame instead.</p>
 
 
     </div>
@@ -6480,7 +6782,7 @@ client).  Server PONG frames are silently dropped.</p>
 
 
 <h4 id="blackbull.client.websocket.WebSocketSession.send_text" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">send_text</span><span class="p">(</span><span class="n">text</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">send_text</span><span class="p">(</span><span class="n">data</span><span class="p">)</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-async"><code>async</code></small>
@@ -6491,7 +6793,7 @@ client).  Server PONG frames are silently dropped.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Send <em>text</em> as a UTF-8 text message.</p>
+        <p>Send one complete text message.</p>
 
 
     </div>

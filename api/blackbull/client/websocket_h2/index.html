@@ -2190,34 +2190,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#blackbull.client.websocket_h2.WebSocketH2Session" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        WebSocketH2Session
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="WebSocketH2Session">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.client.websocket_h2.WebSocketH2Session.receive" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        receive
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -6119,34 +6091,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#blackbull.client.websocket_h2.WebSocketH2Session" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        WebSocketH2Session
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="WebSocketH2Session">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.client.websocket_h2.WebSocketH2Session.receive" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        receive
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -6232,8 +6176,8 @@ handshake (<code>:method=CONNECT</code>, <code>:protocol=websocket</code>) on
 
   
       async
-  " href="#blackbull.client.websocket_h2.WebSocketH2Client.connect"><code>connect</code></a> and returns a <a class="autorefs autorefs-internal" href="#blackbull.client.websocket_h2.WebSocketH2Session"><code>WebSocketH2Session</code></a> for
-post-handshake frame I/O.</p>
+  " href="#blackbull.client.websocket_h2.WebSocketH2Client.connect"><code>connect</code></a> and returns a
+<a class="autorefs autorefs-internal" href="../#blackbull.client.WebSocketSession"><code>WebSocketSession</code></a>.</p>
 <p>The peer server must advertise <code>SETTINGS_ENABLE_CONNECT_PROTOCOL=1</code>;
 BlackBull's server does so when <code>BB_H2_ENABLE_WEBSOCKET=1</code>.</p>
 
@@ -6324,92 +6268,10 @@ if <a class="autorefs autorefs-internal" title="connect(path='/', *, response_ti
     <div class="doc doc-contents ">
 
         <p>Run the RFC 8441 Extended CONNECT handshake on this connection.</p>
-<p>Returns a <a class="autorefs autorefs-internal" href="#blackbull.client.websocket_h2.WebSocketH2Session"><code>WebSocketH2Session</code></a> bound to the new H2 stream.
+<p>Returns a <a class="autorefs autorefs-internal" href="../#blackbull.client.WebSocketSession"><code>WebSocketSession</code></a> bound to the new H2 stream.
 Raises <a class="autorefs autorefs-internal" href="../exceptions/#blackbull.client.exceptions.HandshakeError"><code>HandshakeError</code></a> on a non-200 <code>:status</code> response
 or <code>TimeoutError</code> if no response arrives within
 <em>response_timeout</em>.</p>
-
-
-    </div>
-
-</div>
-
-
-
-  </div>
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-class">
-
-
-
-<h3 id="blackbull.client.websocket_h2.WebSocketH2Session" class="doc doc-heading">
-            <code>WebSocketH2Session</code>
-
-
-<a href="#blackbull.client.websocket_h2.WebSocketH2Session" class="headerlink" title="Permanent link">&para;</a></h3>
-
-
-    <div class="doc doc-contents ">
-            <p class="doc doc-class-bases">
-              Bases: <code><span title="blackbull.client.websocket._WebSocketSession">_WebSocketSession</span></code></p>
-
-
-
-        <p>Frame-level WebSocket session over one HTTP/2 stream.</p>
-<p>Outgoing frames are masked (RFC 6455 §5.1) and wrapped in H2 DATA
-frames.  Incoming DATA payloads feed the shared
-<code>WebSocketRecipient</code> stack through <code>HTTP2StreamReader</code> —
-fragmentation reassembly, FIN/RSV/mask
-validation, UTF-8 checks, and auto-PONG all come from the same
-codec the server and the H1 client use.</p>
-
-
-
-
-
-
-
-
-
-
-
-<div class="doc doc-children">
-
-
-
-
-
-
-
-
-
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.client.websocket_h2.WebSocketH2Session.receive" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">receive</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mf">5.0</span><span class="p">)</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-async"><code>async</code></small>
-  </span>
-
-<a href="#blackbull.client.websocket_h2.WebSocketH2Session.receive" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Return <code>(opcode, payload)</code> for the next complete WebSocket
-<strong>message</strong> on this stream (fragmented messages are reassembled;
-PING is answered transparently).</p>
-<p>Raises <code>TimeoutError</code> if no message arrives within
-<em>timeout</em>.  Returned opcodes match
-<a class="autorefs autorefs-internal" title="WSOpcode" href="../../server/ws_codec/#blackbull.server.ws_codec.WSOpcode"><code>blackbull.server.ws_codec.WSOpcode</code></a>; a peer CLOSE (or
-stream end) is surfaced as <code>(WSOpcode.CLOSE, 2-byte code)</code>.</p>
 
 
     </div>

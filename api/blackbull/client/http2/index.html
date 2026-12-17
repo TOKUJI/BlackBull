@@ -2141,6 +2141,61 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_ping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_ping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_priority" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_priority
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_rst_stream" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_rst_stream
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_settings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_window_update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_window_update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.http2.HTTP2Client.receive_raw_frame" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6164,6 +6219,61 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_ping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_ping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_priority" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_priority
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_rst_stream" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_rst_stream
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_settings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http2.HTTP2Client.on_window_update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_window_update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.http2.HTTP2Client.receive_raw_frame" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6461,6 +6571,117 @@ vocabulary raises <code>TypeError</code>, an exited client <code>ConnectionError
 and a scenario the connection cannot run <code>RuntimeError</code>, all before
 any byte.
 Abort stops further steps.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http2.HTTP2Client.on_ping" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on_ping</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http2.HTTP2Client.on_ping" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>§6.7: answer with the ACK; an ACK is the answer to ours.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http2.HTTP2Client.on_priority" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on_priority</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http2.HTTP2Client.on_priority" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>RFC 7540 §5.3.1, unless the peer opted out (RFC 9218 §2.1).</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http2.HTTP2Client.on_rst_stream" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on_rst_stream</span><span class="p">(</span><span class="n">frame</span><span class="p">,</span> <span class="n">stream</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http2.HTTP2Client.on_rst_stream" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>§6.4: an RST_STREAM on an idle stream is a connection error.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http2.HTTP2Client.on_settings" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on_settings</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http2.HTTP2Client.on_settings" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>§6.5: validate every parameter, then apply them and ACK.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http2.HTTP2Client.on_window_update" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on_window_update</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http2.HTTP2Client.on_window_update" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>§6.9: credit the connection or one stream; zero and overflow are
+errors at the level they arrived on.</p>
 
 
     </div>

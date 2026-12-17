@@ -7164,13 +7164,12 @@ session for sending / receiving frames:</p>
     <span class="k">async</span> <span class="k">with</span> <span class="n">WebSocketClient</span><span class="p">(</span><span class="s1">'localhost'</span><span class="p">,</span> <span class="n">server_port</span><span class="p">)</span> <span class="k">as</span> <span class="n">client</span><span class="p">:</span>
         <span class="n">session</span> <span class="o">=</span> <span class="k">await</span> <span class="n">client</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s1">'/ws'</span><span class="p">)</span>
         <span class="k">await</span> <span class="n">session</span><span class="o">.</span><span class="n">send_text</span><span class="p">(</span><span class="s1">'hello'</span><span class="p">)</span>
-        <span class="n">event</span> <span class="o">=</span> <span class="k">await</span> <span class="n">session</span><span class="o">.</span><span class="n">receive</span><span class="p">()</span>
-        <span class="k">assert</span> <span class="n">event</span><span class="p">[</span><span class="s1">'text'</span><span class="p">]</span> <span class="o">==</span> <span class="s1">'hello'</span>
+        <span class="k">assert</span> <span class="k">await</span> <span class="n">session</span><span class="o">.</span><span class="n">receive</span><span class="p">()</span> <span class="o">==</span> <span class="s1">'hello'</span>
         <span class="k">await</span> <span class="n">session</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
-<p><code>send_text</code> / <code>send_bytes</code> cover both frame types and <code>receive</code>
-returns the next event; fragmented messages are reassembled
-transparently (matching the server-side semantics — see
+<p>The session has the server <code>WebSocket</code>'s message API: <code>receive()</code> returns
+<code>str</code> or <code>bytes</code> and raises <code>WebSocketDisconnect</code> when the peer closes;
+fragmented messages are reassembled (see
 <a href="../websockets/#fragmented-messages">WebSockets</a>).</p>
 <p><code>connect()</code> takes its own <code>response_timeout</code> (default <strong>5 s</strong>): a
 peer can accept the connection and then never send the 101, which

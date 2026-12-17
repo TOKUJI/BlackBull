@@ -3614,6 +3614,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.AsyncAPIExtension.shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.AsyncAPIExtension.startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        startup
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3830,6 +3852,28 @@
     <span class="md-ellipsis">
       
         offer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.TapActor.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.TapActor.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
       
     </span>
   </a>
@@ -6275,6 +6319,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.AsyncAPIExtension.shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.AsyncAPIExtension.startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        startup
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6497,6 +6563,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.TapActor.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.mqtt.TapActor.send" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        send
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6639,6 +6727,50 @@ spec route is hit, or the request raises <code>RuntimeError</code>.</p>
     <div class="doc doc-contents ">
 
         <p>Wire the spec + docs routes onto <em>app</em> through the public API.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.AsyncAPIExtension.shutdown" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">shutdown</span><span class="p">(</span><span class="n">app</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.AsyncAPIExtension.shutdown" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Async shutdown hook, run at lifespan <code>app_shutdown</code>.  Default no-op.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.AsyncAPIExtension.startup" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">startup</span><span class="p">(</span><span class="n">app</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.AsyncAPIExtension.startup" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Async startup hook, run at lifespan <code>app_startup</code>.  Default no-op.</p>
 
 
     </div>
@@ -7243,6 +7375,54 @@ messages is preserved and tap latency never reaches the connection or broker.</p
     <div class="doc doc-contents ">
 
         <p>Queue a snapshot without blocking. Drop the newest message on overflow.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.TapActor.run" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">run</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.TapActor.run" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Consume the inbox until the task is cancelled.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.mqtt.TapActor.send" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">send</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.mqtt.TapActor.send" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Enqueue <em>msg</em> to this Actor's inbox.</p>
+<p>Returns immediately for an unbounded inbox (the default).  When the
+Actor was constructed with <code>inbox_maxsize &gt; 0</code> and the inbox is
+full, this awaits until a slot frees up — backpressure on the
+producer, per the bounded-inbox overflow policy.</p>
 
 
     </div>

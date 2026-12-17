@@ -1890,6 +1890,39 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.drain_events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drain_events
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.intercept" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        intercept
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6051,6 +6084,39 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.drain_events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drain_events
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.intercept" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        intercept
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.asgi_app.ASGIApp.on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6200,6 +6266,72 @@ owns its events and lifespan. Placement cannot change after construction.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.asgi_app.ASGIApp.drain_events" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">drain_events</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mf">5.0</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.asgi_app.ASGIApp.drain_events" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Wait for detached (<code>@app.on</code>) observers to finish.  Returns success.</p>
+<p>Only detached observers need waiting for; the events guide says which
+do not.  <code>False</code> means <em>timeout</em> expired with work still outstanding.
+Nothing is cancelled; call again with a longer budget.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.asgi_app.ASGIApp.intercept" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">intercept</span><span class="p">(</span><span class="n">event_name</span><span class="p">)</span></code>
+
+<a href="#blackbull.asgi_app.ASGIApp.intercept" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Await interceptors in registration order; return the handler unchanged.</p>
+<p>Exceptions propagate and abort subsequent interceptors for that event.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.asgi_app.ASGIApp.on" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">on</span><span class="p">(</span><span class="n">event_name</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">blocking</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
+
+<a href="#blackbull.asgi_app.ASGIApp.on" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Observe an event; the decorated coroutine is returned unchanged.</p>
+<p>The default schedules a detached task. blocking=True awaits observers in
+registration order; cancellation can still interrupt them. Ordinary observer
+exceptions are logged and isolated. Use intercept for hooks that may change
+the request, and see docs/guide/events.md for event lifetimes.</p>
+
+
+    </div>
+
+</div>
 
 
 

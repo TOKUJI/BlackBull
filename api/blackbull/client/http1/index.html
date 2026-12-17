@@ -2317,6 +2317,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http1.HTTP1ResponseRecipient.receive_head" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_head
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6579,6 +6590,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.client.http1.HTTP1ResponseRecipient.receive_head" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        receive_head
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7393,6 +7415,33 @@ protocol-switch semantics.  The low-level fault-injection API passes
 <code>skip_interim=False</code> so each peer message remains observable.</p>
 <p><code>method=</code> overrides the constructor's, for a caller that knows it
 only at the read.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.http1.HTTP1ResponseRecipient.receive_head" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">receive_head</span><span class="p">(</span><span class="n">reader</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">skip_interim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.client.http1.HTTP1ResponseRecipient.receive_head" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Read through bounded interim heads and return the final head.</p>
+<p>RFC 9110 requires clients to parse one or more 1xx responses before a
+final response.  101 is returned immediately because the following
+bytes belong to the switched protocol.  The count cap owns aggregate
+work while the existing head limits continue to own each individual
+head.</p>
 
 
     </div>

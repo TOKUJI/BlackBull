@@ -3894,6 +3894,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.openapi.OpenAPIExtension.shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.openapi.OpenAPIExtension.startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        startup
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6106,6 +6128,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.openapi.OpenAPIExtension.shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.openapi.OpenAPIExtension.startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        startup
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6272,6 +6316,50 @@ ext.init_app(app)</p>
     <div class="doc doc-contents ">
 
         <p>Wire the spec + docs routes onto <em>app</em> through the public API.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.openapi.OpenAPIExtension.shutdown" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">shutdown</span><span class="p">(</span><span class="n">app</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.openapi.OpenAPIExtension.shutdown" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Async shutdown hook, run at lifespan <code>app_shutdown</code>.  Default no-op.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.openapi.OpenAPIExtension.startup" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">startup</span><span class="p">(</span><span class="n">app</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.openapi.OpenAPIExtension.startup" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Async startup hook, run at lifespan <code>app_startup</code>.  Default no-op.</p>
 
 
     </div>
