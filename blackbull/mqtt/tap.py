@@ -56,12 +56,12 @@ class Message:
         if not properties:
             object.__setattr__(self, 'properties', _NO_PROPERTIES)
             return
-        frozen = dict(properties)
+        frozen = _Properties(properties)
         for key, value in frozen.items():
             if isinstance(value, list):  # repeated: subscription ids, user pairs
-                frozen[key] = tuple([tuple(item) if isinstance(item, list) else item
-                                     for item in value])
-        object.__setattr__(self, 'properties', _Properties(frozen))
+                dict.__setitem__(frozen, key, tuple(
+                    [tuple(item) if isinstance(item, list) else item for item in value]))
+        object.__setattr__(self, 'properties', frozen)
 
 
 @dataclass(frozen=True)
