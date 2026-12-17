@@ -109,6 +109,8 @@ Exceptions, including validation errors and route guards, select:
 
 An explicit `@app.on_error(Exception)` takes priority over status handlers.
 Route lookup 404/405/501 uses status handlers directly.
+A handler that returns `Response(status=403)` sends that response as is;
+raise `HTTPException(HTTPStatus.FORBIDDEN)` to reach the 403 handler.
 
 ## What's in `conn.state`
 
