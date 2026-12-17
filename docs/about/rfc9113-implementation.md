@@ -18,7 +18,9 @@ both roles.
 
 Bindings select ALPN or prior-knowledge h2c. Keep preface reads and initial
 SETTINGS in the HTTP/2 binding/actor boundary; connection detection must not
-consume bytes. Upgrade-based h2c and plain CONNECT tunnels are not supported:
+consume bytes. Upgrade-based h2c (deprecated with `HTTP2-Settings` by
+RFC 9113 §3.1; ignored as RFC 9110 §7.8 allows) and plain CONNECT tunnels are
+not supported:
 a well-formed CONNECT is answered 501 as on HTTP/1.1, and so is an Extended
 CONNECT for a protocol other than WebSocket. RFC 8441 WebSocket requires
 explicit enablement; until then `:protocol` is malformed. A CONNECT that breaks
