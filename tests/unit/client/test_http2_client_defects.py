@@ -258,16 +258,14 @@ class TestConnectionLost:
 
 class TestPendingLeak:
     async def test_a_failed_send_removes_its_pending_entry(self):
-        c = _client()
-
         class _Boom(Exception):
             pass
 
-        async def _explode(_frame):
-            raise _Boom('write failed')
+        class FailingWriter(AbstractWriter):
+            async def write(self, data: bytes) -> None:
+                raise _Boom('write failed')
 
-        c._make_sender = lambda sid: _explode          # type: ignore[assignment]
-
+        c = _client(writer=FailingWriter())
         with pytest.raises(_Boom):
             await c.request('GET', '/')
 

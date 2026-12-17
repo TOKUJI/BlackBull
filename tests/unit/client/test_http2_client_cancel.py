@@ -5,6 +5,7 @@ import asyncio
 import pytest
 from hpack import Encoder
 
+from blackbull.client.exceptions import HandshakeError
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket_h2 import WebSocketH2Client
 from blackbull.protocol.frame_types import ErrorCodes
@@ -210,5 +211,24 @@ async def test_a_refused_websocket_handshake_is_not_reset():
     cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'404', end=True)))
     async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
         with pytest.raises(Exception, match='404'):
+            await ws.connect('/ws')
+    assert _resets(seen) == []
+
+
+async def test_invalid_path_does_not_allocate_a_stream():
+    cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'204', end=True)))
+    async with cm as port, HTTP2Client('127.0.0.1', port) as client:
+        with pytest.raises(UnicodeEncodeError):
+            await client.request('GET', '/\ud800')
+        assert (await client.request('GET', '/')).status == 204
+    assert [(t, sid) for t, _, sid, _ in seen if t in (_HEADERS, _RST)] == [(_HEADERS, 1)]
+
+
+async def test_websocket_can_retry_after_invalid_path():
+    cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'403', end=True)))
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        with pytest.raises(UnicodeEncodeError):
+            await ws.connect('/\ud800')
+        with pytest.raises(HandshakeError):
             await ws.connect('/ws')
     assert _resets(seen) == []
