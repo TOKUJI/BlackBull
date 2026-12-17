@@ -873,6 +873,11 @@ def _binder(plan: tuple, has_query: bool, fn):
     fn_name = fn.__name__
     constraints = _parameter_constraints(
         fn, [name for name, kind, _ in plan if kind is _QUERY or kind is _PATH])
+    # A typed path param: (type, coercer); a scalar parses as its query form.
+    plan = tuple((name, kind, (payload, _QUERY_COERCERS.get(payload, payload))
+                  if isinstance(payload, type) else None)
+                 if kind is _PATH else (name, kind, payload)
+                 for name, kind, payload in plan)
     query_specs = tuple((name, payload) for name, kind, payload in plan
                         if kind is _QUERY)
     # A non-ASCII parameter name keeps the full parser: its raw spelling is
@@ -913,14 +918,12 @@ def _binder(plan: tuple, has_query: bool, fn):
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
-                if isinstance(payload, type) and not isinstance(raw, payload):
+                if payload is not None and not isinstance(raw, payload[0]):
                     try:
-                        kwargs[name] = payload(raw)
+                        kwargs[name] = payload[1](raw)
                     except (ValueError, TypeError) as exc:
-                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload.__name__}'
-                        raise _Unbound(detail, TypeError(
-                            f"Path param {name!r}: cannot coerce {raw!r} to {payload.__name__}"
-                        )) from exc
+                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[0].__name__}'
+                        raise _Unbound(detail, HTTPException(HTTPStatus.NOT_FOUND, detail)) from exc
                 else:
                     kwargs[name] = raw
             elif kind is _WS:

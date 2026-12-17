@@ -42,13 +42,15 @@ async def get_task(task_id: int):  # str captured, int() applied
     return {"id": task_id}
 ```
 
-For URL patterns that should *only* match a specific type (so
-`/tasks/abc` returns 404 instead of being routed in and then
-failing to convert), use a path converter:
+`int`, `float`, `bool` and `str` parse as query parameters do (`bool`
+takes `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`), and a value that
+fails, such as `/tasks/abc`, is answered 404.  To leave such a URL to
+another route instead, use a path converter, which matches only that
+type:
 
 ```python
 @app.route(path='/tasks/{task_id:int}')
-async def get_task(task_id: int):  # router enforces int → no 500s on bad input
+async def get_task(task_id: int):  # /tasks/abc does not match this route
     return {"id": task_id}
 ```
 
