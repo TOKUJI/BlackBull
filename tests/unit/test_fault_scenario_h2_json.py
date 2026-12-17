@@ -19,8 +19,6 @@ from blackbull.fault_injection.scenario_h2 import (
     SendFrame,
     _frame_from_dict,
     _frame_to_dict,
-    scenario_from_json,
-    scenario_to_json,
 )
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import (
@@ -335,11 +333,11 @@ def test_a_recorded_rst_stream_scenario_survives_a_round_trip():
     scenario = ScenarioH2(
         name='rst_stream_replay',
         steps=(SendFrame(frame=FrameFactory().rst_stream(3, ErrorCodes.CANCEL)),))
-    recorded = scenario_to_json(scenario)
+    recorded = scenario.to_json()
     assert '"error_code": 8' in recorded
 
-    replayed = scenario_from_json(recorded)
-    assert scenario_to_json(replayed) == recorded
+    replayed = ScenarioH2.from_json(recorded)
+    assert replayed.to_json() == recorded
 
 
 def test_a_window_update_record_carries_the_frames_payload():

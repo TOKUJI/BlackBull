@@ -26,11 +26,11 @@ from ..cli import _split_bind
 from . import oracle_h1, oracle_h2
 from ._scenario import unsafe_reason
 from .scenario_h1 import Scenario
-from .scenario_h2_client import scenario_from_json as _h2_from_json
+from .scenario_h2_client import ScenarioH2Client
 
 EXIT_OK, EXIT_DIVERGED, EXIT_USAGE, EXIT_TRANSPORT = 0, 1, 2, 3
 
-_LOADERS = {'h1': Scenario.from_json, 'h2': _h2_from_json}
+_LOADERS = {'h1': Scenario.from_json, 'h2': ScenarioH2Client.from_json}
 _ALPN = {'h1': 'http/1.1', 'h2': 'h2'}
 
 
