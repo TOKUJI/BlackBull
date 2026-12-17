@@ -6285,7 +6285,7 @@
 
     <div class="doc doc-contents first">
 
-        <p>Listener, accept-admission and lifespan ownership.</p>
+        <p>Listener, connection admission and lifespan ownership.</p>
 <p>Count TLS handshakes from accept. Stop listeners before draining accepted
 work. open_socket binds without serving for embedding and forked workers.</p>
 
@@ -6513,7 +6513,7 @@ between "the server's" and "its own".</p>
 
     <div class="doc doc-contents ">
 
-        <p>One buffered protocol per accept; <code>_AcceptGate</code> serves it.</p>
+        <p>One buffered protocol per accept; <code>_ConnectionAdmission</code> serves it.</p>
 
 
     </div>
