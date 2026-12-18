@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -54,7 +54,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -6736,7 +6736,7 @@ record on <code>blackbull.caps</code> when it fires.  Coverage:</p>
 </tr>
 <tr>
 <td><code>BB_FRAME_RATE_LIMIT</code></td>
-<td>A metered control frame exceeded its per-type budget (H/2 <code>RST_STREAM</code> — received on an open stream while the peer reset at least half its recent streams, or emitted other than the <code>NO_ERROR</code> that ends a request after its response, each its own budget — <code>PING</code>, <code>SETTINGS</code>, zero-length frames; WebSocket control frames).  Logged as cap name <code>frame_rate</code>; <code>protocol</code> says which protocol</td>
+<td>A metered control frame exceeded its per-type budget (H/2 <code>RST_STREAM</code> — received on an open stream while the peer reset at least half its recent streams, or emitted other than the <code>NO_ERROR</code> that ends a request after its response or a client's <code>CANCEL</code> for an abandoned stream, each its own budget — <code>PING</code>, <code>SETTINGS</code>, zero-length frames; WebSocket control frames).  Logged as cap name <code>frame_rate</code>; <code>protocol</code> says which protocol</td>
 </tr>
 <tr>
 <td><code>BB_MQTT_MAX_PACKET_SIZE</code></td>

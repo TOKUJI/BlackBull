@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -54,7 +54,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -6454,9 +6454,8 @@ pattern and the Python type injected into the handler:</p>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">get_file</span><span class="p">(</span><span class="n">rest</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>   <span class="c1"># rest may contain slashes</span>
     <span class="k">return</span> <span class="p">{</span><span class="s1">'path'</span><span class="p">:</span> <span class="n">rest</span><span class="p">}</span>
 </code></pre></div>
-<p>Using <code>{id:int}</code> means a request to <code>/items/abc</code> returns 404 (the
-router doesn't match) rather than being routed in and then failing
-to convert.  A constraint such as <code>id: Annotated[int, Gt(0)]</code> takes the
+<p>With <code>{id:int}</code> the route does not match <code>/items/abc</code>, so another route
+may; a bare <code>{id}</code> with <code>id: int</code> routes it in and answers 404.  A constraint such as <code>id: Annotated[int, Gt(0)]</code> takes the
 <a href="../openapi/#body-deserialization">annotated-types markers</a> of a dataclass
 field; <code>/items/0</code> is then answered <code>422 {"errors": {"id": "must be greater than 0"}}</code>.</p>
 <h3 id="url-reverse-lookup">URL reverse lookup<a class="headerlink" href="#url-reverse-lookup" title="Permanent link">&para;</a></h3>
