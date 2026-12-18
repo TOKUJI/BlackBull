@@ -652,7 +652,7 @@ def _scope_types(scheme) -> set[str]:
     if scheme is None or isinstance(scheme, _AnyScheme):
         return {'http', 'websocket'}
     schemes = (scheme,) if isinstance(scheme, str) else tuple(scheme)
-    return {'websocket' if s == Scheme.websocket else 'http' for s in schemes}
+    return {str(s) for s in schemes if s in (Scheme.http, Scheme.websocket)}
 
 
 def _is_websocket_route(scheme) -> bool:

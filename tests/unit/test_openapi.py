@@ -129,6 +129,17 @@ def test_routes_serving_http_are_documented(scheme):
     assert '/r' in generate_spec(app)['paths']
 
 
+def test_route_with_unknown_scheme_is_never_documented():
+    app = BlackBull()
+    try:
+        @app.route(methods=HTTPMethod.GET, path='/r', scheme='https')
+        async def r():
+            return 'r'
+    except Exception:  # noqa: BLE001 - beartype may reject it at registration
+        return
+    assert generate_spec(app)['paths'] == {}
+
+
 def test_enable_openapi_registers_spec_and_docs_routes():
     app = BlackBull()
 
