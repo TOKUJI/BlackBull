@@ -35,6 +35,14 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- Integer and float text in query and path parameters, path converters and
+  form fields must be what OpenAPI's `integer` and `number` mean: ASCII digits
+  with an optional `-`, plus a fraction and exponent for a float, finite.
+  Python-only forms such as `+5`, ` 5`, `1_000` and non-ASCII digits, and
+  `nan` or `inf` for a query or path float, are refused (400, 404 or 422)
+  instead of accepted. A request body schema now declares
+  `additionalProperties: false`, as the binder already refused unknown keys
+  (BLA-800).
 - A bare path parameter whose value fails its annotation is answered 404,
   like a typed converter, instead of 500, and `int`, `float` and `bool`
   parse as query parameters do, so `flag: bool` reads `/x/false` as `False`

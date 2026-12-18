@@ -281,8 +281,10 @@ async def search(q: str, page: int = 1, exact: bool = False):
     ...   # /search?q=bull&page=2 → q='bull', page=2, exact=False
 ```
 
-- **Types**: `str` (default for unannotated params), `int`, `float`, and
-  `bool` (`1/true/yes/on` and `0/false/no/off`, case-insensitive).
+- **Types**: `str` (default for unannotated params), `int` (ASCII digits
+  with an optional `-`, as the `{id:int}` path converter matches), `float`
+  (a finite JSON number), and `bool` (`1/true/yes/on` and `0/false/no/off`,
+  case-insensitive).  Path parameters and form fields read them the same way.
   `T | None` of a supported scalar also works.  Anything else — containers,
   models — is a registration-time `TypeError`; drop to `Connection` or the raw
   scope for those.
@@ -366,8 +368,7 @@ except ValidationError as exc:
     return render("restock.html", values=exc.values, errors=exc.errors)
 ```
 
-Values are parsed like [query parameters](#query-parameters) (a `float`
-must also be finite, as in JSON), an absent
+Values are parsed like [query parameters](#query-parameters), an absent
 `bool` field (an unchecked checkbox) is `False` whatever its default, an empty optional field is `None`,
 and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int`, `float`,
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
