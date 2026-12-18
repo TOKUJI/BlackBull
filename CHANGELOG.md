@@ -35,6 +35,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- MQTT taps share one read-only `Message.properties` mapping per PUBLISH
+  (BLA-782). Repeated values are tuples. Use `dict(msg.properties)` before
+  editing or encoding as JSON.
 - A bare path parameter whose value fails its annotation is answered 404,
   like a typed converter, instead of 500, and `int`, `float` and `bool`
   parse as query parameters do, so `flag: bool` reads `/x/false` as `False`

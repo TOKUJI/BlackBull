@@ -5,11 +5,18 @@ dispatch path, and the decoupled bounded :class:`TapActor` (drop-newest).
 """
 import asyncio
 import contextlib
+import copy
+import dataclasses
+import json
+import pickle
 
 import pytest
 
-from blackbull.mqtt import Message, TapActor
+from blackbull import BlackBull
+from blackbull.mqtt import Message, MQTTExtension, TapActor
+from blackbull.mqtt.messages import MQTTPublish
 from blackbull.mqtt.tap import Tap, compile_tap, compile_taps, run_taps
+from blackbull.testing.mqtt import MQTTTestBroker
 
 asyncio_test = pytest.mark.asyncio
 
@@ -217,27 +224,92 @@ async def test_extension_tap_registered_while_running_fires():
     assert seen == ['a/b']
 
 
-@asyncio_test
-@pytest.mark.parametrize('actor', [True, False])
-async def test_tap_property_changes_are_local(actor):
-    original = Message(topic='a', payload=b'x', properties={'user_properties': [('k', 'v')]})
-    seen = asyncio.get_running_loop().create_future()
+_PROPS = {'user_properties': [('k', 'v')], 'subscription_identifier': [7],
+          'content_type': 'text/plain'}
+_FROZEN = {'user_properties': (('k', 'v'),), 'subscription_identifier': (7,),
+           'content_type': 'text/plain'}
 
-    async def edit(msg):
-        msg.properties['user_properties'].append(('extra', 'value'))
-        msg.properties['content_type'] = 'other'
+
+async def _observed(mode: str, message, count: int = 2) -> list:
+    """The properties each of *count* matching taps saw for *message*."""
+    seen: list = []
+    done = asyncio.Event()
 
     async def observe(msg):
-        seen.set_result(msg.properties)
+        seen.append(msg.properties)
+        if len(seen) == count:
+            done.set()
 
-    handlers = [('unrelated', edit), ('#', edit), ('#', observe)]
-    if actor:
+    handlers = [('unrelated', observe)] + [('#', observe)] * count
+    if mode == 'actor':
         async with _running(TapActor(handlers)) as tap:
-            tap.offer(original)
-            await asyncio.wait_for(seen, 1)
+            tap.offer(message)
+            await asyncio.wait_for(done.wait(), 1)
+    elif mode == 'inline':
+        await run_taps(compile_taps(handlers), message)
     else:
-        await run_taps(compile_taps(handlers), original)
-    assert seen.result() == original.properties == {'user_properties': [('k', 'v')]}
+        app = BlackBull()
+        mqtt = app.add_extension(MQTTExtension(port=1883))
+        for _ in range(count):
+            mqtt.on_message(topic='#')(observe)
+        async with MQTTTestBroker(app) as broker:
+            await broker.publish(topic=message.topic, payload=message.payload,
+                                 properties=dict(message.properties))
+    return seen
+
+
+@asyncio_test
+@pytest.mark.parametrize('mode', ['actor', 'inline', 'test_broker'])
+async def test_every_tap_shares_one_read_only_view(mode):
+    seen = await _observed(mode, Message(topic='a', payload=b'x', properties=_PROPS))
+    first, second = seen
+    assert first is second
+    assert first == _FROZEN
+    with pytest.raises(TypeError):
+        first['content_type'] = 'other'
+    with pytest.raises(AttributeError):
+        first['user_properties'].append(('extra', 'value'))
+
+
+@asyncio_test
+@pytest.mark.parametrize('mode', ['actor', 'inline'])
+async def test_a_publish_keeps_its_own_properties(mode):
+    publish = MQTTPublish(topic='a', payload=b'x', properties={
+        key: list(value) if isinstance(value, list) else value for key, value in _PROPS.items()})
+    [seen] = await _observed(mode, publish, count=1)
+    assert seen == _FROZEN
+    assert publish.properties == _PROPS
+
+
+@pytest.mark.parametrize('properties', [{}, _PROPS])
+def test_a_message_still_serializes_and_copies(properties):
+    message = Message(topic='a', payload=b'x', properties=properties)
+    assert json.loads(json.dumps(dict(message.properties))) == json.loads(json.dumps(_FROZEN if properties else {}))
+    assert pickle.loads(pickle.dumps(message)) == message
+    assert copy.deepcopy(message) == message
+    assert dataclasses.asdict(message)['properties'] == message.properties
+
+
+def test_every_edit_is_refused():
+    properties = Message(topic='a', payload=b'x', properties=_PROPS).properties
+    for method in ('update', 'pop', 'setdefault', 'clear', 'popitem'):
+        assert not hasattr(properties, method)
+    with pytest.raises(TypeError):
+        del properties['content_type']
+    assert properties == _FROZEN
+
+
+def test_nested_lists_are_frozen():
+    message = Message(topic='a', payload=b'x', properties={'user_properties': [['k', 'v']]})
+    assert message.properties['user_properties'] == (('k', 'v'),)
+
+
+@asyncio_test
+async def test_a_message_without_properties_has_an_empty_view():
+    [seen] = await _observed('inline', Message(topic='a', payload=b'x'), count=1)
+    assert seen == {}
+    with pytest.raises(TypeError):
+        seen['k'] = 'v'
 
 
 @asyncio_test
@@ -247,8 +319,25 @@ async def test_queued_properties_are_a_snapshot():
     async def observe(msg):
         seen.set_result(msg.properties)
 
-    message = Message(topic='a', payload=b'x', properties={'user_properties': [('k', 'v')]})
+    properties = {'user_properties': [('k', 'v')]}
+    publish = MQTTPublish(topic='a', payload=b'x', properties=properties)
     async with _running(TapActor([('#', observe)])) as tap:
-        tap.offer(message)
-        message.properties['user_properties'].clear()
-        assert await asyncio.wait_for(seen, 1) == {'user_properties': [('k', 'v')]}
+        tap.offer(publish)
+        properties['user_properties'].clear()
+        assert await asyncio.wait_for(seen, 1) == {'user_properties': (('k', 'v'),)}
+
+
+def test_shared_empty_properties_cannot_be_reinitialized():
+    props = Message('a', b'').properties
+    with pytest.raises(TypeError):
+        props.__init__({'k': 123})
+    with pytest.raises(TypeError):
+        dict.update(props, k=123)
+    assert Message('b', b'').properties == {}
+
+
+def test_user_pairs_in_a_tuple_are_snapshotted():
+    pair = ['k', 'v']
+    msg = Message('a', b'', properties={'user_properties': (pair,)})
+    pair[1] = 'changed'
+    assert msg.properties['user_properties'] == (('k', 'v'),)

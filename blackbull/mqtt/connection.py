@@ -314,7 +314,7 @@ class MQTT5Actor(Actor):
                                             admitted=admitted))
             if admitted is not None and await admitted:
                 if self._tap is not None:
-                    self._tap._offer(message)
+                    self._tap.offer(message)
                 else:
                     await _deliver(self._tap_handlers, message)
         elif isinstance(message, MQTTSubscribe):
