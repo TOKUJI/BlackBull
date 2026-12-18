@@ -6282,7 +6282,13 @@ params.</p>
 broker routing, never instead of it. The broker still delivers each PUBLISH to
 every subscribed MQTT client whether or not a handler matches. A handler that
 raises is isolated and logged — it never disturbs the broker or other handlers.</p>
-<p>Each tap receives its own copy of the message properties.</p>
+<p>Every matching tap receives the same read-only snapshot. Repeated properties
+are tuples. Use <code>dict(msg.properties)</code> before editing or encoding as JSON.</p>
+<div class="highlight"><pre><span></span><code><span class="nd">@mqtt</span><span class="o">.</span><span class="n">on_message</span><span class="p">(</span><span class="n">topic</span><span class="o">=</span><span class="s1">'#'</span><span class="p">)</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">enrich</span><span class="p">(</span><span class="n">msg</span><span class="p">:</span> <span class="n">Message</span><span class="p">):</span>
+    <span class="n">properties</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">properties</span><span class="p">)</span>
+    <span class="n">properties</span><span class="p">[</span><span class="s1">'user_properties'</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span><span class="o">*</span><span class="n">msg</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'user_properties'</span><span class="p">,</span> <span class="p">()),</span> <span class="p">(</span><span class="s1">'seen'</span><span class="p">,</span> <span class="s1">'1'</span><span class="p">)]</span>
+</code></pre></div>
 <p>By default taps are dispatched on a <strong>decoupled <code>TapActor</code></strong>: the connection
 hands each message off without waiting, so a slow tap can never back-pressure
 delivery or the broker. The <code>TapActor</code>'s inbox is bounded; if taps fall behind,
