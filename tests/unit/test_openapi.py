@@ -126,7 +126,7 @@ def test_enable_openapi_registers_spec_and_docs_routes():
     app.enable_openapi(title='Test', version='0.0.1')
 
     # All three routes are registered.
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/openapi.json' in templates
     assert '/docs' in templates
     assert '/ping' in templates
@@ -149,7 +149,7 @@ def test_enable_openapi_hides_its_own_routes_from_the_spec():
 def test_enable_openapi_docs_path_can_be_disabled():
     app = BlackBull()
     app.enable_openapi(docs_path=None)
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/openapi.json' in templates
     assert '/docs' not in templates
 
@@ -394,7 +394,7 @@ class TestOpenAPIExtension:
         ext.init_app(app)
 
         assert app.extensions['openapi'] is ext
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert {'/openapi.json', '/docs', '/ping'} <= templates
 
     def test_eager_form_wires_on_construction(self):
@@ -402,7 +402,7 @@ class TestOpenAPIExtension:
         ext = OpenAPIExtension(app, title='X', version='1.0.0')
 
         assert app.extensions['openapi'] is ext
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert '/openapi.json' in templates
         assert '/docs' in templates
 
@@ -410,7 +410,7 @@ class TestOpenAPIExtension:
         app = BlackBull()
         OpenAPIExtension(app, docs_path=None)
 
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert '/openapi.json' in templates
         assert '/docs' not in templates
 

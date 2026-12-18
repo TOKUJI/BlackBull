@@ -4,7 +4,7 @@ RouteGroup is re-exported lazily from app to avoid a circular import.
 Handler and middleware contracts are in docs/guide/routing.md.
 """
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import AsyncExitStack, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
@@ -382,6 +382,15 @@ class _AnyScheme:
     """
 
 _ANY_SCHEME = _AnyScheme()
+
+
+def _serves_http(scheme: Any) -> bool:
+    """``True`` when the route is callable over HTTP (not WebSocket-only)."""
+    if scheme is None or isinstance(scheme, _AnyScheme):
+        return True
+    if isinstance(scheme, Scheme):
+        return scheme is Scheme.http
+    return any(s is Scheme.http for s in scheme)
 
 
 class PathNotRegistered(KeyError):
@@ -1644,6 +1653,13 @@ class Router:
                     name=name,
                 ))
         return routes
+
+    def http_routes(self) -> Iterator[tuple[str, Callable, dict[str, str], tuple]]:
+        """Yield ``(template, handler, param_specs, methods)`` per route served
+        over HTTP, in registration order, duplicates included."""
+        for info in self._route_info:
+            if _serves_http(info.scheme):
+                yield info.template, info.handler, info.param_specs, info.methods
 
     def validate(self) -> None:
         """Check all route definitions for consistency, then freeze the router.

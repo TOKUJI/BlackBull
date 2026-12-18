@@ -15,11 +15,10 @@ from http import HTTPMethod
 from typing import Any
 
 from .extension import Extension
-from .router import _AnyScheme, _parameter_constraints
+from .router import _parameter_constraints
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
-from .utils import Scheme
 
 
 # Map of path-converter spec → OpenAPI parameter schema.  Mirrors the
@@ -52,16 +51,6 @@ _OPENAPI_METHODS = frozenset({
     HTTPMethod.GET, HTTPMethod.PUT, HTTPMethod.POST, HTTPMethod.DELETE,
     HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.PATCH,
 })
-
-
-def _route_serves_http(scheme: Any) -> bool:
-    """``True`` when the route is callable over HTTP (not WebSocket-only)."""
-    if scheme is None or isinstance(scheme, _AnyScheme):
-        return True
-    if isinstance(scheme, Scheme):
-        return scheme is Scheme.http
-    # tuple of schemes
-    return any(s is Scheme.http for s in scheme)
 
 
 def _path_to_oas(template: str) -> str:
@@ -371,16 +360,14 @@ def generate_spec(app, *, title: str = 'BlackBull API',
 
     paths: dict[str, dict] = {}
     seen_paths_at_method: set[tuple[str, str]] = set()
-    for ri in app._router._route_info:
-        if not _route_serves_http(ri.scheme):
-            continue
-        if getattr(ri.handler, '__blackbull_openapi_internal__', False):
+    for template, handler, param_specs, methods in app._router.http_routes():
+        if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.
             continue
-        oas_path = _path_to_oas(ri.template)
+        oas_path = _path_to_oas(template)
         path_item = paths.setdefault(oas_path, {})
-        for method in ri.methods:
+        for method in methods:
             if not isinstance(method, HTTPMethod):
                 # methods may already be tuples of HTTPMethod, but be lenient.
                 try:
@@ -392,7 +379,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                     # emitter moves.  Never fake them as another operation.
                     logger.debug(
                         'OpenAPI: skipping method %r on %r — not an OpenAPI '
-                        '3.1 operation', method, ri.template)
+                        '3.1 operation', method, template)
                     continue
             if method not in _OPENAPI_METHODS:
                 continue
@@ -403,7 +390,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                 continue
             seen_paths_at_method.add(key)
             path_item[method.value.lower()] = _operation(
-                ri.handler, ri.param_specs, method)
+                handler, param_specs, method)
 
     return {
         'openapi': '3.1.0',

@@ -196,7 +196,7 @@ def test_duplicate_ids_are_deduplicated():
 def test_extension_registers_spec_and_docs_routes(app_with_mqtt):
     app, _mqtt = app_with_mqtt
     app.add_extension(AsyncAPIExtension(title='X'))
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/asyncapi.json' in templates
     assert '/asyncapi' in templates
 
@@ -204,7 +204,7 @@ def test_extension_registers_spec_and_docs_routes(app_with_mqtt):
 def test_docs_path_can_be_disabled(app_with_mqtt):
     app, _mqtt = app_with_mqtt
     app.add_extension(AsyncAPIExtension(docs_path=None))
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/asyncapi.json' in templates
     assert '/asyncapi' not in templates
 
@@ -212,7 +212,7 @@ def test_docs_path_can_be_disabled(app_with_mqtt):
 def test_custom_spec_path(app_with_mqtt):
     app, _mqtt = app_with_mqtt
     app.add_extension(AsyncAPIExtension(spec_path='/docs/asyncapi.json', docs_path=None))
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/docs/asyncapi.json' in templates
 
 
@@ -260,6 +260,6 @@ def test_coexists_with_openapi(app_with_mqtt):
     app, _mqtt = app_with_mqtt
     app.enable_openapi(title='HTTP API')
     app.add_extension(AsyncAPIExtension(title='MQTT API'))
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert {'/openapi.json', '/docs', '/asyncapi.json', '/asyncapi'} <= templates
     assert app.extensions['openapi'] is not app.extensions['asyncapi']
