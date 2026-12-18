@@ -673,7 +673,8 @@ class TestTheWaitForTheResponseToBegin:
         assert c._responses == {}
         await asyncio.sleep(0.5)        # past the deadline that was running
         assert not caps_log, f'refused a request its caller had abandoned: {caps_log}'
-        assert not _frames_of(c, FrameTypes.RST_STREAM)
+        [reset] = _frames_of(c, FrameTypes.RST_STREAM)  # the caller's CANCEL only
+        assert reset.error_code == ErrorCodes.CANCEL
 
     async def test_another_stream_on_the_connection_is_unaffected(
             self, monkeypatch):

@@ -39,6 +39,9 @@ Providers take **no parameters**.  A provider that itself declares
 compose inside the provider body instead (call or close over the other
 provider).  Sync generator providers are rejected; use an async generator.
 
+A sync provider runs on the event loop thread, not in a thread pool, so it
+must not block: make I/O-bound providers `async def`.
+
 ## Lifetimes
 
 | Lifetime | Mechanism |

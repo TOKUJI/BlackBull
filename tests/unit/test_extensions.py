@@ -24,6 +24,9 @@ from http import HTTPMethod, HTTPStatus
 
 from blackbull import BlackBull, Response
 from blackbull.testing import TestClient
+from blackbull.client import HTTP1Client
+from blackbull.errors import HTTPException
+from tests.harness import served
 
 
 # ---------------------------------------------------------------------------
@@ -181,31 +184,25 @@ class TestInitAppConvention:
             assert ext._event_fired, (
                 'request_received event must have fired')
 
-    @pytest.mark.xfail(
-        reason="on_error(STATUS) handlers fire only when routing/dispatch "
-               "raises (MethodNotApplicable, PathNotRegistered, or an "
-               "exception that becomes 500). A handler that explicitly "
-               "returns Response(status=403) is an emission, not an error "
-               "event — wiring status-code matching to handler-returned "
-               "responses requires intercepting send and is out of "
-               "scope.",
-        strict=True,
-    )
-    def test_extension_error_handler_is_called(self):
-        """Error handlers registered by ``init_app`` must handle
-        the appropriate status code."""
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('raises, called', [(False, False), (True, True)])
+    async def test_extension_error_handler_fires_for_a_raised_status_only(self, raises, called):
+        """A returned ``Response(status=403)`` is an ordinary response;
+        the 403 handler fires for a raised ``HTTPException(403)``."""
         app = BlackBull()
         ext = _FakeAuthExtension(app=app)
 
         @app.route(path='/secret')
         async def secret():
+            if raises:
+                raise HTTPException(HTTPStatus.FORBIDDEN)
             return Response(b'forbidden', status=HTTPStatus.FORBIDDEN)
 
-        with TestClient(app) as client:
-            resp = client.get('/secret')
-            assert resp.status_code == 403
-            assert ext._error_handler_called, (
-                '403 error handler must have been called')
+        async with (served(app) as server,
+                    HTTP1Client('127.0.0.1', server.server.port) as client):
+            resp = await client.request('GET', '/secret')
+        assert resp.status == 403
+        assert ext._error_handler_called is called
 
 
 # ---------------------------------------------------------------------------

@@ -38,6 +38,10 @@ metadata; reinstall an editable checkout after changing that version.
 - MQTT taps share one read-only `Message.properties` mapping per PUBLISH
   (BLA-782). Repeated values are tuples. Use `dict(msg.properties)` before
   editing or encoding as JSON.
+- A bare path parameter whose value fails its annotation is answered 404,
+  like a typed converter, instead of 500, and `int`, `float` and `bool`
+  parse as query parameters do, so `flag: bool` reads `/x/false` as `False`
+  (BLA-757).
 - A request method that is neither a standard HTTP method nor registered on
   any route is answered 501 Not Implemented instead of 405 or 404, on every
   transport (RFC 9110 §9.1, BLA-527). Register a handler with
@@ -58,6 +62,14 @@ metadata; reinstall an editable checkout after changing that version.
   clients; the constructor changed.
   The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
   `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
+
+- The HTTP/2 client resets a stream its caller abandons after its HEADERS
+  left — a `wait_for` timeout or cancellation around `request()`, or a
+  WebSocket-over-HTTP/2 session released before the server ended its side —
+  with `RST_STREAM(CANCEL)`, so the server stops producing it (RFC 9113 §8.7,
+  BLA-571). At most `BB_FRAME_RATE_LIMIT` per `BB_FRAME_RATE_WINDOW`; past
+  that the stream is only ignored locally, as before. A request whose header
+  fails to encode no longer consumes a stream id or leaves its pending entry.
 
 - At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener until
   a slot frees, instead of answering HTTP/1.1 and h2c with `503`. New

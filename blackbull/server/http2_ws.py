@@ -43,6 +43,11 @@ class HTTP2StreamReader(AbstractReader):
         self._arrival.set()
         return None
 
+    @property
+    def ended(self) -> bool:
+        """No more data will arrive: END_STREAM or a disconnect was seen."""
+        return self._eof
+
     def put_disconnect(self, *, peer: bool = False) -> None:
         self._eof = True
         self._arrival.set()

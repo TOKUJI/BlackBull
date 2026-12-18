@@ -68,7 +68,7 @@
  "unit/client/test_http1_response_length.py": 11,
  "unit/client/test_http2_client_conn_window.py": 5,
  "unit/client/test_http2_client_continuation.py": 31,
- "unit/client/test_http2_client_defects.py": 139,
+ "unit/client/test_http2_client_defects.py": 138,
  "unit/client/test_http2_client_frame_validation.py": 33,
  "unit/client/test_http2_client_rate_floor.py": 18,
  "unit/client/test_http2_client_response_bounds.py": 36,

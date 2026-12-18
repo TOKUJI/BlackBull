@@ -77,7 +77,8 @@ class Depends:
 
     Async generators yield exactly once and finalize after response sending,
     LIFO across providers; put cleanup in finally so exceptions cannot skip it.
-    Async functions are awaited; sync functions are called without cleanup.
+    Async functions are awaited; sync functions are called on the event loop
+    thread, so they must not block, and have no cleanup.
     use_cache=True shares one value per provider per request. False invokes it
     per parameter. Sync generators and nested Depends parameters are rejected.
     """
