@@ -709,11 +709,12 @@ class TestSimplifiedHandlerPathParams:
         assert captured == {'x': 'hello', 'y': 7}
 
     @pytest.mark.asyncio
-    async def test_path_param_coercion_error(self):
+    async def test_path_param_coercion_error_is_404(self):
         async def fn(task_id: int): pass
         wrapper = _adapt_handler(fn, '/tasks/{task_id}')
-        with pytest.raises(TypeError, match="cannot coerce"):
+        with pytest.raises(HTTPException) as info:
             await wrapper({'path_params': {'task_id': 'notanint'}}, None, AsyncMock())
+        assert info.value.status == HTTPStatus.NOT_FOUND
 
     @pytest.mark.asyncio
     async def test_conn_escape_hatch(self):

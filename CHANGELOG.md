@@ -35,6 +35,10 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Changed
 
+- A bare path parameter whose value fails its annotation is answered 404,
+  like a typed converter, instead of 500, and `int`, `float` and `bool`
+  parse as query parameters do, so `flag: bool` reads `/x/false` as `False`
+  (BLA-757).
 - A request method that is neither a standard HTTP method nor registered on
   any route is answered 501 Not Implemented instead of 405 or 404, on every
   transport (RFC 9110 §9.1, BLA-527). Register a handler with

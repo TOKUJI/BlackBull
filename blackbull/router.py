@@ -913,14 +913,12 @@ def _binder(plan: tuple, has_query: bool, fn):
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
-                if isinstance(payload, type) and not isinstance(raw, payload):
+                if payload is not None and not isinstance(raw, payload[0]):
                     try:
-                        kwargs[name] = payload(raw)
+                        kwargs[name] = payload[1](raw)
                     except (ValueError, TypeError) as exc:
-                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload.__name__}'
-                        raise _Unbound(detail, TypeError(
-                            f"Path param {name!r}: cannot coerce {raw!r} to {payload.__name__}"
-                        )) from exc
+                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[0].__name__}'
+                        raise _Unbound(detail, HTTPException(HTTPStatus.NOT_FOUND, detail)) from exc
                 else:
                     kwargs[name] = raw
             elif kind is _WS:
@@ -970,12 +968,23 @@ async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | N
 def _split_plan(plan: tuple) -> tuple[tuple, tuple, bool, tuple | None]:
     """``(bind plan, depends plan, has query, body entry)``.  The body entry
     binds last, so a bad path or query param is refused unread."""
-    body = next((entry for entry in plan if entry[1] is _BODY or entry[1] is _DATACLASS), None)
-    return (tuple(entry for entry in plan
-                  if entry[1] is not _ParamKind.DEPENDS and entry is not body),
-            tuple((n, payload) for n, kind, payload in plan if kind is _ParamKind.DEPENDS),
-            any(kind is _QUERY for _, kind, _ in plan),
-            body)
+    bind = []
+    depends = []
+    body = None
+    has_query = False
+    for entry in plan:
+        name, kind, payload = entry
+        if kind is _ParamKind.DEPENDS:
+            depends.append((name, payload))
+        elif kind is _BODY or kind is _DATACLASS:
+            body = entry
+        elif kind is _PATH:
+            spec = (payload, _QUERY_COERCERS.get(payload, payload)) if isinstance(payload, type) else None
+            bind.append((name, kind, spec))
+        else:
+            has_query |= kind is _QUERY
+            bind.append(entry)
+    return tuple(bind), tuple(depends), has_query, body
 
 
 def _body_value(entry: tuple, raw: bytes, fn_name: str):

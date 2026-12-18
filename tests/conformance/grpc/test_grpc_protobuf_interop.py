@@ -208,20 +208,18 @@ def _describe_service(port: int, symbol: str):
 
 @pytest.mark.asyncio
 async def test_reflection_describes_health_service(grpc_server):
-    """The health service is fully describable through reflection.  (The
-    exact file *name* is not pinned: this test process also imports the
-    grpcio client gencode, which registers an equivalent copy in the default
-    pool under grpcio's renamed path, and the server may serve either.)"""
+    """Reflection describes the health service with exactly the methods the
+    registry serves.  (The file *name* is not pinned: the grpcio gencode this
+    process imports registers an equivalent copy under its own path.)"""
     port, _ = grpc_server
     file_name, methods = await asyncio.to_thread(
         _describe_service, port, 'grpc.health.v1.Health')
     assert file_name.endswith('health.proto')
-    # The method set is an upstream artifact: this test process's grpc_health
-    # gencode registers the default-pool copy that reflection serves first,
-    # and upstream health.proto gains methods over time (List, since 1.85.0).
-    # Assert a faithful mirror of the registered copy, not a name snapshot.
-    assert methods == sorted(
-        health_pb2.DESCRIPTOR.services_by_name['Health'].methods_by_name)
+    registry = GrpcServiceRegistry()
+    enable_health(registry)
+    prefix = '/grpc.health.v1.Health/'
+    assert methods == sorted(p.removeprefix(prefix) for p in registry.methods()
+                             if p.startswith(prefix))
 
 
 # ---------------------------------------------------------------------------

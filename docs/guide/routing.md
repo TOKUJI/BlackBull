@@ -174,9 +174,8 @@ async def get_file(rest: str):   # rest may contain slashes
     return {'path': rest}
 ```
 
-Using `{id:int}` means a request to `/items/abc` returns 404 (the
-router doesn't match) rather than being routed in and then failing
-to convert.  A constraint such as `id: Annotated[int, Gt(0)]` takes the
+With `{id:int}` the route does not match `/items/abc`, so another route
+may; a bare `{id}` with `id: int` routes it in and answers 404.  A constraint such as `id: Annotated[int, Gt(0)]` takes the
 [annotated-types markers](openapi.md#body-deserialization) of a dataclass
 field; `/items/0` is then answered `422 {"errors": {"id": "must be greater than 0"}}`.
 
