@@ -27,11 +27,15 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.85.0] — 2026-12-18
+
 ### Deprecated
 
 - The fault-injection `scenario_*_to_json` / `scenario_*_from_json` functions
   warn on access and are removed no earlier than 2027-12-17; every scenario
   class now has `to_json()` and the classmethod `from_json()` (BBD017, BLA-403).
+- `blackbull.client.WebSocketH2Session` is an alias of `WebSocketSession`; it
+  warns on access and is removed no earlier than 2027-12-17 (BBD018, BLA-556).
 
 ### Changed
 
@@ -70,7 +74,6 @@ metadata; reinstall an editable checkout after changing that version.
   clients; the constructor changed.
   The session also gains `receive_text()`, `receive_bytes()`, `receive_json()`,
   `send_json()`, `send()` and `async for`, and `ping()` on HTTP/2.
-
 - The HTTP/2 client resets a stream its caller abandons after its HEADERS
   left — a `wait_for` timeout or cancellation around `request()`, or a
   WebSocket-over-HTTP/2 session released before the server ended its side —
@@ -78,16 +81,10 @@ metadata; reinstall an editable checkout after changing that version.
   BLA-571). At most `BB_FRAME_RATE_LIMIT` per `BB_FRAME_RATE_WINDOW`; past
   that the stream is only ignored locally, as before. A request whose header
   fails to encode no longer consumes a stream id or leaves its pending entry.
-
 - At `BB_MAX_CONNECTIONS` a worker now pauses accept on every listener until
   a slot frees, instead of answering HTTP/1.1 and h2c with `503`. New
   connections wait unanswered in the OS backlog and may time out. TLS
   preparation counts against the cap (BLA-693).
-
-### Deprecated
-
-- `blackbull.client.WebSocketH2Session` is an alias of `WebSocketSession`; it
-  warns on access and is removed no earlier than 2027-12-17 (BBD018, BLA-556).
 
 ## [0.84.1] — 2026-12-16
 
