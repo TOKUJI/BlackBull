@@ -158,7 +158,12 @@ The HTTP/1.1 reader is the laxer of the two: it reads no body for `HEAD` /
 octets a peer sends where content should not be.
 
 A refusal under HTTP/2 takes the stream alone — `RST_STREAM`, the connection
-and its other streams survive. `res.headers` holds the final head's fields
+and its other streams survive. A stream the caller abandons after its HEADERS
+left — a `wait_for` timeout or a cancelled task around `request()`, or a
+WebSocket-over-HTTP/2 session released before the server ended its side — is
+reset with `CANCEL` so the server stops producing it; at most
+`BB_FRAME_RATE_LIMIT` per `BB_FRAME_RATE_WINDOW`, past which the stream is only
+ignored locally. `res.headers` holds the final head's fields
 only and `res.trailers` the trailer section: RFC 9113 §8.1 keeps the two
 field sections apart, and gRPC puts `grpc-status` in the trailer. Folding
 them together, as this client did, left a caller unable to tell which

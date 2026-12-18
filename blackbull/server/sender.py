@@ -1388,16 +1388,6 @@ class HTTP2Sender(BaseSender):
         if self._final_head is None and not is_informational(status):
             self._final_head = True
 
-    async def _write(self, data: bytes):
-        """Write a frame to the transport.
-
-        Per RFC 7540 §6.9.1, only DATA frames are subject to flow control;
-        HEADERS and control frames (SETTINGS, PING, WINDOW_UPDATE, RST_STREAM,
-        GOAWAY, CONTINUATION) are not.  Flow-controlled writes go through
-        [`_write_data`][].
-        """
-        await super()._write(data)
-
     async def _write_data(self, body: bytes, end_stream: bool) -> None:
         """Send *body* as one or more DATA frames, respecting flow control and max frame size.
 

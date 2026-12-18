@@ -102,8 +102,6 @@ class WebSocketH2Client:
         if self._session is not None:
             raise HandshakeError('WebSocket stream already connected')
 
-        queue = client.register_raw_stream(self._stream_id)
-
         h_frame = client.frame_factory.create(
             FrameTypes.HEADERS,
             HeaderFrameFlags.END_HEADERS,
@@ -111,42 +109,41 @@ class WebSocketH2Client:
         )
         h_frame.pseudo_headers[PseudoHeaders.METHOD] = b'CONNECT'
         h_frame.pseudo_headers[PseudoHeaders.PROTOCOL] = b'websocket'
-        h_frame.pseudo_headers[PseudoHeaders.SCHEME] = (
-            b'https' if self._ssl else b'http')
+        h_frame.pseudo_headers[PseudoHeaders.SCHEME] = client._scheme
         h_frame.pseudo_headers[PseudoHeaders.PATH] = path.encode('utf-8')
-        h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = (
-            f'{self._host}:{self._port}'.encode('utf-8'))
+        h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = client._authority
         h_frame.headers.append(_WEBSOCKET_VERSION_HEADER)
 
-        sender = client._make_sender(self._stream_id)
-        await sender(h_frame)
-
+        queue = client.register_raw_stream(self._stream_id)
+        sender = frame = None
         try:
-            frame = await asyncio.wait_for(queue.get(), response_timeout)
-        except asyncio.TimeoutError as e:
+            sender = client._make_sender(self._stream_id)
+            await sender.send_headers(h_frame)
+            try:
+                frame = await asyncio.wait_for(queue.get(), response_timeout)
+            except asyncio.TimeoutError as e:
+                raise TimeoutError(
+                    f'no CONNECT response within {response_timeout}s') from e
+            if frame.FrameType() != FrameTypes.HEADERS:
+                raise HandshakeError(
+                    f'expected HEADERS response for Extended CONNECT, '
+                    f'got frame type {frame.FrameType()!r}')
+            status = frame.pseudo_headers.get(PseudoHeaders.STATUS, b'')
+            try:
+                self._connect_status = int(status)
+            except (TypeError, ValueError):
+                raise HandshakeError(
+                    f'invalid :status pseudo-header in CONNECT response: '
+                    f'{status!r}') from None
+            if self._connect_status != 200:
+                raise HandshakeError(
+                    f'server rejected WebSocket-over-H2 CONNECT: '
+                    f':status={self._connect_status}')
+        except BaseException:
+            if sender is not None and sender.headers_sent and not _ended(frame, queue):
+                client._cancel_stream(self._stream_id)
             client.unregister_raw_stream(self._stream_id)
-            raise TimeoutError(
-                f'no CONNECT response within {response_timeout}s') from e
-
-        if frame.FrameType() != FrameTypes.HEADERS:
-            client.unregister_raw_stream(self._stream_id)
-            raise HandshakeError(
-                f'expected HEADERS response for Extended CONNECT, '
-                f'got frame type {frame.FrameType()!r}')
-
-        status = frame.pseudo_headers.get(PseudoHeaders.STATUS, b'')
-        try:
-            self._connect_status = int(status)
-        except (TypeError, ValueError):
-            client.unregister_raw_stream(self._stream_id)
-            raise HandshakeError(
-                f'invalid :status pseudo-header in CONNECT response: '
-                f'{status!r}')
-        if self._connect_status != 200:
-            client.unregister_raw_stream(self._stream_id)
-            raise HandshakeError(
-                f'server rejected WebSocket-over-H2 CONNECT: '
-                f':status={self._connect_status}')
+            raise
 
         reader = await client.attach_stream_reader(self._stream_id)
         try:
@@ -162,6 +159,17 @@ class WebSocketH2Client:
 
         self._session = _stream_session(client, self._stream_id, reader, sender)
         return self._session
+
+
+def _ended(frame, queue: asyncio.Queue) -> bool:
+    """The peer ended or reset the stream: by *frame*, or by a frame still queued."""
+    while True:
+        if frame is not None and (frame.FrameType() == FrameTypes.RST_STREAM
+                                  or frame.end_stream):
+            return True
+        if queue.empty():
+            return False
+        frame = queue.get_nowait()
 
 
 def _stream_session(client: HTTP2Client, stream_id: int,
