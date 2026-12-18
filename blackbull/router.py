@@ -384,15 +384,6 @@ class _AnyScheme:
 _ANY_SCHEME = _AnyScheme()
 
 
-def _serves_http(scheme: Any) -> bool:
-    """``True`` when the route is callable over HTTP (not WebSocket-only)."""
-    if scheme is None or isinstance(scheme, _AnyScheme):
-        return True
-    if isinstance(scheme, Scheme):
-        return scheme is Scheme.http
-    return any(s is Scheme.http for s in scheme)
-
-
 class PathNotRegistered(KeyError):
     """Raised when no registered path matches the requested path."""
 
@@ -1658,7 +1649,7 @@ class Router:
         """Yield ``(template, handler, param_specs, methods)`` per route served
         over HTTP, in registration order, duplicates included."""
         for info in self._route_info:
-            if _serves_http(info.scheme):
+            if 'http' in _scope_types(info.scheme):
                 yield info.template, info.handler, info.param_specs, info.methods
 
     def validate(self) -> None:

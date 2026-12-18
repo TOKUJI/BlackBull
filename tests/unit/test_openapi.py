@@ -14,6 +14,8 @@ from blackbull.openapi import (
 )
 from http import HTTPMethod
 
+from blackbull.utils import Scheme
+
 
 @pytest.fixture
 def app_with_routes():
@@ -100,7 +102,6 @@ def test_request_body_only_on_write_methods(app_with_routes):
 
 
 def test_websocket_routes_skipped():
-    from blackbull.utils import Scheme  # noqa: PLC0415
     app = BlackBull()
 
     @app.route(methods=HTTPMethod.GET, path='/ws', scheme=Scheme.websocket)
@@ -114,6 +115,18 @@ def test_websocket_routes_skipped():
     paths = generate_spec(app)['paths']
     assert '/ws' not in paths
     assert '/http-route' in paths
+
+
+@pytest.mark.parametrize('scheme', [
+    Scheme.http, (Scheme.http, Scheme.websocket), [Scheme.websocket, Scheme.http]])
+def test_routes_serving_http_are_documented(scheme):
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.GET, path='/r', scheme=scheme)
+    async def r():
+        return 'r'
+
+    assert '/r' in generate_spec(app)['paths']
 
 
 def test_enable_openapi_registers_spec_and_docs_routes():
