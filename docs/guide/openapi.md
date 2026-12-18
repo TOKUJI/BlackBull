@@ -171,6 +171,7 @@ Supported in field annotations and return types:
 | Field default | JSON-serializable defaults and empty `list`, `dict` or `tuple` factories are shown. Other factories make the field optional without running them. |
 | `init=False` | Omitted from request bodies, included in response schemas. |
 | Field without default | added to `required:` |
+| Request body dataclass | `"additionalProperties": false`, as an unknown key is refused |
 
 Anything not in this list (`TypedDict`, `NamedTuple`, generic
 dataclasses with `TypeVar`s, Pydantic models, etc.) falls
@@ -205,7 +206,10 @@ parameter; the router rejects two-body signatures at
 registration.
 
 JSON values must already have the field's type: `"3"` and `true` are not
-an `int`, and an `int` is accepted for a `float`.  Nested dataclasses,
+an `int`, and an `int` is accepted for a `float`.  The binder accepts what the
+request schema describes, with two differences the schema cannot express:
+`1.0` is an integer to JSON Schema but not an `int` here, and a dataclass that
+can contain itself is described as `{}` at the point it recurs.  Nested dataclasses,
 `list[T]`, `tuple[T, ...]`, `tuple[T, U]`, `dict[str, T]` and `T | None` are walked;
 other annotations are passed through unchecked.
 

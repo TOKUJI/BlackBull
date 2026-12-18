@@ -2,6 +2,7 @@
 import dataclasses
 import math
 import operator
+import re
 import sys
 import types
 import typing
@@ -47,12 +48,30 @@ def _identity_str(raw: str) -> str:
     return raw
 
 
+# What OpenAPI's integer and number mean in text: ASCII digits, no sign but
+# '-', no '_' or spaces, and a finite float.
+_FLOAT_TEXT = re.compile(r'-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+
+
+def _parse_int(raw: str) -> int:
+    if raw.isascii() and (raw.isdigit() or raw[:1] == '-' and raw[1:].isdigit()):
+        return int(raw)
+    raise ValueError(f'not an integer: {raw!r}')
+
+
+def _parse_float(raw: str) -> float:
+    value = float(raw) if _FLOAT_TEXT.fullmatch(raw) else math.inf
+    if not math.isfinite(value):
+        raise ValueError(f'not a finite number: {raw!r}')
+    return value
+
+
 # Scalar annotation → coercer for query params and form fields.  ``bool`` is the one that
 # cannot be the type itself: ``bool('false')`` is truthy, hence the table above.
 _QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
     str: _identity_str,
-    int: int,
-    float: float,
+    int: _parse_int,
+    float: _parse_float,
     bool: _coerce_query_bool,
 }
 
@@ -187,14 +206,10 @@ def _parsed(kind: type):
 
     def convert(value, path, errors):
         try:
-            result = coerce(value)
-            valid = kind is not float or math.isfinite(result)  # as strict as _json_float
+            return coerce(value)
         except ValueError:
-            valid = False
-        if valid:
-            return result
-        errors[path] = _MESSAGES[kind]
-        return _INVALID
+            errors[path] = _MESSAGES[kind]
+            return _INVALID
     return convert
 
 

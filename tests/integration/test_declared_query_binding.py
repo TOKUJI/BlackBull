@@ -34,20 +34,19 @@ async def _get(target: bytes) -> tuple[int, bytes]:
     (b'/str?q=hello&unused=%zz', b'hello'),
     (b'/str?q=a&q=b', b'b'),
     (b'/int?page=7', b'7'),
-    (b'/int?page=+7', b'7'),
     (b'/int?page=-7', b'-7'),
     (b'/int?page=%37', b'7'),
-    (b'/int?page=1_0', b'10'),
-    (b'/int?page=7%20', b'7'),
 ], ids=['percent-encoded name', 'an extra field is not decoded', 'the last occurrence wins',
-        'digits', 'leading plus', 'leading minus', 'percent-encoded digit',
-        'underscore', 'trailing space'])
+        'digits', 'leading minus', 'percent-encoded digit'])
 async def test_a_declared_name_binds_as_the_full_parse_did(target, body):
     assert await _get(target) == (200, body)
 
 
-@pytest.mark.parametrize('target', [b'/int?page=1+2', b'/int?page=', b'/int?page=x%20y'],
-                         ids=['plus-separated digits', 'blank', 'not a number'])
+@pytest.mark.parametrize('target', [b'/int?page=1+2', b'/int?page=', b'/int?page=x%20y',
+                                    b'/int?page=+7', b'/int?page=%2B7', b'/int?page=1_0',
+                                    b'/int?page=7%20'],
+                         ids=['plus-separated digits', 'blank', 'not a number', 'leading space',
+                              'leading plus', 'underscore', 'trailing space'])
 async def test_a_value_that_does_not_coerce_is_400(target):
     assert (await _get(target))[0] == 400
 

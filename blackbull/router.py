@@ -23,7 +23,7 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _checker, _param_constraints,
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
                          _plan, _tests, _unwrap_optional)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
@@ -52,9 +52,9 @@ logger = logging.getLogger(__name__)
 # Converter table
 # ---------------------------------------------------------------------------
 
-_CONVERTERS: dict[str, tuple[str, type]] = {
+_CONVERTERS: dict[str, tuple[str, Callable[[str], Any]]] = {
     'str':  (r'[^/]+',                                                                 str),
-    'int':  (r'-?[0-9]+',                                                              int),
+    'int':  (r'-?[0-9]+',                                                              _parse_int),
     'uuid': (r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',       _uuid.UUID),
     'path': (r'.+',                                                                    str),
 }
@@ -589,14 +589,11 @@ def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
 
 
 def _coerce_declared_query(spec: _QuerySpec, raw: bytes) -> Any:
-    """Coerce one raw declared value, decoding only when the fast path cannot.
-
-    ``int`` on bytes has the same lexical forms as ``int`` on the decoded
-    string except for percent-encoding, so digit-only values skip ``str``.
-    """
+    """Coerce one raw declared value, decoding only when the fast path cannot:
+    an ASCII digit run, optionally after '-', is what ``_parse_int`` accepts."""
     if spec.type is int:
-        digits = raw[1:] if raw[:1] in (b'+', b'-') else raw
-        if digits.isdigit():
+        digits = raw[1:] if raw[:1] == b'-' else raw
+        if digits.isdigit():  # ASCII only, as _parse_int requires
             return int(raw)
     return spec.coercer(unquote_plus(raw.decode('latin-1')))
 
