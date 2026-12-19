@@ -195,14 +195,16 @@ async def profile():
 
 - The model is a dataclass or `list[...]` of one, and it replaces the
   return annotation in the spec.  Dicts and dataclass instances, nested
-  and in lists, are reduced to the declared fields and then checked as
-  a request body would be.
+  and in lists, are reduced to the declared fields, defaults filled, and
+  checked as a request body would be.  What is sent is that checked
+  value: `__post_init__` can refuse it but does not change it.
 - A result that does not fit — a missing required field, a wrong type, a
   broken constraint, or a `Response`, `str`, `bytes`, stream or `None` — is
   never sent: the route answers `500`.
 - Registration raises `TypeError` for a full `(conn, receive, send)`
   handler, a WebSocket route, or a field type the check cannot cover
-  (`datetime`, a bare `list`, a union of containers, …).
+  (`datetime`, a bare `list`, a union of containers, an `init=False`
+  field, …).
 
 ## Body deserialization
 

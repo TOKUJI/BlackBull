@@ -1078,7 +1078,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
         @wraps(handler)
         async def fn(**kwargs):
             result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
-            return _JSONResponse(_to_jsonable(fit(result)))
+            return _JSONResponse(fit(result))
         is_async = True
 
     if not depends_plan:

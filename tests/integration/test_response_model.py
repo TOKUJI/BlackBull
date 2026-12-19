@@ -40,6 +40,19 @@ class Row:
     nick: str | None = None
 
 
+@dataclasses.dataclass
+class Normalised:
+    n: int
+
+    def __post_init__(self):
+        self.n = str(self.n)
+
+
+@dataclasses.dataclass
+class Bag:
+    items: dict[str, int]
+
+
 async def _passthrough(conn, receive, send, call_next):
     await call_next(conn, receive, send)
 
@@ -62,6 +75,14 @@ def _app():
     @app.group([_passthrough]).route(path='/group', response_model=Public)
     async def grouped():
         return {'id': 5, 'internal': SECRET}
+
+    @app.route(path='/post-init', response_model=Normalised)
+    async def post_init():
+        return {'n': 6}
+
+    @app.route(path='/bag', response_model=Bag)
+    async def bag():
+        return {'items': {SECRET: 'not an integer'}}
 
     @app.route(path='/missing', response_model=Public)
     async def missing():
@@ -107,8 +128,9 @@ SENT = {
     '/object': {'id': 2, 'tags': [{'name': 'b'}], 'nick': 'n'},
     '/list': [{'id': 3, 'tags': [], 'nick': None}, {'id': 4, 'tags': [], 'nick': None}],
     '/group': {'id': 5, 'tags': [], 'nick': None},
+    '/post-init': {'n': 6},
 }
-REFUSED = ['/missing', '/wrong-type', '/below-minimum', '/nested-wrong',
+REFUSED = ['/bag', '/missing', '/wrong-type', '/below-minimum', '/nested-wrong',
            '/response', '/text', '/none', '/stream']
 
 
@@ -135,13 +157,16 @@ async def test_only_the_model_fields_are_sent_and_described(client_cls):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('client_cls', [HTTP1Client, HTTP2Client])
-async def test_a_result_that_does_not_fit_is_never_sent(client_cls):
+async def test_a_result_that_does_not_fit_is_never_sent(client_cls, caplog):
     async with (served(_app()) as server,
                 client_cls('127.0.0.1', server.server.port) as client):
         for path in REFUSED:
             response = await client.request('GET', path)
             assert response.status == 500, path
             assert SECRET.encode() not in response.body, path
+    logged = caplog.text
+    assert 'response_model' in logged
+    assert SECRET not in logged
 
 
 @pytest.mark.asyncio
@@ -175,6 +200,12 @@ class Loose:
 
 
 @dataclasses.dataclass
+class Derived:
+    n: int
+    double: int = dataclasses.field(init=False)
+
+
+@dataclasses.dataclass
 class Either:
     value: Tag | Public
 
@@ -198,8 +229,9 @@ async def _simple():
     lambda app: app.route(path='/l', response_model=Loose)(_simple),
     lambda app: app.route(path='/u', response_model=Either)(_simple),
     lambda app: app.route(path='/s', response_model=str)(_simple),
+    lambda app: app.route(path='/d', response_model=list[Derived])(_simple),
 ], ids=['full-handler', 'websocket', 'unchecked-type', 'unchecked-items',
-        'ambiguous-union', 'not-a-dataclass'])
+        'ambiguous-union', 'not-a-dataclass', 'init-false-field'])
 def test_a_model_that_cannot_be_enforced_is_refused_at_registration(register):
     with pytest.raises(TypeError):
         register(BlackBull())
