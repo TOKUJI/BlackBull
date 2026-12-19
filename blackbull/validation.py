@@ -473,3 +473,113 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
+
+
+def _identity(value: Any) -> Any:
+    return value
+
+
+def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
+    """``project(value)``: *value* reduced to the fields *ann* declares, defaults
+    filled, as plain JSON containers; raises TypeError for a type the converters
+    cannot check."""
+    if get_origin(ann) is Annotated:
+        return _projector(get_args(ann)[0], cache)
+    if isinstance(ann, type) and ann in _SCALARS[False]:
+        return _identity
+    if dataclasses.is_dataclass(ann) and isinstance(ann, type):
+        if ann in cache:
+            return lambda value: cache[ann](value)
+        cache[ann] = None
+        try:
+            hints = typing.get_type_hints(ann, include_extras=True)
+        except Exception as exc:
+            raise TypeError(f'{ann.__name__}: {exc}') from exc
+        fields = []
+        for f in dataclasses.fields(ann):
+            if not f.init:
+                raise TypeError(f'{ann.__name__}.{f.name}: an init=False field is never checked')
+            # A zero-argument callable for the default; MISSING when the field is required.
+            default = f.default_factory if f.default is dataclasses.MISSING else partial(_identity, f.default)
+            try:
+                fields.append((f.name, _projector(hints[f.name], cache), default))
+            except TypeError as exc:
+                raise TypeError(f'{ann.__name__}.{f.name}: {exc}') from exc
+
+        def project(value):
+            if isinstance(value, dict):
+                get = value.get
+            elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+                get = partial(getattr, value)
+            else:
+                return value
+            out = {}
+            for name, p, default in fields:
+                v = get(name, _MISSING)
+                if v is _MISSING:
+                    if default is dataclasses.MISSING:
+                        continue
+                    v = default()
+                out[name] = p(v)
+            return out
+        cache[ann] = project
+        return project
+    origin, args = get_origin(ann), get_args(ann)
+    if origin is Union or origin is types.UnionType:
+        rest = [a for a in args if a is not type(None)]
+        if len(rest) == 1:
+            only = _projector(rest[0], cache)
+            return lambda value: None if value is None else only(value)
+        if all(_projector(a, cache) is _identity for a in rest):
+            return _identity
+        raise TypeError(f'cannot check a union of containers {ann!r}')
+    if (origin is list or origin is tuple) and args:
+        fixed = origin is tuple and args[-1] is not Ellipsis
+        items = [_projector(a, cache) for a in (args if fixed else args[:1])]
+
+        def sequence(value):
+            if not isinstance(value, (list, tuple)):
+                return value
+            if fixed:
+                return [p(v) for p, v in zip(items, value)] + list(value[len(items):])
+            return [items[0](v) for v in value]
+        return sequence
+    if origin is dict and len(args) == 2 and args[0] is str:
+        item = _projector(args[1], cache)
+        return lambda value: ({k: item(v) for k, v in value.items()}
+                              if isinstance(value, dict) else value)
+    raise TypeError(f'cannot check {ann!r}')
+
+
+
+def _response_fitter(model: Any) -> Callable[[Any], Any]:
+    """``fit(result)``: *result* reduced to *model*'s fields and checked as input.
+
+    The checked projection is returned, so ``__post_init__`` can refuse a result
+    but never changes what is sent.  Registration raises TypeError for a model
+    whose every field cannot be checked; ``fit`` raises TypeError naming only the
+    model's top-level fields, never values.
+    """
+    many = get_origin(model) is list and len(get_args(model)) == 1
+    item = get_args(model)[0] if many else model
+    if not (dataclasses.is_dataclass(item) and isinstance(item, type)):
+        raise TypeError(f'response_model must be a dataclass or a list of one, not {model!r}')
+    project = _projector(model, {})
+    convert = _converter(model, False, frozenset(), _Plan())
+    names = frozenset(f.name for f in dataclasses.fields(item))
+
+    def where(path: str) -> str:
+        # Error paths are 'field...' or, for a list, '.index.field...'.  Dict keys
+        # and __post_init__ error keys are data, so only declared names survive.
+        segments = path.split('.')
+        index, segments = (segments[1:2], segments[2:]) if many else ([], segments)
+        return '.'.join(index + [segments[0] if segments and segments[0] in names else '<object>'])
+
+    def fit(result):
+        errors: dict[str, str] = {}
+        projected = project(result)
+        if convert(projected, '', errors) is _INVALID:
+            raise TypeError(f'result does not fit response_model {model!r} at: '
+                            + ', '.join(sorted({where(path) for path in errors})))
+        return projected
+    return fit

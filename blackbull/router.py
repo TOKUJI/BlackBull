@@ -24,7 +24,7 @@ import warnings
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
-                         _plan, _tests, _unwrap_optional)
+                         _plan, _response_fitter, _tests, _unwrap_optional)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -361,6 +361,7 @@ class _RouteInfo:
     # as 'str' and re-coerced to the handler's annotation by _adapt_handler, so
     # spec and annotation are *expected* to differ there.
     explicit_param_specs: frozenset = field(default_factory=frozenset)
+    response_model: Any = None
 
 
 class RouteInfo(NamedTuple):
@@ -1047,7 +1048,7 @@ async def _ws_reject(ws, detail: str) -> None:
                               content_type='text/plain; charset=utf-8'))
 
 
-def _adapt_handler(fn, path: str, converters: dict | None = None):
+def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None):
     """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
     wrapper, which holds no dependency machinery and binds nothing for a
     handler without parameters."""
@@ -1070,6 +1071,15 @@ def _adapt_handler(fn, path: str, converters: dict | None = None):
     bind = _binder(bind_plan, has_query, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
+
+    if response_model is not None:
+        fit, handler, handler_is_async = _response_fitter(response_model), fn, is_async
+
+        @wraps(handler)
+        async def fn(**kwargs):
+            result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
+            return _JSONResponse(fit(result))
+        is_async = True
 
     if not depends_plan:
         @wraps(fn)
@@ -1490,7 +1500,8 @@ class Router:
                  path: str | re.Pattern = '/',
                  scheme: Scheme | Iterable[Scheme] = Scheme.http,
                  name: str | None = None,
-                 accept_query: Iterable[str] | None = None):
+                 accept_query: Iterable[str] | None = None,
+                 response_model: Any = None):
         """Return a decorator that registers the decorated handler.
 
         See [`BlackBull.route`][BlackBull.route] for ``accept_query``.
@@ -1507,7 +1518,7 @@ class Router:
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
             original = fn
-            fn = self._adapt(fn, path, scheme)
+            fn = self._adapt(fn, path, scheme, response_model)
 
             if hooks is not None:
                 fn._bb_response_headers, fn._bb_request_guard = hooks
@@ -1515,24 +1526,28 @@ class Router:
             logger.debug((path, methods, scheme))
             self[(path, methods, scheme)] = fn
 
-            self._record_route(path, original, name, methods, scheme)
+            self._record_route(path, original, name, methods, scheme, response_model)
             return fn
 
         return register
 
-    def _adapt(self, fn, path, scheme):
+    def _adapt(self, fn, path, scheme, response_model=None):
         """*fn* adapted to ``(conn, receive, send)`` when it is a simplified
         handler: as a WebSocket handler on a WebSocket-only route."""
+        if response_model is not None and (
+                not _is_simplified_handler(fn) or _is_websocket_route(scheme)):
+            raise TypeError('response_model applies only to a simplified HTTP handler')
         if not _is_simplified_handler(fn):
             self.exposes_receive |= _scope_types(scheme)
             return fn
         if _is_websocket_route(scheme):
             return _adapt_websocket_handler(fn, path)
-        return _adapt_handler(fn, path, self._converters)
+        return _adapt_handler(fn, path, self._converters, response_model)
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,
-                        accept_query: Iterable[str] | None = None):
+                        accept_query: Iterable[str] | None = None,
+                        response_model: Any = None):
         """Build a middleware chain from *functions* and register it.
 
         ``accept_query``'s hooks attach to the chain wrapper, not to the inner
@@ -1567,11 +1582,13 @@ class Router:
                 _accept_query_hooks(accept_query)
 
         self[(path, methods, scheme)] = _chain_wrapper
-        self._record_route(path, original_handler or fns[-1], name, methods, scheme)
+        self._record_route(path, original_handler or fns[-1], name, methods, scheme,
+                           response_model)
 
     def _record_route(self, path: 'str | re.Pattern', handler: Callable,
                       name: str | None,
-                      methods: tuple, scheme: tuple | _AnyScheme) -> None:
+                      methods: tuple, scheme: tuple | _AnyScheme,
+                      response_model: Any = None) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1594,6 +1611,7 @@ class Router:
             scheme=scheme,
             name=name,
             explicit_param_specs=explicit_param_specs,
+            response_model=response_model,
         )
         if name is not None:
             if name in self._named_routes:
@@ -1635,12 +1653,13 @@ class Router:
                 ))
         return routes
 
-    def http_routes(self) -> Iterator[tuple[str, Callable, Mapping[str, str], tuple]]:
-        """Yield ``(template, handler, param_specs, methods)`` per route served
-        over HTTP, in registration order, duplicates included."""
+    def http_routes(self) -> Iterator[tuple[str, Callable, Mapping[str, str], tuple, Any]]:
+        """Yield ``(template, handler, param_specs, methods, response_model)`` per
+        route served over HTTP, in registration order, duplicates included."""
         for info in self._route_info:
             if _route_scheme_matches(Scheme.http, info.scheme):
-                yield info.template, info.handler, info.param_specs, info.methods
+                yield (info.template, info.handler, info.param_specs, info.methods,
+                       info.response_model)
 
     def validate(self) -> None:
         """Check all route definitions for consistency, then freeze the router.
@@ -1715,7 +1734,8 @@ class Router:
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,
               functions: list = [], middlewares: list = [],
               name: str | None = None,
-              accept_query: Iterable[str] | None = None):
+              accept_query: Iterable[str] | None = None,
+              response_model: Any = None):
         """Register a function or middleware chain in the routing table.
 
         Three calling conventions:
@@ -1743,23 +1763,23 @@ class Router:
         if functions:
             fns = list(functions)
             original = fns[-1]
-            fns[-1] = self._adapt(fns[-1], path, scheme)
+            fns[-1] = self._adapt(fns[-1], path, scheme, response_model)
             self._register_chain(fns, path, methods, scheme,
                                  name=name, original_handler=original,
-                                 accept_query=accept_query)
+                                 accept_query=accept_query, response_model=response_model)
             return lambda fn: fn
 
         if middlewares:
             def decorator(fn):
-                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme)],
+                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model)],
                                      path, methods, scheme,
                                      name=name, original_handler=fn,
-                                     accept_query=accept_query)
+                                     accept_query=accept_query, response_model=response_model)
                 return fn
             return decorator
 
         return self.route_fn(methods, path, scheme, name=name,
-                             accept_query=accept_query)
+                             accept_query=accept_query, response_model=response_model)
 
 
 class ErrorRouter:

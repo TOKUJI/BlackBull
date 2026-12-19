@@ -7,6 +7,7 @@ back to this one.
 import functools
 import json
 from collections.abc import Awaitable, Callable, Iterable
+from typing import Any
 from http import HTTPStatus, HTTPMethod
 from pathlib import Path
 import asyncio
@@ -257,7 +258,8 @@ class RouteGroup:
     def route(self, methods: str | HTTPMethod | Iterable[str | HTTPMethod] = [HTTPMethod.GET],
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,
               middlewares: list = [], name: str | None = None,
-              accept_query: Iterable[str] | None = None):
+              accept_query: Iterable[str] | None = None,
+              response_model: Any = None):
         """Register a route on this group, prepending the group middlewares.
 
         Same parameters as [`BlackBull.route`][BlackBull.route].  ``accept_query`` is the
@@ -273,6 +275,7 @@ class RouteGroup:
             middlewares=self._group_mw + list(middlewares),
             name=name,
             accept_query=accept_query,
+            response_model=response_model,
         )
 
 
@@ -783,7 +786,8 @@ class BlackBull(EventHooks):
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,
               functions: list = [], middlewares: list = [],
               name: str | None = None,
-              accept_query: Iterable[str] | None = None):
+              accept_query: Iterable[str] | None = None,
+              response_model: Any = None):
         """Register a route handler, optionally wrapping it in middlewares.
 
         ``accept_query`` (RFC 10008) names the request **media types** the
@@ -799,6 +803,10 @@ class BlackBull(EventHooks):
         [`UnprocessableQuery`][blackbull.UnprocessableQuery] for ``422`` on a well-formed but
         unprocessable query.  Enforcement applies only to QUERY requests; other
         methods on the same route still receive the ``Accept-Query`` header.
+
+        ``response_model`` (a dataclass, or a list of one) makes a simplified
+        HTTP handler send only that model's fields and answer ``500`` for a
+        result that does not fit; see the OpenAPI guide.
         """
         return self._router.route(
             methods=methods,
@@ -808,6 +816,7 @@ class BlackBull(EventHooks):
             middlewares=middlewares,
             name=name,
             accept_query=accept_query,
+            response_model=response_model,
             )
 
     def group(self, middlewares=[]) -> 'RouteGroup':

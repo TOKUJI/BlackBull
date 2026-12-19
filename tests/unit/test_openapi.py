@@ -149,7 +149,7 @@ def test_http_route_metadata_is_read_only():
     async def item(n: int):
         return n
 
-    _, _, specs, _ = next(router.http_routes())
+    _, _, specs, _, _ = next(router.http_routes())
     with pytest.raises(TypeError):
         specs['n'] = 'str'
 
