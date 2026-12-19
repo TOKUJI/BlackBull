@@ -6305,6 +6305,8 @@ groups, and a brief pointer to WebSocket routes.</p>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">list_tasks</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">receive</span><span class="p">,</span> <span class="n">send</span><span class="p">):</span>
     <span class="k">await</span> <span class="n">send</span><span class="p">(</span><span class="n">Response</span><span class="p">(</span><span class="sa">b</span><span class="s1">'[]'</span><span class="p">))</span>
 </code></pre></div>
+<p>Use <code>Scheme.http</code> for both HTTP and HTTPS. Routing and OpenAPI use the
+schemes captured at registration, even if you later change the input list.</p>
 <p><code>methods</code> defaults to <code>[HTTPMethod.GET]</code>.  Pass a list to accept
 multiple methods on the same handler:</p>
 <div class="highlight"><pre><span></span><code><span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">,</span> <span class="n">HTTPMethod</span><span class="o">.</span><span class="n">HEAD</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/healthz'</span><span class="p">)</span>
