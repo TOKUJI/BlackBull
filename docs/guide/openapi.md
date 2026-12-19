@@ -178,6 +178,32 @@ dataclasses with `TypeVar`s, Pydantic models, etc.) falls
 through to `{}` — OpenAPI 3.1 treats that as "no constraint",
 which is the right default rather than a wrong guess.
 
+## Limiting a response: `response_model`
+
+A return annotation only describes the response; the handler's value is
+sent as returned.  Pass `response_model` to send only the model's fields:
+
+```python
+@dataclass
+class Public:
+    id: int
+
+@app.route(path='/profile', response_model=Public)
+async def profile():
+    return {'id': 1, 'internal': 'x'}   # sends {"id": 1}
+```
+
+- The model is a dataclass or `list[...]` of one, and it replaces the
+  return annotation in the spec.  Dicts and dataclass instances, nested
+  and in lists, are reduced to the declared fields and then checked as
+  a request body would be.
+- A result that does not fit — a missing required field, a wrong type, a
+  broken constraint, or a `Response`, `str`, `bytes`, stream or `None` — is
+  never sent: the route answers `500`.
+- Registration raises `TypeError` for a full `(conn, receive, send)`
+  handler, a WebSocket route, or a field type the check cannot cover
+  (`datetime`, a bare `list`, a union of containers, …).
+
 ## Body deserialization
 
 When a simplified handler's parameter is annotated with a

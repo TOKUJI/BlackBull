@@ -290,7 +290,7 @@ def _docstring_split(handler) -> tuple[str, str]:
 
 
 def _operation(handler, param_specs: Mapping[str, str],
-               method: HTTPMethod) -> dict:
+               method: HTTPMethod, response_model: Any = None) -> dict:
     """Build one OpenAPI ``Operation Object`` for the given handler + method."""
     summary, description = _docstring_split(handler)
     op: dict[str, Any] = {}
@@ -324,8 +324,8 @@ def _operation(handler, param_specs: Mapping[str, str],
             'content': {'application/json': {'schema': body_schema}},
         }
 
-    # Response schema from the return annotation, when one is given.
-    return_type = hints.get('return', sig.return_annotation)
+    return_type = response_model if response_model is not None else hints.get(
+        'return', sig.return_annotation)
     response_schema = None
     if return_type is not inspect.Signature.empty and return_type is not None and return_type is not type(None):
         response_schema = _type_to_schema(return_type)
@@ -361,7 +361,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
 
     paths: dict[str, dict] = {}
     seen_paths_at_method: set[tuple[str, str]] = set()
-    for template, handler, param_specs, methods in app._router.http_routes():
+    for template, handler, param_specs, methods, response_model in app._router.http_routes():
         if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.
@@ -391,7 +391,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                 continue
             seen_paths_at_method.add(key)
             path_item[method.value.lower()] = _operation(
-                handler, param_specs, method)
+                handler, param_specs, method, response_model)
 
     return {
         'openapi': '3.1.0',

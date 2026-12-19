@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Added
+
+- `route(response_model=...)` sends only a dataclass model's fields from a
+  simplified handler's dict or dataclass result, refuses a result that does
+  not fit with `500`, and documents the model in OpenAPI (BLA-797).
+
 ## [0.85.0] — 2026-12-18
 
 ### Deprecated

@@ -473,3 +473,90 @@ def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
+
+
+def _identity(value: Any) -> Any:
+    return value
+
+
+def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
+    """``project(value)``: *value* reduced to the fields *ann* declares, as plain
+    JSON containers; raises TypeError for a type the converters cannot check."""
+    if get_origin(ann) is Annotated:
+        return _projector(get_args(ann)[0], cache)
+    if isinstance(ann, type) and ann in _SCALARS[False]:
+        return _identity
+    if dataclasses.is_dataclass(ann) and isinstance(ann, type):
+        if ann in cache:
+            return lambda value: cache[ann](value)
+        cache[ann] = None
+        try:
+            hints = typing.get_type_hints(ann, include_extras=True)
+        except Exception as exc:
+            raise TypeError(f'{ann.__name__}: {exc}') from exc
+        fields = []
+        for f in _input_fields(ann):
+            try:
+                fields.append((f.name, _projector(hints[f.name], cache)))
+            except TypeError as exc:
+                raise TypeError(f'{ann.__name__}.{f.name}: {exc}') from exc
+
+        def project(value):
+            if isinstance(value, dict):
+                return {name: p(value[name]) for name, p in fields if name in value}
+            if dataclasses.is_dataclass(value) and not isinstance(value, type):
+                return {name: p(getattr(value, name)) for name, p in fields if hasattr(value, name)}
+            return value
+        cache[ann] = project
+        return project
+    origin, args = get_origin(ann), get_args(ann)
+    if origin is Union or origin is types.UnionType:
+        rest = [a for a in args if a is not type(None)]
+        if len(rest) == 1:
+            only = _projector(rest[0], cache)
+            return lambda value: None if value is None else only(value)
+        if all(_projector(a, cache) is _identity for a in rest):
+            return _identity
+        raise TypeError(f'cannot check a union of containers {ann!r}')
+    if (origin is list or origin is tuple) and args:
+        fixed = origin is tuple and args[-1] is not Ellipsis
+        items = [_projector(a, cache) for a in (args if fixed else args[:1])]
+
+        def sequence(value):
+            if not isinstance(value, (list, tuple)):
+                return value
+            if fixed:
+                return [p(v) for p, v in zip(items, value)] + list(value[len(items):])
+            return [items[0](v) for v in value]
+        return sequence
+    if origin is dict and len(args) == 2 and args[0] is str:
+        item = _projector(args[1], cache)
+        return lambda value: ({k: item(v) for k, v in value.items()}
+                              if isinstance(value, dict) else value)
+    raise TypeError(f'cannot check {ann!r}')
+
+
+def _response_fitter(model: Any) -> Callable[[Any], Any]:
+    """``fit(result)``: *result* reduced to *model*'s fields and built as *model*.
+
+    Registration raises TypeError for a model whose every field cannot be
+    checked; ``fit`` raises TypeError naming only field paths, never values.
+    """
+    if not (dataclasses.is_dataclass(model) and isinstance(model, type)
+            or get_origin(model) in (list, tuple)):
+        raise TypeError(f'response_model must be a dataclass or a list of one, not {model!r}')
+    project = _projector(model, {})
+    convert = _converter(model, False, frozenset(), _Plan())
+
+    def fit(result):
+        errors: dict[str, str] = {}
+        token = _BINDING.set({})
+        try:
+            value = convert(project(result), '', errors)
+        finally:
+            _BINDING.reset(token)
+        if value is _INVALID:
+            raise TypeError(f'result does not fit response_model {model!r}: '
+                            + '; '.join(f'{k or "<root>"}: {m}' for k, m in errors.items()))
+        return value
+    return fit
