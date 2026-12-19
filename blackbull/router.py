@@ -4,7 +4,7 @@ RouteGroup is re-exported lazily from app to avoid a circular import.
 Handler and middleware contracts are in docs/guide/routing.md.
 """
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
@@ -343,13 +343,16 @@ class UnprocessableQuery(ValidationError):
         super().__init__({'': detail or 'unprocessable query'})
 
 
+_NO_PARAMS: Mapping[str, str] = types.MappingProxyType({})
+
+
 @dataclass
 class _RouteInfo:
     template: str
     handler: Callable
-    param_specs: dict[str, str]    # {param_name: converter_spec}
-    methods: tuple = ()            # tuple of HTTPMethod values
-    scheme: Any = None             # Scheme | tuple[Scheme, ...] | _AnyScheme | None
+    param_specs: Mapping[str, str]
+    methods: tuple
+    scheme: 'tuple | _AnyScheme'
     name: str | None = None
     # {param_name} written with an explicit ``:converter`` (e.g. {task_id:int}),
     # as opposed to defaulted to 'str'.  Only an explicit spec promises the
@@ -647,12 +650,15 @@ def _path_param_names(path: str) -> set[str]:
     return {m.group(1) for m in Router._param_pattern.finditer(path)}
 
 
+def _schemes(scheme):
+    return _ANY_SCHEME if scheme is None or isinstance(scheme, _AnyScheme) else _to_tuple(scheme)
+
+
 def _scope_types(scheme) -> set[str]:
     """The ``conn.type`` values a route registered for *scheme* can serve."""
-    if scheme is None or isinstance(scheme, _AnyScheme):
+    if scheme is _ANY_SCHEME:
         return {'http', 'websocket'}
-    schemes = (scheme,) if isinstance(scheme, str) else tuple(scheme)
-    return {str(s) for s in schemes if s in (Scheme.http, Scheme.websocket)}
+    return {str(s) for s in scheme if s in (Scheme.http, Scheme.websocket)}
 
 
 def _is_websocket_route(scheme) -> bool:
@@ -663,10 +669,7 @@ def _is_websocket_route(scheme) -> bool:
     object would be the wrong argument for half its traffic.  An omitted
     scheme (``_ANY_SCHEME``) is likewise not WebSocket-only.
     """
-    if scheme is None or isinstance(scheme, _AnyScheme):
-        return False
-    schemes = (scheme,) if isinstance(scheme, str) else tuple(scheme)
-    return bool(schemes) and all(s == Scheme.websocket for s in schemes)
+    return scheme is not _ANY_SCHEME and bool(scheme) and all(s == Scheme.websocket for s in scheme)
 
 
 class _ParamKind(Enum):
@@ -1275,7 +1278,7 @@ class Router:
 
     def __init__(self, cache_max: int = _DEFAULT_CACHE_MAX):
         self._route_info: list[_RouteInfo] = []
-        self._named_routes: dict[str, tuple[str, dict[str, str]]] = {}
+        self._named_routes: dict[str, _RouteInfo] = {}
         self._frozen: bool = False
         self._trie = _RouteTrie()
         self._string_paths: set[str] = set()  # answers __contains__ / __repr__
@@ -1344,12 +1347,9 @@ class Router:
                 _validate_method_token(m)
         if not isinstance(methods, _AllMethods):
             self._methods.update(methods)
-        scheme  = _ANY_SCHEME if scheme is None or isinstance(scheme, _AnyScheme) \
-                  else _to_tuple(scheme)
+        scheme_key = _schemes(scheme)
 
         logger.debug("setitem key=%r", key)
-
-        scheme_key = _ANY_SCHEME if isinstance(scheme, _AnyScheme) else tuple(scheme)
 
         if isinstance(path, str):
             # Validate converter specs up front — the trie itself defaults an
@@ -1432,7 +1432,7 @@ class Router:
             m = pattern.match(key_path)
             if not m:
                 continue
-            if not self._scheme_matches(key_scheme, ss):
+            if not _route_scheme_matches(key_scheme, ss):
                 continue
             allowed_methods.update(ms)
             if self._method_matches(key_method, ms):
@@ -1485,16 +1485,6 @@ class Router:
         """
         return key_method in registered_methods
 
-    @staticmethod
-    def _scheme_matches(key_scheme: Scheme, registered_scheme) -> bool:
-        """
-        Return True if key_scheme is found in the registered scheme tuple,
-        or if registered_scheme is _ANY_SCHEME (omitted at registration time).
-        """
-        if isinstance(registered_scheme, _AnyScheme):
-            return True
-        return key_scheme in registered_scheme
-
     def route_fn(self,
                  methods: str | HTTPMethod | Iterable[str | HTTPMethod] = [HTTPMethod.GET],
                  path: str | re.Pattern = '/',
@@ -1506,6 +1496,7 @@ class Router:
         See [`BlackBull.route`][BlackBull.route] for ``accept_query``.
         """
         logger.debug('Router.route_fn() is called.')
+        scheme = _schemes(scheme)
         methods = _to_tuple(methods)
         for m in methods:
             if isinstance(m, str):
@@ -1524,8 +1515,7 @@ class Router:
             logger.debug((path, methods, scheme))
             self[(path, methods, scheme)] = fn
 
-            self._record_route(path, original, name,
-                               methods=_to_tuple(methods), scheme=scheme)
+            self._record_route(path, original, name, methods, scheme)
             return fn
 
         return register
@@ -1577,12 +1567,11 @@ class Router:
                 _accept_query_hooks(accept_query)
 
         self[(path, methods, scheme)] = _chain_wrapper
-        self._record_route(path, original_handler or fns[-1], name,
-                           methods=_to_tuple(methods), scheme=scheme)
+        self._record_route(path, original_handler or fns[-1], name, methods, scheme)
 
     def _record_route(self, path: 'str | re.Pattern', handler: Callable,
                       name: str | None,
-                      methods: tuple = (), scheme: Any = None) -> None:
+                      methods: tuple, scheme: tuple | _AnyScheme) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1597,19 +1586,20 @@ class Router:
             matches = list(self._param_pattern.finditer(path))
             param_specs = {m.group(1): (m.group(2) or 'str') for m in matches}
             explicit_param_specs = frozenset(m.group(1) for m in matches if m.group(2))
-        if name is not None:
-            if name in self._named_routes:
-                raise ValueError(f"Duplicate route name {name!r}")
-            self._named_routes[name] = (template, param_specs)
-        self._route_info.append(_RouteInfo(
+        info = _RouteInfo(
             template=template,
             handler=handler,
-            param_specs=param_specs,
+            param_specs=types.MappingProxyType(param_specs) if param_specs else _NO_PARAMS,
             methods=methods,
             scheme=scheme,
             name=name,
             explicit_param_specs=explicit_param_specs,
-        ))
+        )
+        if name is not None:
+            if name in self._named_routes:
+                raise ValueError(f"Duplicate route name {name!r}")
+            self._named_routes[name] = info
+        self._route_info.append(info)
 
     def url_path_for(self, name: str, /, **params) -> str:
         """Return the path for the named route with *params* substituted.
@@ -1619,11 +1609,11 @@ class Router:
         """
         if name not in self._named_routes:
             raise KeyError(f"No route named {name!r}")
-        template, specs = self._named_routes[name]
-        missing = set(specs) - set(params)
+        info = self._named_routes[name]
+        missing = info.param_specs.keys() - params.keys()
         if missing:
             raise ValueError(f"url_path_for({name!r}): missing params {sorted(missing)}")
-        return self._param_pattern.sub(lambda m: str(params[m.group(1)]), template)
+        return self._param_pattern.sub(lambda m: str(params[m.group(1)]), info.template)
 
     def get_routes(self) -> list[RouteInfo]:
         """Return a snapshot of all registered routes as [`RouteInfo`][].
@@ -1645,11 +1635,11 @@ class Router:
                 ))
         return routes
 
-    def http_routes(self) -> Iterator[tuple[str, Callable, dict[str, str], tuple]]:
+    def http_routes(self) -> Iterator[tuple[str, Callable, Mapping[str, str], tuple]]:
         """Yield ``(template, handler, param_specs, methods)`` per route served
         over HTTP, in registration order, duplicates included."""
         for info in self._route_info:
-            if 'http' in _scope_types(info.scheme):
+            if _route_scheme_matches(Scheme.http, info.scheme):
                 yield info.template, info.handler, info.param_specs, info.methods
 
     def validate(self) -> None:
@@ -1745,6 +1735,10 @@ class Router:
         if self._frozen:
             raise RuntimeError(
                 "Router is frozen — routes cannot be added after startup validation")
+
+        if functions or middlewares:
+            scheme = _schemes(scheme)
+            methods = _to_tuple(methods)
 
         if functions:
             fns = list(functions)

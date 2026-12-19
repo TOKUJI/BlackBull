@@ -11,6 +11,7 @@ import json
 import logging
 import types
 import typing
+from collections.abc import Mapping
 from http import HTTPMethod
 from typing import Any
 
@@ -61,7 +62,7 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _parameters(handler, param_specs: dict[str, str]) -> list[dict]:
+def _parameters(handler, param_specs: Mapping[str, str]) -> list[dict]:
     """``in: path`` then ``in: query`` entries for a route.
 
     Reuses the router's registration-time classifier so the spec cannot
@@ -255,7 +256,7 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _find_body_type(sig, hints, param_specs: dict[str, str]) -> Any:
+def _find_body_type(sig, hints, param_specs: Mapping[str, str]) -> Any:
     """Return the annotation of the first dataclass-typed handler parameter
     that is *not* one of the route's path parameters, or ``None``.
     """
@@ -288,7 +289,7 @@ def _docstring_split(handler) -> tuple[str, str]:
     return summary, description
 
 
-def _operation(handler, param_specs: dict[str, str],
+def _operation(handler, param_specs: Mapping[str, str],
                method: HTTPMethod) -> dict:
     """Build one OpenAPI ``Operation Object`` for the given handler + method."""
     summary, description = _docstring_split(handler)

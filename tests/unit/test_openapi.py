@@ -15,6 +15,7 @@ from blackbull.openapi import (
 from http import HTTPMethod
 
 from blackbull.utils import Scheme
+from blackbull.router import Router
 
 
 @pytest.fixture
@@ -129,15 +130,46 @@ def test_routes_serving_http_are_documented(scheme):
     assert '/r' in generate_spec(app)['paths']
 
 
-def test_route_with_unknown_scheme_is_never_documented():
+def test_openapi_uses_the_schemes_at_registration():
+    app = BlackBull()
+    schemes = [Scheme.http]
+
+    @app.route(path='/r', scheme=schemes)
+    async def r():
+        return 'r'
+
+    schemes.clear()
+    assert '/r' in generate_spec(app)['paths']
+
+
+def test_http_route_metadata_is_read_only():
+    router = Router()
+
+    @router.route(path='/items/{n:int}')
+    async def item(n: int):
+        return n
+
+    _, _, specs, _ = next(router.http_routes())
+    with pytest.raises(TypeError):
+        specs['n'] = 'str'
+
+
+@pytest.mark.parametrize('scheme', ['http', 'https'])
+def test_string_scheme_when_accepted_by_type_checks(scheme):
+    from beartype.roar import BeartypeCallHintParamViolation
+
     app = BlackBull()
     try:
-        @app.route(methods=HTTPMethod.GET, path='/r', scheme='https')
-        async def r():
-            return 'r'
-    except Exception:  # noqa: BLE001 - beartype may reject it at registration
+        register = app.route(path='/r', scheme=scheme)
+    except BeartypeCallHintParamViolation as exc:
+        assert 'parameter scheme=' in str(exc)
         return
-    assert generate_spec(app)['paths'] == {}
+
+    @register
+    async def r():
+        return 'r'
+
+    assert ('/r' in generate_spec(app)['paths']) == (scheme == 'http')
 
 
 def test_enable_openapi_registers_spec_and_docs_routes():
