@@ -529,7 +529,11 @@ async def _send_converted(value, conn, receive, send) -> None:
     """
     if await _send_native(value, conn, receive, send):
         return
-    raise TypeError(
+    raise _converter_error(value)
+
+
+def _converter_error(value) -> TypeError:
+    return TypeError(
         'a registered converter must return a Response, StreamingResponse, '
         f'bytes, str, dict, list, dataclass, or None; got {type(value).__name__!r}')
 
@@ -566,7 +570,11 @@ def _with_status(result, status: HTTPStatus, converters):
     if dataclasses.is_dataclass(result) and not isinstance(result, type):
         return _JSONResponse(_to_jsonable(result), status=status)
     if converters and (conv := _lookup_mro(converters, type(result))) is not None:
-        return _with_status(conv(result), status, None)
+        converted = conv(result)
+        response = _with_status(converted, status, None)
+        if response is converted and not isinstance(converted, (_Response, _StreamingResponse)):
+            raise _converter_error(converted)
+        return response
     return result
 
 

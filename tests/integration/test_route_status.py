@@ -30,6 +30,10 @@ class Money:
         self.cents = cents
 
 
+class Wrapped:
+    pass
+
+
 async def _passthrough(conn, receive, send, call_next):
     await call_next(conn, receive, send)
 
@@ -37,6 +41,7 @@ async def _passthrough(conn, receive, send, call_next):
 def _app():
     app = BlackBull()
     app.register_converter(Money, lambda m: {'cents': m.cents})
+    app.register_converter(Wrapped, lambda w: Money(1))
 
     @app.route(methods=['POST'], path='/accepted', status=HTTPStatus.CREATED)
     async def accepted() -> Accepted:
@@ -59,6 +64,10 @@ def _app():
     @app.route(path='/converted', status=HTTPStatus.CREATED)
     async def converted():
         return Money(5)
+
+    @app.route(path='/converted-twice', status=HTTPStatus.CREATED)
+    async def converted_twice():
+        return Wrapped()
 
     @app.route(path='/explicit', status=HTTPStatus.CREATED)
     async def explicit():
@@ -114,8 +123,8 @@ async def test_the_declared_status_is_sent(client_cls):
                 assert b'content-length' not in response.headers
         refused = await client.request('GET', '/refused')
         assert refused.status == 409
-        broken = await client.request('GET', '/body-on-204')
-        assert broken.status == 500
+        for path in ('/body-on-204', '/converted-twice'):
+            assert (await client.request('GET', path)).status == 500, path
 
 
 def test_the_spec_describes_the_declared_status_and_only_a_read_body():
