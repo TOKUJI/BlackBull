@@ -21,6 +21,9 @@ async def list_tasks(conn, receive, send):
     await send(Response(b'[]'))
 ```
 
+Use `Scheme.http` for both HTTP and HTTPS. Routing and OpenAPI use the
+schemes captured at registration, even if you later change the input list.
+
 `methods` defaults to `[HTTPMethod.GET]`.  Pass a list to accept
 multiple methods on the same handler:
 

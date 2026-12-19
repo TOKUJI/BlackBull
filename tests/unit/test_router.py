@@ -39,6 +39,21 @@ def router():
     yield router
 
 
+@pytest.mark.parametrize('chain', [False, True])
+def test_one_shot_schemes_reach_dispatch_and_documentation(router, chain):
+    async def handler(conn, receive, send):
+        pass
+
+    schemes = iter([Scheme.http])
+    if chain:
+        router.route(path='/r', scheme=schemes, functions=[handler])
+    else:
+        router.route(path='/r', scheme=schemes)(handler)
+    assert callable(router['/r', HTTPMethod.GET, Scheme.http])
+    assert [path for path, *_ in router.http_routes()] == ['/r']
+    assert router.exposes_receive == {'http'}
+
+
 def test_router_add(router):
     path = 'test'
     method = HTTPMethod.GET

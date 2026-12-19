@@ -14,6 +14,9 @@ from blackbull.openapi import (
 )
 from http import HTTPMethod
 
+from blackbull.utils import Scheme
+from blackbull.router import Router
+
 
 @pytest.fixture
 def app_with_routes():
@@ -100,7 +103,6 @@ def test_request_body_only_on_write_methods(app_with_routes):
 
 
 def test_websocket_routes_skipped():
-    from blackbull.utils import Scheme  # noqa: PLC0415
     app = BlackBull()
 
     @app.route(methods=HTTPMethod.GET, path='/ws', scheme=Scheme.websocket)
@@ -116,6 +118,60 @@ def test_websocket_routes_skipped():
     assert '/http-route' in paths
 
 
+@pytest.mark.parametrize('scheme', [
+    Scheme.http, (Scheme.http, Scheme.websocket), [Scheme.websocket, Scheme.http]])
+def test_routes_serving_http_are_documented(scheme):
+    app = BlackBull()
+
+    @app.route(methods=HTTPMethod.GET, path='/r', scheme=scheme)
+    async def r():
+        return 'r'
+
+    assert '/r' in generate_spec(app)['paths']
+
+
+def test_openapi_uses_the_schemes_at_registration():
+    app = BlackBull()
+    schemes = [Scheme.http]
+
+    @app.route(path='/r', scheme=schemes)
+    async def r():
+        return 'r'
+
+    schemes.clear()
+    assert '/r' in generate_spec(app)['paths']
+
+
+def test_http_route_metadata_is_read_only():
+    router = Router()
+
+    @router.route(path='/items/{n:int}')
+    async def item(n: int):
+        return n
+
+    _, _, specs, _ = next(router.http_routes())
+    with pytest.raises(TypeError):
+        specs['n'] = 'str'
+
+
+@pytest.mark.parametrize('scheme', ['http', 'https'])
+def test_string_scheme_when_accepted_by_type_checks(scheme):
+    from beartype.roar import BeartypeCallHintParamViolation
+
+    app = BlackBull()
+    try:
+        register = app.route(path='/r', scheme=scheme)
+    except BeartypeCallHintParamViolation as exc:
+        assert 'parameter scheme=' in str(exc)
+        return
+
+    @register
+    async def r():
+        return 'r'
+
+    assert ('/r' in generate_spec(app)['paths']) == (scheme == 'http')
+
+
 def test_enable_openapi_registers_spec_and_docs_routes():
     app = BlackBull()
 
@@ -126,7 +182,7 @@ def test_enable_openapi_registers_spec_and_docs_routes():
     app.enable_openapi(title='Test', version='0.0.1')
 
     # All three routes are registered.
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/openapi.json' in templates
     assert '/docs' in templates
     assert '/ping' in templates
@@ -149,7 +205,7 @@ def test_enable_openapi_hides_its_own_routes_from_the_spec():
 def test_enable_openapi_docs_path_can_be_disabled():
     app = BlackBull()
     app.enable_openapi(docs_path=None)
-    templates = {ri.template for ri in app._router._route_info}
+    templates = {route.path for route in app.get_routes()}
     assert '/openapi.json' in templates
     assert '/docs' not in templates
 
@@ -394,7 +450,7 @@ class TestOpenAPIExtension:
         ext.init_app(app)
 
         assert app.extensions['openapi'] is ext
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert {'/openapi.json', '/docs', '/ping'} <= templates
 
     def test_eager_form_wires_on_construction(self):
@@ -402,7 +458,7 @@ class TestOpenAPIExtension:
         ext = OpenAPIExtension(app, title='X', version='1.0.0')
 
         assert app.extensions['openapi'] is ext
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert '/openapi.json' in templates
         assert '/docs' in templates
 
@@ -410,7 +466,7 @@ class TestOpenAPIExtension:
         app = BlackBull()
         OpenAPIExtension(app, docs_path=None)
 
-        templates = {ri.template for ri in app._router._route_info}
+        templates = {route.path for route in app.get_routes()}
         assert '/openapi.json' in templates
         assert '/docs' not in templates
 

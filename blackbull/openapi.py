@@ -11,15 +11,15 @@ import json
 import logging
 import types
 import typing
+from collections.abc import Mapping
 from http import HTTPMethod
 from typing import Any
 
 from .extension import Extension
-from .router import _AnyScheme, _parameter_constraints
+from .router import _parameter_constraints
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
-from .utils import Scheme
 
 
 # Map of path-converter spec → OpenAPI parameter schema.  Mirrors the
@@ -54,16 +54,6 @@ _OPENAPI_METHODS = frozenset({
 })
 
 
-def _route_serves_http(scheme: Any) -> bool:
-    """``True`` when the route is callable over HTTP (not WebSocket-only)."""
-    if scheme is None or isinstance(scheme, _AnyScheme):
-        return True
-    if isinstance(scheme, Scheme):
-        return scheme is Scheme.http
-    # tuple of schemes
-    return any(s is Scheme.http for s in scheme)
-
-
 def _path_to_oas(template: str) -> str:
     """Convert ``/items/{id:int}`` → ``/items/{id}`` (OpenAPI drops converter spec)."""
     # The router uses `{name}` and `{name:converter}` syntax — replace the
@@ -72,7 +62,7 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _parameters(handler, param_specs: dict[str, str]) -> list[dict]:
+def _parameters(handler, param_specs: Mapping[str, str]) -> list[dict]:
     """``in: path`` then ``in: query`` entries for a route.
 
     Reuses the router's registration-time classifier so the spec cannot
@@ -266,7 +256,7 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _find_body_type(sig, hints, param_specs: dict[str, str]) -> Any:
+def _find_body_type(sig, hints, param_specs: Mapping[str, str]) -> Any:
     """Return the annotation of the first dataclass-typed handler parameter
     that is *not* one of the route's path parameters, or ``None``.
     """
@@ -299,7 +289,7 @@ def _docstring_split(handler) -> tuple[str, str]:
     return summary, description
 
 
-def _operation(handler, param_specs: dict[str, str],
+def _operation(handler, param_specs: Mapping[str, str],
                method: HTTPMethod) -> dict:
     """Build one OpenAPI ``Operation Object`` for the given handler + method."""
     summary, description = _docstring_split(handler)
@@ -371,16 +361,14 @@ def generate_spec(app, *, title: str = 'BlackBull API',
 
     paths: dict[str, dict] = {}
     seen_paths_at_method: set[tuple[str, str]] = set()
-    for ri in app._router._route_info:
-        if not _route_serves_http(ri.scheme):
-            continue
-        if getattr(ri.handler, '__blackbull_openapi_internal__', False):
+    for template, handler, param_specs, methods in app._router.http_routes():
+        if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.
             continue
-        oas_path = _path_to_oas(ri.template)
+        oas_path = _path_to_oas(template)
         path_item = paths.setdefault(oas_path, {})
-        for method in ri.methods:
+        for method in methods:
             if not isinstance(method, HTTPMethod):
                 # methods may already be tuples of HTTPMethod, but be lenient.
                 try:
@@ -392,7 +380,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                     # emitter moves.  Never fake them as another operation.
                     logger.debug(
                         'OpenAPI: skipping method %r on %r — not an OpenAPI '
-                        '3.1 operation', method, ri.template)
+                        '3.1 operation', method, template)
                     continue
             if method not in _OPENAPI_METHODS:
                 continue
@@ -403,7 +391,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                 continue
             seen_paths_at_method.add(key)
             path_item[method.value.lower()] = _operation(
-                ri.handler, ri.param_specs, method)
+                handler, param_specs, method)
 
     return {
         'openapi': '3.1.0',
