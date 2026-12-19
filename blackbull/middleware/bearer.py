@@ -9,7 +9,6 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from ..client import Client
 from ..response import Response
 from .utils import as_middleware
 
@@ -61,10 +60,12 @@ def _object(segment: str) -> dict:
 
 
 def _number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return (isinstance(value, int) and not isinstance(value, bool)) or \
+        (isinstance(value, float) and math.isfinite(value))
 
 
 async def _get_json(url: str) -> dict:
+    from ..client import Client  # noqa: PLC0415 — keeps the client stack off `import blackbull`
     parts = urlsplit(url)
     target = (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
     async with asyncio.timeout(_FETCH_TIMEOUT), \
