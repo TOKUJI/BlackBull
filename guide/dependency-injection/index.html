@@ -728,7 +728,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Ordering and errors">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#overriding-providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overriding providers
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Overriding providers">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -6037,7 +6048,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Ordering and errors">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#overriding-providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overriding providers
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Overriding providers">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -6189,6 +6211,20 @@ acquire/release accounting — ships as
 <li>A provider exception before <code>yield</code> aborts the request the same way —
   the handler never runs.</li>
 </ul>
+<h2 id="overriding-providers">Overriding providers<a class="headerlink" href="#overriding-providers" title="Permanent link">&para;</a></h2>
+<p><code>app.dependency_overrides</code> maps a provider to a replacement used by every
+<code>Depends</code> of that provider, on HTTP and WebSocket routes alike.  It is read
+per request, and the replacement may be any provider form:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.testing</span><span class="w"> </span><span class="kn">import</span> <span class="n">override_dependencies</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">fake_db</span><span class="p">():</span>
+    <span class="k">yield</span> <span class="p">{</span><span class="s1">'users'</span><span class="p">:</span> <span class="p">{}}</span>
+
+<span class="k">with</span> <span class="n">override_dependencies</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="p">{</span><span class="n">get_db</span><span class="p">:</span> <span class="n">fake_db</span><span class="p">}):</span>
+    <span class="o">...</span>  <span class="c1"># requests here get fake_db; the previous map returns afterwards</span>
+</code></pre></div>
+<p>It is a testing or staging seam, not a runtime switch: it changes every
+route at once.</p>
 <h3 id="write-cleanup-in-a-finally">Write cleanup in a <code>finally</code><a class="headerlink" href="#write-cleanup-in-a-finally" title="Permanent link">&para;</a></h3>
 <p>Cleanup written <em>after</em> a bare <code>yield</code> runs on the success path only.  When
 the handler raises, the exception is re-raised <strong>at the <code>yield</code></strong>, so the

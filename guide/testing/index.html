@@ -1473,6 +1473,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#replacing-dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replacing dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-blackbulls-own-suite-uses" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6521,6 +6532,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#replacing-dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replacing dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-blackbulls-own-suite-uses" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7306,6 +7328,10 @@ header mutation, or <code>state</code> injection.  Drive it with the same
 instead receives an ASGI scope dict and emits ASGI event dicts — build
 the stub input with <code>conn.to_asgi_scope()</code>, drop the
 <code>wrap_native_send</code>, and assert on <code>event['type']</code> / <code>event['status']</code>.</p>
+<h2 id="replacing-dependencies">Replacing dependencies<a class="headerlink" href="#replacing-dependencies" title="Permanent link">&para;</a></h2>
+<p>Swap a <code>Depends</code> provider, such as a database session, for one test with
+<code>blackbull.testing.override_dependencies</code>; see
+<a href="../dependency-injection/#overriding-providers">Overriding providers</a>.</p>
 <h2 id="what-blackbulls-own-suite-uses">What BlackBull's own suite uses<a class="headerlink" href="#what-blackbulls-own-suite-uses" title="Permanent link">&para;</a></h2>
 <p>BlackBull's test suite (<code>tests/</code>) splits into four layers:</p>
 <table>

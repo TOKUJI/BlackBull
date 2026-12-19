@@ -5749,6 +5749,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.testing.override_dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        override_dependencies
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6947,6 +6958,17 @@
     <span class="md-ellipsis">
       
         build_connection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.testing.override_dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        override_dependencies
       
     </span>
   </a>
@@ -8251,6 +8273,26 @@ or handshake rejection raises WebSocketDisconnect.</p>
 <p>Split query from path; retain undecoded raw_path and percent-decode path.
 Supply missing Host and Content-Length; an explicit Content-Length wins so
 tests can synthesize inconsistent framing.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.testing.override_dependencies" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">override_dependencies</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">overrides</span><span class="p">)</span></code>
+
+<a href="#blackbull.testing.override_dependencies" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Apply <em>overrides</em> to <code>app.dependency_overrides</code> for the block, then
+restore the previous map.  A replacement <code>Depends</code> would refuse raises
+<code>TypeError</code> before anything is applied.</p>
 
 
     </div>
