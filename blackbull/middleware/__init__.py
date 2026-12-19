@@ -3,6 +3,7 @@
 Legacy Middleware-suffixed aliases and compress emit DeprecationWarning;
 use the unsuffixed classes for new code.
 """
+from .bearer import BearerAuth
 from .cache import Cache
 from .compression import Compression
 from .cors import CORS
@@ -12,6 +13,7 @@ from .utils import as_middleware
 from .websocket import websocket
 
 __all__ = [
+    'BearerAuth',
     'Cache',
     'CORS',
     'Compression',

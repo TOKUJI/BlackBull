@@ -117,6 +117,7 @@ pip install blackbull
 pip install 'blackbull[compression]'      # add brotli + zstandard codecs
 pip install 'blackbull[speed]'            # add uvloop event loop
 pip install 'blackbull[reload]'           # add watchfiles for --reload
+pip install 'blackbull[jwt]'              # add cryptography for BearerAuth
 pip install 'blackbull[fault-injection]'  # add cryptography + httpx for the toolkit
 pip install 'blackbull[mqtt]'             # MQTT 5 broker extension
 pip install 'blackbull[grpc]'             # gRPC over HTTP/2 (all four RPC shapes)

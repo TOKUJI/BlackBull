@@ -18,7 +18,7 @@ Named non-goals — real limits, not oversights:
 | Out of scope | Why |
 |---|---|
 | Your application code | A handler that reads an unbounded file or shells out is beyond any server's reach. |
-| Authentication and authorisation | BlackBull ships neither. Use middleware or a gateway. |
+| Authentication and authorisation | Login, sessions and authorisation policy are yours. The opt-in [`BearerAuth`](../guide/middleware.md#bearerauth) only verifies an OpenID Connect issuer's bearer tokens. |
 | TLS trust decisions | BlackBull terminates TLS when configured to, but certificate issuance, pinning and revocation are yours. |
 | OS and deployment hardening | File-descriptor limits, cgroups, network ACLs. BlackBull *reads* the fd limit (see below) but does not set it. |
 | Volumetric denial of service | A flood that saturates your uplink is answered upstream, not in a Python process. |

@@ -8,8 +8,10 @@ Before choosing it, check these constraints:
 
 - The API is Early Alpha and may change between MINOR releases.
 - It requires asyncio; Trio is unsupported.
-- Authentication, rate limiting and database integration are application or
-  [extension](../guide/extensions.md) responsibilities.
+- Login, sessions, authorisation policy, rate limiting and database
+  integration are application or [extension](../guide/extensions.md)
+  responsibilities; [`BearerAuth`](../guide/middleware.md#bearerauth) only
+  verifies an issuer's tokens.
 - The MQTT broker has one worker owner and keeps state in memory; it is not
   a persistent or clustered message bus. See [MQTT limitations](../guide/mqtt.md#limitations).
 - [OpenAPI](../guide/openapi.md) documents the supported schema surface; do

@@ -32,6 +32,9 @@ metadata; reinstall an editable checkout after changing that version.
 - `route(response_model=...)` sends only a dataclass model's fields from a
   simplified handler's dict or dataclass result, refuses a result that does
   not fit with `500`, and documents the model in OpenAPI (BLA-797).
+- `blackbull.middleware.BearerAuth` admits only requests whose bearer JWT
+  verifies against an OpenID Connect issuer's keys (RS256/ES256, issuer,
+  expiry, audience), with the new `jwt` extra (BLA-758).
 - `app.dependency_overrides` replaces a `Depends` provider on every route, and
   `blackbull.testing.override_dependencies` applies replacements for one block
   (BLA-759).

@@ -34,9 +34,11 @@ _FACTORIES = {
     'CORS': lambda: CORS(allow_origins=['*']),
     'Compression': lambda: Compression(),
     'Cache': lambda: Cache(),
-    # Not a send-wrapper: StaticFiles is a producer and TrustedProxy only
-    # rewrites the request, so neither can eat an outbound WS message.  Listed
-    # so the coverage check below is a real check rather than a tautology.
+    # Not a send-wrapper: StaticFiles is a producer, TrustedProxy only
+    # rewrites the request and BearerAuth refuses or passes send through, so
+    # none can eat an outbound WS message.  Listed so the coverage check below
+    # is a real check rather than a tautology.
+    'BearerAuth': None,
     'StaticFiles': None,
     'TrustedProxy': None,
 }

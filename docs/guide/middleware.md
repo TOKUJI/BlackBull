@@ -455,6 +455,35 @@ api = app.group(middlewares=[CORS(allow_origins=['https://myapp.example.com'])])
 async def list_items(): ...
 ```
 
+### `BearerAuth`
+
+Verifies an `Authorization: Bearer` JWT from an OpenID Connect issuer, such as
+Amazon Cognito or Auth0, and puts its claims in `conn.state['claims']`.
+Requires `pip install 'blackbull[jwt]'`.
+
+```python
+from blackbull.middleware import BearerAuth
+
+app.use(BearerAuth(
+    issuer='https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example',
+    audience='app-client-id',
+))
+```
+
+- Only RS256 and ES256 tokens carrying `kid` and `exp` are accepted.  A token
+  without `aud`, such as a Cognito access token, is matched on `client_id`, so
+  with a Cognito app client id both its ID and access tokens are admitted;
+  check `token_use` in the claims if only one kind should be.
+- A missing or invalid token gets `401` with `WWW-Authenticate: Bearer`.  If
+  the key set cannot be fetched, the answer is `503`.  WebSocket handshakes are
+  refused the same way.
+- Keys come from the issuer's discovery document unless `jwks_url` is given.
+  They are fetched on first use and kept for an hour; an unknown `kid` triggers
+  a refetch at most every 30 seconds.  While the issuer is unreachable, the keys
+  already fetched stay trusted.
+- Register `CORS` before `BearerAuth`: a preflight carries no token.  To
+  protect only some routes, pass it in a route's or group's `middlewares`.
+
 ### `StaticFiles`
 
 Serves files from a directory under a URL prefix.  See
