@@ -219,6 +219,6 @@ class _KeySet:
             elif kty == 'EC' and jwk.get('crv') == 'P-256' and alg in (None, 'ES256'):
                 x, y = int.from_bytes(_b64(jwk['x'])), int.from_bytes(_b64(jwk['y']))
                 return 'ES256', self._signatures.p256_key(x, y)
-        except (KeyError, TypeError, ValueError, _Invalid):
-            pass
+        except (AttributeError, KeyError, TypeError, ValueError, _Invalid):
+            return None  # a malformed key is skipped; the rest of the set stays usable
         return None

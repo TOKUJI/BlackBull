@@ -282,6 +282,14 @@ async def test_a_rotated_key_is_fetched_but_unknown_kids_do_not_flood_the_issuer
 
 
 @pytest.mark.asyncio
+async def test_a_malformed_key_does_not_spoil_the_rest_of_the_set(issuer):
+    issuer.keys.insert(0, {'kty': 'RSA', 'kid': 'broken', 'n': 123, 'e': 'AQAB'})
+    app, _ = _protected(issuer.url)
+    response = await _get(app, HTTP1Client, 'Bearer ' + _token(issuer.url))
+    assert response.status == 200
+
+
+@pytest.mark.asyncio
 async def test_a_key_below_2048_bits_is_not_trusted(issuer):
     issuer.keys.append(_rsa_jwk(WEAK_KEY, 'weak'))
     app, seen = _protected(issuer.url)
