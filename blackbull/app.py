@@ -374,6 +374,15 @@ class BlackBull(EventHooks):
         return self._loop
 
     @property
+    def dependency_overrides(self) -> dict:
+        """Provider → replacement for every ``Depends`` of it, read per request.
+
+        A testing or staging seam, not a runtime switch; mutate it, as it
+        cannot be rebound.
+        """
+        return self._router._dependency_overrides
+
+    @property
     def available_ws_protocols(self) -> list[bytes]:
         """WebSocket subprotocols this app offers, as bytes.
 

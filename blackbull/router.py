@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, unquote_plus
 import uuid as _uuid
 import warnings
 
-from .di import Depends, _resolve_depends
+from .di import Depends, _replacement, _resolve_depends
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
                          _plan, _response_fitter, _tests, _unwrap_optional)
@@ -959,6 +959,14 @@ def _teardown_scope(depends_plan: tuple):
     return lambda: _NO_TEARDOWN
 
 
+def _overridden(depends_plan: tuple, overrides: dict) -> tuple:
+    """``(plan, teardown scope)`` with each overridden provider replaced."""
+    plan = tuple((name, _replacement(overrides[dep.provider], dep.use_cache)
+                  if dep.provider in overrides else dep)
+                 for name, dep in depends_plan)
+    return plan, _teardown_scope(plan)
+
+
 async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | None) -> dict:
     cache: dict = {}
     for name, dep in depends_plan:
@@ -995,7 +1003,7 @@ def _body_value(entry: tuple, raw: bytes, fn_name: str):
     return raw
 
 
-def _adapt_websocket_handler(fn, path: str = ''):
+def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
     """Adapt object handlers with one WebSocket and dependency lifetime per connection.
 
     A pooled Depends resource may remain held for the whole session.
@@ -1031,8 +1039,12 @@ def _adapt_websocket_handler(fn, path: str = ''):
             return
         # Teardown is bound to the ``async with``, so it runs on an exception
         # out of the handler exactly as on a clean return.
-        async with teardown_scope() as stack:
-            await fn(**await _resolved(depends_plan, kwargs, stack))
+        if overrides:
+            plan, scope = _overridden(depends_plan, overrides)
+        else:
+            plan, scope = depends_plan, teardown_scope
+        async with scope() as stack:
+            await fn(**await _resolved(plan, kwargs, stack))
 
     return _ws_plan_wrapper
 
@@ -1048,7 +1060,8 @@ async def _ws_reject(ws, detail: str) -> None:
                               content_type='text/plain; charset=utf-8'))
 
 
-def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None):
+def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
+                   overrides: dict | None = None):
     """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
     wrapper, which holds no dependency machinery and binds nothing for a
     handler without parameters."""
@@ -1120,8 +1133,12 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 raise exc.http from exc.__cause__
             if body is not None:
                 kwargs[body[0]] = _body_value(body, await conn.body(), fn_name)
-        async with teardown_scope() as stack:
-            kwargs = await _resolved(depends_plan, kwargs, stack)
+        if overrides:
+            plan, scope = _overridden(depends_plan, overrides)
+        else:
+            plan, scope = depends_plan, teardown_scope
+        async with scope() as stack:
+            kwargs = await _resolved(plan, kwargs, stack)
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
             # the client has the response (LIFO on the stack).
@@ -1299,6 +1316,7 @@ class Router:
         # and shared by reference with every adapted handler, so a converter
         # registered after a route is still honoured.
         self._converters: dict[type, Callable] = {}
+        self._dependency_overrides: dict[Callable, Callable] = {}
         self._methods: set[str] = set(HTTPMethod)
 
     def recognizes(self, method: str) -> bool:
@@ -1541,8 +1559,8 @@ class Router:
             self.exposes_receive |= _scope_types(scheme)
             return fn
         if _is_websocket_route(scheme):
-            return _adapt_websocket_handler(fn, path)
-        return _adapt_handler(fn, path, self._converters, response_model)
+            return _adapt_websocket_handler(fn, path, self._dependency_overrides)
+        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides)
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,

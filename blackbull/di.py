@@ -8,6 +8,7 @@ import inspect
 import textwrap
 import warnings
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from typing import Any, Callable
 
 __all__ = ['Depends']
@@ -152,6 +153,12 @@ class Depends:
         name = getattr(self.provider, '__name__', repr(self.provider))
         cache = '' if self.use_cache else ', use_cache=False'
         return f'Depends({name}{cache})'
+
+
+@lru_cache(maxsize=256)
+def _replacement(provider: Callable[[], Any], use_cache: bool) -> Depends:
+    """An override as a ``Depends``, classified once per callable."""
+    return Depends(provider, use_cache=use_cache)
 
 
 async def _resolve_depends(dep: Depends, stack, cache: dict) -> Any:

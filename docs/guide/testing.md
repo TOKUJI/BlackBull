@@ -828,6 +828,12 @@ instead receives an ASGI scope dict and emits ASGI event dicts — build
 the stub input with `conn.to_asgi_scope()`, drop the
 `wrap_native_send`, and assert on `event['type']` / `event['status']`.
 
+## Replacing dependencies
+
+Swap a `Depends` provider, such as a database session, for one test with
+`blackbull.testing.override_dependencies`; see
+[Overriding providers](dependency-injection.md#overriding-providers).
+
 ## What BlackBull's own suite uses
 
 BlackBull's test suite (`tests/`) splits into four layers:

@@ -35,6 +35,9 @@ metadata; reinstall an editable checkout after changing that version.
 - `blackbull.middleware.BearerAuth` admits only requests whose bearer JWT
   verifies against an OpenID Connect issuer's keys (RS256/ES256, issuer,
   expiry, audience), with the new `jwt` extra (BLA-758).
+- `app.dependency_overrides` replaces a `Depends` provider on every route, and
+  `blackbull.testing.override_dependencies` applies replacements for one block
+  (BLA-759).
 
 ## [0.85.0] — 2026-12-18
 
