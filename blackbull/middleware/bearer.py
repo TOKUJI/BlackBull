@@ -37,7 +37,9 @@ def _https(url: str, what: str) -> str:
     return url
 
 
-def _b64(segment: str) -> bytes:
+def _b64(segment: object) -> bytes:
+    if not isinstance(segment, str):
+        raise _Invalid('not base64url')
     data = segment.encode('ascii', 'replace')
     if data.translate(None, _B64URL) or len(data) % 4 == 1:
         raise _Invalid('not base64url')
@@ -219,6 +221,6 @@ class _KeySet:
             elif kty == 'EC' and jwk.get('crv') == 'P-256' and alg in (None, 'ES256'):
                 x, y = int.from_bytes(_b64(jwk['x'])), int.from_bytes(_b64(jwk['y']))
                 return 'ES256', self._signatures.p256_key(x, y)
-        except (AttributeError, KeyError, TypeError, ValueError, _Invalid):
+        except (KeyError, TypeError, ValueError, _Invalid):
             return None  # a malformed key is skipped; the rest of the set stays usable
         return None
