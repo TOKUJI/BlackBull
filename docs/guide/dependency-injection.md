@@ -91,6 +91,25 @@ acquire/release accounting — ships as
 - A provider exception before `yield` aborts the request the same way —
   the handler never runs.
 
+## Overriding providers
+
+`app.dependency_overrides` maps a provider to a replacement used by every
+`Depends` of that provider, on HTTP and WebSocket routes alike.  It is read
+per request, and the replacement may be any provider form:
+
+```python
+from blackbull.testing import override_dependencies
+
+async def fake_db():
+    yield {'users': {}}
+
+with override_dependencies(app, {get_db: fake_db}):
+    ...  # requests here get fake_db; the previous map returns afterwards
+```
+
+It is a testing or staging seam, not a runtime switch: it changes every
+route at once.
+
 ### Write cleanup in a `finally`
 
 Cleanup written *after* a bare `yield` runs on the success path only.  When

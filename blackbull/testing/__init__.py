@@ -19,6 +19,7 @@ from weakref import WeakSet
 
 from ..asgi import ASGIReceiveEvent
 from ..client.exceptions import HandshakeError
+from ..di import _replacement
 from ..native import NativeResponse as _NativeResponse
 from ..native import NativeWSMessage, report_dict, warns_app_dicts
 from ..websocket import WebSocketDisconnect
@@ -27,7 +28,24 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-__all__ = ['TestClient', 'WebSocketTestSession', 'WebSocketDisconnect']
+__all__ = ['TestClient', 'WebSocketTestSession', 'WebSocketDisconnect', 'override_dependencies']
+
+
+@contextmanager
+def override_dependencies(app: Any, overrides: dict):
+    """Apply *overrides* to ``app.dependency_overrides`` for the block, then
+    restore the previous map.  A replacement ``Depends`` would refuse raises
+    ``TypeError`` before anything is applied."""
+    for replacement in overrides.values():
+        _replacement(replacement, True)
+    current = app.dependency_overrides
+    saved = dict(current)
+    current.update(overrides)
+    try:
+        yield
+    finally:
+        current.clear()
+        current.update(saved)
 
 
 @contextmanager
