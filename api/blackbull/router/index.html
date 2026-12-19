@@ -7107,8 +7107,8 @@ it without affecting the live router.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Yield <code>(template, handler, param_specs, methods)</code> per route served
-over HTTP, in registration order, duplicates included.</p>
+        <p>Yield <code>(template, handler, param_specs, methods, response_model)</code> per
+route served over HTTP, in registration order, duplicates included.</p>
 
 
     </div>
@@ -7156,7 +7156,7 @@ sendable (a Response, str/bytes, or JSON-able).</p>
 
 
 <h4 id="blackbull.router.Router.route" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">functions</span><span class="o">=</span><span class="p">[],</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[],</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">functions</span><span class="o">=</span><span class="p">[],</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[],</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#blackbull.router.Router.route" class="headerlink" title="Permanent link">&para;</a></h4>
 
@@ -7172,7 +7172,7 @@ sendable (a Response, str/bytes, or JSON-able).</p>
 3. <code>middlewares=[...]</code> — returns a decorator; the decorated handler is
    appended to the middleware list before the chain is registered.</p>
 <p><code>name</code> registers the route for use with <code>url_path_for()</code>.
-<code>accept_query</code> is documented on <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None)" href="../app/#blackbull.app.BlackBull.route"><code>BlackBull.route</code></a>, which
+<code>accept_query</code> is documented on <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None, response_model=None)" href="../app/#blackbull.app.BlackBull.route"><code>BlackBull.route</code></a>, which
 delegates here.</p>
 
 
@@ -7184,7 +7184,7 @@ delegates here.</p>
 
 
 <h4 id="blackbull.router.Router.route_fn" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">route_fn</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">route_fn</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#blackbull.router.Router.route_fn" class="headerlink" title="Permanent link">&para;</a></h4>
 
@@ -7192,7 +7192,7 @@ delegates here.</p>
     <div class="doc doc-contents ">
 
         <p>Return a decorator that registers the decorated handler.</p>
-<p>See <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None)" href="../app/#blackbull.app.BlackBull.route"><code>BlackBull.route</code></a> for <code>accept_query</code>.</p>
+<p>See <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None, response_model=None)" href="../app/#blackbull.app.BlackBull.route"><code>BlackBull.route</code></a> for <code>accept_query</code>.</p>
 
 
     </div>

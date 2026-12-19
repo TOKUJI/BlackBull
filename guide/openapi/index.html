@@ -1218,6 +1218,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limiting-a-response-response_model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limiting a response: response_model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#body-deserialization" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6078,6 +6089,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limiting-a-response-response_model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limiting a response: response_model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#body-deserialization" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6384,6 +6406,31 @@ and the spec gains a real response schema.  No extra dependency
 dataclasses with <code>TypeVar</code>s, Pydantic models, etc.) falls
 through to <code>{}</code> — OpenAPI 3.1 treats that as "no constraint",
 which is the right default rather than a wrong guess.</p>
+<h2 id="limiting-a-response-response_model">Limiting a response: <code>response_model</code><a class="headerlink" href="#limiting-a-response-response_model" title="Permanent link">&para;</a></h2>
+<p>A return annotation only describes the response; the handler's value is
+sent as returned.  Pass <code>response_model</code> to send only the model's fields:</p>
+<div class="highlight"><pre><span></span><code><span class="nd">@dataclass</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Public</span><span class="p">:</span>
+    <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span>
+
+<span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/profile'</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="n">Public</span><span class="p">)</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">profile</span><span class="p">():</span>
+    <span class="k">return</span> <span class="p">{</span><span class="s1">'id'</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s1">'internal'</span><span class="p">:</span> <span class="s1">'x'</span><span class="p">}</span>   <span class="c1"># sends {"id": 1}</span>
+</code></pre></div>
+<ul>
+<li>The model is a dataclass or <code>list[...]</code> of one, and it replaces the
+  return annotation in the spec.  Dicts and dataclass instances, nested
+  and in lists, are reduced to the declared fields, defaults filled, and
+  checked as a request body would be.  What is sent is that checked
+  value: <code>__post_init__</code> can refuse it but does not change it.</li>
+<li>A result that does not fit — a missing required field, a wrong type, a
+  broken constraint, or a <code>Response</code>, <code>str</code>, <code>bytes</code>, stream or <code>None</code> — is
+  never sent: the route answers <code>500</code>.</li>
+<li>Registration raises <code>TypeError</code> for a full <code>(conn, receive, send)</code>
+  handler, a WebSocket route, or a field type the check cannot cover
+  (<code>datetime</code>, a bare <code>list</code>, a union of containers, an <code>init=False</code>
+  field, …).</li>
+</ul>
 <h2 id="body-deserialization">Body deserialization<a class="headerlink" href="#body-deserialization" title="Permanent link">&para;</a></h2>
 <p>When a simplified handler's parameter is annotated with a
 dataclass, the router reads the request body, parses it as JSON,
