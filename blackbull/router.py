@@ -1316,7 +1316,7 @@ class Router:
         # and shared by reference with every adapted handler, so a converter
         # registered after a route is still honoured.
         self._converters: dict[type, Callable] = {}
-        self.dependency_overrides: dict[Callable, Callable] = {}
+        self._dependency_overrides: dict[Callable, Callable] = {}
         self._methods: set[str] = set(HTTPMethod)
 
     def recognizes(self, method: str) -> bool:
@@ -1559,8 +1559,8 @@ class Router:
             self.exposes_receive |= _scope_types(scheme)
             return fn
         if _is_websocket_route(scheme):
-            return _adapt_websocket_handler(fn, path, self.dependency_overrides)
-        return _adapt_handler(fn, path, self._converters, response_model, self.dependency_overrides)
+            return _adapt_websocket_handler(fn, path, self._dependency_overrides)
+        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides)
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,

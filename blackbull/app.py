@@ -375,13 +375,12 @@ class BlackBull(EventHooks):
 
     @property
     def dependency_overrides(self) -> dict:
-        """Provider → replacement for every ``Depends`` of that provider.
+        """Provider → replacement for every ``Depends`` of it, read per request.
 
-        Read per request, so a change applies to the next request.  A testing
-        or staging seam, not a runtime switch; mutate it, as it cannot be
-        rebound.
+        A testing or staging seam, not a runtime switch; mutate it, as it
+        cannot be rebound.
         """
-        return self._router.dependency_overrides
+        return self._router._dependency_overrides
 
     @property
     def available_ws_protocols(self) -> list[bytes]:
