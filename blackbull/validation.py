@@ -566,13 +566,20 @@ def _response_fitter(model: Any) -> Callable[[Any], Any]:
         raise TypeError(f'response_model must be a dataclass or a list of one, not {model!r}')
     project = _projector(model, {})
     convert = _converter(model, False, frozenset(), _Plan())
-    depth = 2 if many else 1  # [index.]field — deeper segments may be dict keys
+    names = frozenset(f.name for f in dataclasses.fields(item))
+
+    def where(path: str) -> str:
+        # Error paths are 'field...' or, for a list, '.index.field...'.  Dict keys
+        # and __post_init__ error keys are data, so only declared names survive.
+        segments = path.split('.')
+        index, segments = (segments[1:2], segments[2:]) if many else ([], segments)
+        return '.'.join(index + [segments[0] if segments and segments[0] in names else '<object>'])
 
     def fit(result):
         errors: dict[str, str] = {}
         projected = project(result)
         if convert(projected, '', errors) is _INVALID:
-            fields = sorted({'.'.join(path.split('.')[:depth]) or '<root>' for path in errors})
-            raise TypeError(f'result does not fit response_model {model!r} at: ' + ', '.join(fields))
+            raise TypeError(f'result does not fit response_model {model!r} at: '
+                            + ', '.join(sorted({where(path) for path in errors})))
         return projected
     return fit

@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 from annotated_types import Ge
 
-from blackbull import BlackBull, Response, WebSocket
+from blackbull import BlackBull, Response, ValidationError, WebSocket
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.openapi import generate_spec
 from blackbull.utils import Scheme
@@ -46,6 +46,14 @@ class Normalised:
 
     def __post_init__(self):
         self.n = str(self.n)
+
+
+@dataclasses.dataclass
+class Refusing:
+    n: int
+
+    def __post_init__(self):
+        raise ValidationError({SECRET: 'taken'})
 
 
 @dataclasses.dataclass
@@ -90,6 +98,14 @@ def _app():
     async def tree():
         return {'name': 'a', 'internal': SECRET,
                 'children': [{'name': 'b', 'children': [{'name': 'c', 'internal': SECRET}]}]}
+
+    @app.route(path='/list-wrong', response_model=list[Public])
+    async def list_wrong():
+        return [{'id': SECRET}]
+
+    @app.route(path='/refusing', response_model=list[Refusing])
+    async def refusing():
+        return [{'n': 1}]
 
     @app.route(path='/bag', response_model=Bag)
     async def bag():
@@ -142,7 +158,7 @@ SENT = {
     '/post-init': {'n': 6},
     '/tree': {'name': 'a', 'children': [{'name': 'b', 'children': [{'name': 'c', 'children': []}]}]},
 }
-REFUSED = ['/bag', '/missing', '/wrong-type', '/below-minimum', '/nested-wrong',
+REFUSED = ['/list-wrong', '/refusing', '/bag', '/missing', '/wrong-type', '/below-minimum', '/nested-wrong',
            '/response', '/text', '/none', '/stream']
 
 
@@ -177,7 +193,7 @@ async def test_a_result_that_does_not_fit_is_never_sent(client_cls, caplog):
             assert response.status == 500, path
             assert SECRET.encode() not in response.body, path
     logged = caplog.text
-    assert 'response_model' in logged and 'at: items' in logged
+    assert all(f'at: {where}' in logged for where in ('items', '0.id', '0.<object>'))
     assert SECRET not in logged
 
 
