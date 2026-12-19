@@ -12,11 +12,17 @@ import logging
 import types
 import typing
 from collections.abc import Mapping
-from http import HTTPMethod
+from http import HTTPMethod, HTTPStatus
 from typing import Any
 
 from .extension import Extension
-from .router import _parameter_constraints
+from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
+from .router import (
+    _is_simplified_handler,
+    _param_plan,
+    _parameter_constraints,
+    _ParamKind,
+)
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
@@ -32,8 +38,8 @@ _CONVERTER_SCHEMAS: dict[str, dict] = {
     'path': {'type': 'string'},
 }
 
-# HTTP methods that conventionally carry a request body.  These get a
-# placeholder ``requestBody`` block.  GET / HEAD / DELETE / OPTIONS do not.
+# HTTP methods that conventionally carry a request body.  GET / HEAD /
+# DELETE / OPTIONS get no ``requestBody`` block.
 _BODY_METHODS = frozenset({HTTPMethod.POST, HTTPMethod.PUT, HTTPMethod.PATCH})
 
 # What a ValidationError answers.
@@ -256,26 +262,23 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _find_body_type(sig, hints, param_specs: Mapping[str, str]) -> Any:
-    """Return the annotation of the first dataclass-typed handler parameter
-    that is *not* one of the route's path parameters, or ``None``.
-    """
-    from .di import Depends
+def _request_body(handler, param_specs: Mapping[str, str]) -> tuple[bool, Any]:
+    """``(may read the body, declared dataclass or None)``, from the signature.
 
-    for name, param in sig.parameters.items():
-        if name in param_specs:
-            continue
-        if name in ('scope', 'receive', 'send', 'call_next', 'inner', 'self'):
-            continue
-        if isinstance(param.default, Depends):
-            # DI-provided value, not a request body — never a schema source.
-            continue
-        ann = hints.get(name, param.annotation)
-        if ann is inspect.Parameter.empty:
-            continue
-        if dataclasses.is_dataclass(ann):
-            return ann
-    return None
+    A ``conn``, a ``Depends`` provider or a full handler may read it by hand.
+    """
+    if not _is_simplified_handler(handler):
+        return True, None
+    try:
+        plan = _param_plan(handler, set(param_specs))
+    except TypeError:
+        return True, None  # Registration refuses it.
+    reads = False
+    for _, kind, ann in plan:
+        if kind is _ParamKind.BODY or kind is _ParamKind.DATACLASS:
+            return True, ann if dataclasses.is_dataclass(ann) else None
+        reads |= kind is _ParamKind.CONN or kind is _ParamKind.DEPENDS
+    return reads, None
 
 
 def _docstring_split(handler) -> tuple[str, str]:
@@ -290,7 +293,8 @@ def _docstring_split(handler) -> tuple[str, str]:
 
 
 def _operation(handler, param_specs: Mapping[str, str],
-               method: HTTPMethod, response_model: Any = None) -> dict:
+               method: HTTPMethod, response_model: Any = None,
+               status: HTTPStatus | None = None) -> dict:
     """Build one OpenAPI ``Operation Object`` for the given handler + method."""
     summary, description = _docstring_split(handler)
     op: dict[str, Any] = {}
@@ -316,29 +320,26 @@ def _operation(handler, param_specs: Mapping[str, str],
     except (TypeError, ValueError):
         sig = inspect.Signature()
     hints = _resolved_hints(handler)
+    body_type = None
     if method in _BODY_METHODS:
-        # Use dataclass body annotations when available; otherwise use an opaque object schema.
-        body_type = _find_body_type(sig, hints, param_specs)
-        body_schema = _type_to_schema(body_type, request=True) if body_type is not None else {'type': 'object'}
-        op['requestBody'] = {
-            'content': {'application/json': {'schema': body_schema}},
-        }
+        reads, body_type = _request_body(handler, param_specs)
+        if reads:
+            body_schema = _type_to_schema(body_type, request=True) if body_type is not None else {'type': 'object'}
+            op['requestBody'] = {
+                'content': {'application/json': {'schema': body_schema}},
+            }
 
+    status = HTTPStatus.OK if status is None else status
+    success: dict[str, Any] = {'description': status.phrase}
     return_type = response_model if response_model is not None else hints.get(
         'return', sig.return_annotation)
-    response_schema = None
-    if return_type is not inspect.Signature.empty and return_type is not None and return_type is not type(None):
+    if (status not in NO_CONTENT_GENERATED_STATUSES and return_type is not inspect.Signature.empty
+            and return_type is not None and return_type is not type(None)):
         response_schema = _type_to_schema(return_type)
-    if response_schema:
-        op['responses'] = {
-            '200': {
-                'description': 'OK',
-                'content': {'application/json': {'schema': response_schema}},
-            },
-        }
-    else:
-        op['responses'] = {'200': {'description': 'OK'}}
-    if method in _BODY_METHODS and body_type is not None:
+        if response_schema:
+            success['content'] = {'application/json': {'schema': response_schema}}
+    op['responses'] = {str(status.value): success}
+    if body_type is not None:
         op['responses']['400'] = {'description': 'Malformed JSON'}
         op['responses']['422'] = _VALIDATION_RESPONSE
     if params and constraints:
@@ -361,14 +362,15 @@ def generate_spec(app, *, title: str = 'BlackBull API',
 
     paths: dict[str, dict] = {}
     seen_paths_at_method: set[tuple[str, str]] = set()
-    for template, handler, param_specs, methods, response_model in app._router.http_routes():
+    for route in app._router.http_routes():
+        template, handler, param_specs = route.template, route.handler, route.param_specs
         if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.
             continue
         oas_path = _path_to_oas(template)
         path_item = paths.setdefault(oas_path, {})
-        for method in methods:
+        for method in route.methods:
             if not isinstance(method, HTTPMethod):
                 # methods may already be tuples of HTTPMethod, but be lenient.
                 try:
@@ -391,7 +393,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                 continue
             seen_paths_at_method.add(key)
             path_item[method.value.lower()] = _operation(
-                handler, param_specs, method, response_model)
+                handler, param_specs, method, route.response_model, route.status)
 
     return {
         'openapi': '3.1.0',
@@ -493,7 +495,7 @@ class OpenAPIExtension(Extension):
         """Wire the spec + docs routes onto *app* through the public API."""
         # Late imports keep this module importable without the rest of the
         # framework being initialised (e.g. in spec-only tools).
-        from .response import Response, JSONResponse  # noqa: PLC0415
+        from .response import JSONResponse, Response  # noqa: PLC0415
 
         existing = app.extensions.get(self.extension_key)
         if existing is not None and existing is not self:

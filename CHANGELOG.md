@@ -38,6 +38,15 @@ metadata; reinstall an editable checkout after changing that version.
 - `app.dependency_overrides` replaces a `Depends` provider on every route, and
   `blackbull.testing.override_dependencies` applies replacements for one block
   (BLA-759).
+- `route(status=...)` declares a simplified HTTP handler's 2xx success status
+  once: its results are sent with it (`None` as an empty response) and OpenAPI
+  documents it; a returned `Response` keeps its own status (BLA-798).
+
+### Changed
+
+- OpenAPI describes a `requestBody` on a simplified `POST`/`PUT`/`PATCH`
+  handler only when it takes `body`, a dataclass body, `conn` or a `Depends`
+  provider (BLA-798).
 
 ## [0.85.0] — 2026-12-18
 

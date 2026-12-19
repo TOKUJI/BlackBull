@@ -135,9 +135,16 @@ What you return determines what BlackBull sends:
 | `Response` / `JSONResponse` | Passed through as-is | (whatever the response sets) |
 | `None` | Nothing sent | Handler called `send` directly, or intentionally empty |
 
-For finer control — custom status codes, extra headers, streaming
-bodies — return a `Response` / `JSONResponse` / `StreamingResponse`
-explicitly.  See the [Guide](../guide/index.md) for details.
+To answer with another 2xx status, declare it on the route with
+`status=` (see `create_task` below); OpenAPI documents the same status.
+Every result above is then sent with that status, and `None` as an empty
+response.  A `204`/`205` route must return `None`.  A returned `Response`
+keeps its own status, so a handler that picks its status per request returns
+one.  Errors such as `HTTPException` are unaffected.
+
+For extra headers or streaming bodies, return a `Response` /
+`JSONResponse` / `StreamingResponse` explicitly.  See the
+[Guide](../guide/index.md) for details.
 
 ## A small worked example
 
@@ -157,7 +164,7 @@ async def list_tasks():
     return list(_tasks.values())                # list → JSONResponse
 
 
-@app.route(path='/tasks', methods=[HTTPMethod.POST])
+@app.route(path='/tasks', methods=[HTTPMethod.POST], status=HTTPStatus.CREATED)
 async def create_task(body: bytes):
     global _next_id
     import json
@@ -165,7 +172,7 @@ async def create_task(body: bytes):
     task = {'id': _next_id, 'title': payload['title'], 'done': False}
     _tasks[_next_id] = task
     _next_id += 1
-    return task                                  # dict → JSONResponse
+    return task                                  # dict → 201 JSONResponse
 
 
 @app.route(path='/tasks/{task_id:int}', methods=[HTTPMethod.GET])

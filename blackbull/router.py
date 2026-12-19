@@ -45,6 +45,7 @@ def __getattr__(name):
 import logging
 
 from .protocol.field_grammar import FieldError, media_type, method_token_is_valid
+from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 logger = logging.getLogger(__name__)
 
 
@@ -362,6 +363,7 @@ class _RouteInfo:
     # spec and annotation are *expected* to differ there.
     explicit_param_specs: frozenset = field(default_factory=frozenset)
     response_model: Any = None
+    status: HTTPStatus | None = None
 
 
 class RouteInfo(NamedTuple):
@@ -544,6 +546,46 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
         f"dict, list, or None, or register a converter with "
         f"app.register_converter({type(result).__name__}, ...)."
     )
+
+
+def _with_status(result, status: HTTPStatus, converters):
+    """*result* as a response with the route's declared *status*; a Response
+    keeps its own.  An unsupported result is returned for the caller to refuse."""
+    if isinstance(result, (_Response, _StreamingResponse)):
+        return result
+    if isinstance(result, (dict, list)):
+        return _JSONResponse(_to_jsonable(result), status=status)
+    if isinstance(result, bytes):
+        return _Response(result, status=status)
+    if isinstance(result, str):
+        return _Response(result.encode(), status=status)
+    if result is None:
+        return _Response(b'', status=status)
+    if inspect.isasyncgen(result):
+        return _StreamingResponse(result, status=status)
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        return _JSONResponse(_to_jsonable(result), status=status)
+    if converters and (conv := _lookup_mro(converters, type(result))) is not None:
+        return _with_status(conv(result), status, None)
+    return result
+
+
+def _without_content(result, status: HTTPStatus, converters):
+    """[`_with_status`][] for a status that forbids content."""
+    if result is None:
+        return _Response(b'', status=status)
+    if isinstance(result, (_Response, _StreamingResponse)):
+        return result
+    raise TypeError(f'a {status.value} route returns None or a Response; '
+                    f'got {type(result).__name__!r}')
+
+
+def _success_status(status) -> HTTPStatus:
+    """*status* as a declarable success status, else ValueError."""
+    status = HTTPStatus(status)
+    if not status.is_success:
+        raise ValueError(f'status declares a 2xx success status; got {status.value}')
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -1061,7 +1103,7 @@ async def _ws_reject(ws, detail: str) -> None:
 
 
 def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
-                   overrides: dict | None = None):
+                   overrides: dict | None = None, status: HTTPStatus | None = None):
     """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
     wrapper, which holds no dependency machinery and binds nothing for a
     handler without parameters."""
@@ -1087,11 +1129,21 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
 
     if response_model is not None:
         fit, handler, handler_is_async = _response_fitter(response_model), fn, is_async
+        respond = _JSONResponse if status is None else partial(_JSONResponse, status=status)
 
         @wraps(handler)
         async def fn(**kwargs):
             result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
-            return _JSONResponse(fit(result))
+            return respond(fit(result))
+        is_async = True
+    elif status is not None:
+        handler, handler_is_async = fn, is_async
+        shape = _without_content if status in NO_CONTENT_GENERATED_STATUSES else _with_status
+
+        @wraps(handler)
+        async def fn(**kwargs):
+            result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
+            return shape(result, status, converters)
         is_async = True
 
     if not depends_plan:
@@ -1519,7 +1571,8 @@ class Router:
                  scheme: Scheme | Iterable[Scheme] = Scheme.http,
                  name: str | None = None,
                  accept_query: Iterable[str] | None = None,
-                 response_model: Any = None):
+                 response_model: Any = None,
+                 status: int | None = None):
         """Return a decorator that registers the decorated handler.
 
         See [`BlackBull.route`][BlackBull.route] for ``accept_query``.
@@ -1536,7 +1589,7 @@ class Router:
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
             original = fn
-            fn = self._adapt(fn, path, scheme, response_model)
+            fn = self._adapt(fn, path, scheme, response_model, status)
 
             if hooks is not None:
                 fn._bb_response_headers, fn._bb_request_guard = hooks
@@ -1544,28 +1597,34 @@ class Router:
             logger.debug((path, methods, scheme))
             self[(path, methods, scheme)] = fn
 
-            self._record_route(path, original, name, methods, scheme, response_model)
+            self._record_route(path, original, name, methods, scheme, response_model, status)
             return fn
 
         return register
 
-    def _adapt(self, fn, path, scheme, response_model=None):
+    def _adapt(self, fn, path, scheme, response_model=None, status=None):
         """*fn* adapted to ``(conn, receive, send)`` when it is a simplified
         handler: as a WebSocket handler on a WebSocket-only route."""
-        if response_model is not None and (
+        if (response_model is not None or status is not None) and (
                 not _is_simplified_handler(fn) or _is_websocket_route(scheme)):
-            raise TypeError('response_model applies only to a simplified HTTP handler')
+            raise TypeError('response_model and status apply only to a simplified HTTP handler')
+        if status is not None:
+            status = _success_status(status)
+            if response_model is not None and status in NO_CONTENT_GENERATED_STATUSES:
+                raise TypeError(f'a {status.value} route sends no content for response_model')
         if not _is_simplified_handler(fn):
             self.exposes_receive |= _scope_types(scheme)
             return fn
         if _is_websocket_route(scheme):
             return _adapt_websocket_handler(fn, path, self._dependency_overrides)
-        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides)
+        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides,
+                              status)
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,
                         accept_query: Iterable[str] | None = None,
-                        response_model: Any = None):
+                        response_model: Any = None,
+                        status: int | None = None):
         """Build a middleware chain from *functions* and register it.
 
         ``accept_query``'s hooks attach to the chain wrapper, not to the inner
@@ -1601,12 +1660,13 @@ class Router:
 
         self[(path, methods, scheme)] = _chain_wrapper
         self._record_route(path, original_handler or fns[-1], name, methods, scheme,
-                           response_model)
+                           response_model, status)
 
     def _record_route(self, path: 'str | re.Pattern', handler: Callable,
                       name: str | None,
                       methods: tuple, scheme: tuple | _AnyScheme,
-                      response_model: Any = None) -> None:
+                      response_model: Any = None,
+                      status: int | None = None) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1630,6 +1690,7 @@ class Router:
             name=name,
             explicit_param_specs=explicit_param_specs,
             response_model=response_model,
+            status=None if status is None else HTTPStatus(status),
         )
         if name is not None:
             if name in self._named_routes:
@@ -1671,13 +1732,11 @@ class Router:
                 ))
         return routes
 
-    def http_routes(self) -> Iterator[tuple[str, Callable, Mapping[str, str], tuple, Any]]:
-        """Yield ``(template, handler, param_specs, methods, response_model)`` per
-        route served over HTTP, in registration order, duplicates included."""
+    def http_routes(self) -> Iterator[_RouteInfo]:
+        """Yield each route served over HTTP, in registration order, duplicates included."""
         for info in self._route_info:
             if _route_scheme_matches(Scheme.http, info.scheme):
-                yield (info.template, info.handler, info.param_specs, info.methods,
-                       info.response_model)
+                yield info
 
     def validate(self) -> None:
         """Check all route definitions for consistency, then freeze the router.
@@ -1753,7 +1812,8 @@ class Router:
               functions: list = [], middlewares: list = [],
               name: str | None = None,
               accept_query: Iterable[str] | None = None,
-              response_model: Any = None):
+              response_model: Any = None,
+              status: int | None = None):
         """Register a function or middleware chain in the routing table.
 
         Three calling conventions:
@@ -1781,23 +1841,26 @@ class Router:
         if functions:
             fns = list(functions)
             original = fns[-1]
-            fns[-1] = self._adapt(fns[-1], path, scheme, response_model)
+            fns[-1] = self._adapt(fns[-1], path, scheme, response_model, status)
             self._register_chain(fns, path, methods, scheme,
                                  name=name, original_handler=original,
-                                 accept_query=accept_query, response_model=response_model)
+                                 accept_query=accept_query, response_model=response_model,
+                                 status=status)
             return lambda fn: fn
 
         if middlewares:
             def decorator(fn):
-                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model)],
+                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model, status)],
                                      path, methods, scheme,
                                      name=name, original_handler=fn,
-                                     accept_query=accept_query, response_model=response_model)
+                                     accept_query=accept_query, response_model=response_model,
+                                     status=status)
                 return fn
             return decorator
 
         return self.route_fn(methods, path, scheme, name=name,
-                             accept_query=accept_query, response_model=response_model)
+                             accept_query=accept_query, response_model=response_model,
+                             status=status)
 
 
 class ErrorRouter:

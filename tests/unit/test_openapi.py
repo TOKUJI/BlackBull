@@ -149,7 +149,7 @@ def test_http_route_metadata_is_read_only():
     async def item(n: int):
         return n
 
-    _, _, specs, _, _ = next(router.http_routes())
+    specs = next(router.http_routes()).param_specs
     with pytest.raises(TypeError):
         specs['n'] = 'str'
 
@@ -418,17 +418,11 @@ class TestHandlerIntrospection:
 
         app = BlackBull()
 
-        # 'tid' is in the URL; if introspection wrongly considered every
-        # dataclass annotation a body, this POST would carry a body schema.
-        # It doesn't — path params are excluded from body candidacy.
         @app.route(methods=HTTPMethod.POST, path='/things/{tid:int}')
         async def write(tid: int):  # noqa: ARG001
             return {}
 
-        op = generate_spec(app)['paths']['/things/{tid}']['post']
-        assert op['requestBody']['content']['application/json']['schema'] == {
-            'type': 'object',
-        }
+        assert 'requestBody' not in generate_spec(app)['paths']['/things/{tid}']['post']
 
 
 # ---------------------------------------------------------------------------
