@@ -736,6 +736,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#bearerauth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BearerAuth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#staticfiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3528,6 +3539,34 @@
     
   
     blackbull.middleware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/blackbull/middleware/bearer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    bearer
   
 
     
@@ -6345,6 +6384,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#bearerauth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BearerAuth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#staticfiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6912,6 +6962,32 @@ routes need CORS:</p>
 <span class="nd">@api</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/items'</span><span class="p">)</span>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">list_items</span><span class="p">():</span> <span class="o">...</span>
 </code></pre></div>
+<h3 id="bearerauth"><code>BearerAuth</code><a class="headerlink" href="#bearerauth" title="Permanent link">&para;</a></h3>
+<p>Verifies an <code>Authorization: Bearer</code> JWT from an OpenID Connect issuer, such as
+Amazon Cognito or Auth0, and puts its claims in <code>conn.state['claims']</code>.
+Requires <code>pip install 'blackbull[jwt]'</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">BearerAuth</span>
+
+<span class="n">app</span><span class="o">.</span><span class="n">use</span><span class="p">(</span><span class="n">BearerAuth</span><span class="p">(</span>
+    <span class="n">issuer</span><span class="o">=</span><span class="s1">'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example'</span><span class="p">,</span>
+    <span class="n">audience</span><span class="o">=</span><span class="s1">'app-client-id'</span><span class="p">,</span>
+<span class="p">))</span>
+</code></pre></div>
+<ul>
+<li>Only RS256 and ES256 tokens carrying <code>kid</code> and <code>exp</code> are accepted.  A token
+  without <code>aud</code>, such as a Cognito access token, is matched on <code>client_id</code>, so
+  with a Cognito app client id both its ID and access tokens are admitted;
+  check <code>token_use</code> in the claims if only one kind should be.</li>
+<li>A missing or invalid token gets <code>401</code> with <code>WWW-Authenticate: Bearer</code>.  If
+  the key set cannot be fetched, the answer is <code>503</code>.  WebSocket handshakes are
+  refused the same way.</li>
+<li>Keys come from the issuer's discovery document unless <code>jwks_url</code> is given.
+  They are fetched on first use and kept for an hour; an unknown <code>kid</code> triggers
+  a refetch at most every 30 seconds.  While the issuer is unreachable, the keys
+  already fetched stay trusted.</li>
+<li>Register <code>CORS</code> before <code>BearerAuth</code>: a preflight carries no token.  To
+  protect only some routes, pass it in a route's or group's <code>middlewares</code>.</li>
+</ul>
 <h3 id="staticfiles"><code>StaticFiles</code><a class="headerlink" href="#staticfiles" title="Permanent link">&para;</a></h3>
 <p>Serves files from a directory under a URL prefix.  See
 <a href="../static-files/">Static files</a> for the configuration surface

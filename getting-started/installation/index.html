@@ -3365,6 +3365,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../api/blackbull/middleware/bearer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    bearer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../api/blackbull/middleware/cache/" class="md-nav__link">
         
   
@@ -6110,6 +6138,11 @@ for the versions each release supports and when that changes.</p>
 <td>If you want the <code>Compression</code> middleware to negotiate br/zstd in addition to the built-in gzip.</td>
 </tr>
 <tr>
+<td><code>jwt</code></td>
+<td><code>cryptography</code></td>
+<td>If you want the <code>BearerAuth</code> middleware to verify OpenID Connect tokens.</td>
+</tr>
+<tr>
 <td><code>reload</code></td>
 <td><code>watchfiles</code></td>
 <td>If you want <code>--reload</code> to restart workers on source-file changes (development only).</td>
@@ -6122,6 +6155,7 @@ for the versions each release supports and when that changes.</p>
 </tbody>
 </table>
 <div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'blackbull[compression]'</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'blackbull[jwt]'</span>
 pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'blackbull[reload]'</span>
 pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'blackbull[speed]'</span>
 </code></pre></div>
