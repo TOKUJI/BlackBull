@@ -17,11 +17,13 @@ That installs the core framework — enough to serve HTTP/1.1, HTTP/2
 | Extra | Adds | When to install |
 |---|---|---|
 | `compression` | `brotli`, `zstandard` | If you want the `Compression` middleware to negotiate br/zstd in addition to the built-in gzip. |
+| `jwt` | `cryptography` | If you want the `BearerAuth` middleware to verify OpenID Connect tokens. |
 | `reload` | `watchfiles` | If you want `--reload` to restart workers on source-file changes (development only). |
 | `speed` | `uvloop` | If you want to swap CPython's default asyncio policy for uvloop.  Linux/macOS only. |
 
 ```bash
 pip install 'blackbull[compression]'
+pip install 'blackbull[jwt]'
 pip install 'blackbull[reload]'
 pip install 'blackbull[speed]'
 ```

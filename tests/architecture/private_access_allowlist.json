@@ -55,6 +55,7 @@
  "conformance/mqtt/test_mqtt_retained_message.py": 5,
  "conformance/mqtt/test_mqtt_will_message.py": 11,
  "integration/test_app_run_unchanged.py": 2,
+ "integration/test_bearer_auth.py": 1,
  "properties/test_grpc_properties.py": 1,
  "properties/test_handler_return_types.py": 2,
  "unit/client/test_client_body_buffer_cost.py": 7,

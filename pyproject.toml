@@ -131,6 +131,9 @@ grpc-interop = [
     "grpcio-status",
 ]
 
+# Signature verification for blackbull.middleware.BearerAuth.
+jwt = ["cryptography"]
+
 testing = [
     "pytest",
     "pytest-asyncio",
@@ -152,6 +155,8 @@ testing = [
     "griffelib>=2.4,<3",
     # Exercises the `.env` resolution path in app.run() (blackbull[dotenv]).
     "python-dotenv",
+    # Exercises BearerAuth (blackbull[jwt]).
+    "cryptography",
     # Validates the generated OpenAPI 3.1 documents against the upstream
     # schema in tests/unit/test_openapi.py — proves the spec we emit is
     # consumable by the wider OpenAPI ecosystem.
