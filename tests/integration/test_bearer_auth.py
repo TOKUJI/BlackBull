@@ -15,10 +15,12 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from blackbull import BlackBull, Connection, WebSocket
 from blackbull.client import HTTP1Client, HTTP2Client
+from blackbull.grpc import GrpcServiceRegistry, GrpcStatus
 from blackbull.middleware import BearerAuth
 from blackbull.middleware import bearer as bearer_module
 from blackbull.server import ASGIServer
 from blackbull.testing import HandshakeError, NativeTestServer, TestClient
+from blackbull.testing.grpc import GrpcTestServer
 from blackbull.utils import Scheme
 
 pytestmark = pytest.mark.integration
@@ -228,6 +230,24 @@ def test_websocket_handshake_without_a_token_is_refused(issuer):
     with TestClient(app) as client, pytest.raises(HandshakeError, match='HTTP 401'), \
             client.websocket_connect('/ws'):
         pass
+
+
+@pytest.mark.asyncio
+async def test_grpc_calls_are_refused_as_unauthenticated(issuer):
+    app, _ = _protected(issuer.url)
+    registry = GrpcServiceRegistry()
+
+    async def hello(request, context):
+        return b'hi'
+
+    registry.add_method('/demo.Greeter/SayHello', hello)
+    app.enable_grpc(registry)
+    async with GrpcTestServer(app) as grpc:
+        refused = await grpc.unary('/demo.Greeter/SayHello')
+        admitted = await grpc.unary('/demo.Greeter/SayHello',
+                                    metadata=[('authorization', 'Bearer ' + _token(issuer.url))])
+    assert refused.status == GrpcStatus.UNAUTHENTICATED
+    assert (admitted.status, admitted.message) == (GrpcStatus.OK, b'hi')
 
 
 @pytest.mark.asyncio

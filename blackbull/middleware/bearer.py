@@ -99,13 +99,10 @@ class BearerAuth:
             from . import _signatures  # noqa: PLC0415 — keeps cryptography off `import blackbull`
         except ImportError as exc:  # pragma: no cover — exercised without the jwt extra
             raise ImportError("BearerAuth needs the 'jwt' extra: pip install 'blackbull[jwt]'") from exc
-        self._signatures = _signatures
+        self._verifies = _signatures.verifies
         self._issuer = _https(issuer, 'issuer')
         self._audience = audience
-        self._jwks_url = None if jwks_url is None else _https(jwks_url, 'jwks_url')
-        self._keys: dict[str, tuple[str, object]] = {}
-        self._fetched = self._attempted = float('-inf')
-        self._fetching: asyncio.Future | None = None
+        self._keys = _KeySet(self._issuer, jwks_url, _signatures.public_key)
 
     async def __call__(self, conn, receive, send, call_next) -> None:
         fields = conn.headers.getlist(b'authorization')
@@ -139,11 +136,11 @@ class BearerAuth:
         if 'crit' in header:
             raise _Invalid('crit header')
         alg, kid = header.get('alg'), header.get('kid')
-        entry = await self._key(kid) if isinstance(kid, str) else None
+        entry = await self._keys.get(kid) if isinstance(kid, str) else None
         # A key is held only as RS256 or ES256, so this also refuses every other alg.
         if entry is None or entry[0] != alg:
             raise _Invalid(f'no {alg!r} key for this kid')
-        if not self._signatures.verifies(alg, entry[1], signature, f'{segments[0]}.{segments[1]}'.encode('ascii')):
+        if not self._verifies(alg, entry[1], signature, f'{segments[0]}.{segments[1]}'.encode('ascii')):
             raise _Invalid('bad signature')
         self._check(claims)
         return claims
@@ -161,24 +158,37 @@ class BearerAuth:
         if not (aud == self._audience or (isinstance(aud, list) and self._audience in aud)):
             raise _Invalid('other audience')
 
-    async def _key(self, kid: str):
+
+class _KeySet:
+    """An issuer's signing keys, fetched on demand with at most one fetch in flight."""
+
+    def __init__(self, issuer: str, jwks_url: str | None, public_key) -> None:
+        self._issuer = issuer
+        self._jwks_url = None if jwks_url is None else _https(jwks_url, 'jwks_url')
+        self._public_key = public_key
+        self._keys: dict[str, tuple[str, object]] = {}
+        self._fetched = self._attempted = float('-inf')
+        self._fetching: asyncio.Future | None = None
+
+    async def get(self, kid: str):
+        """The ``(alg, key)`` held for *kid*, fetching the key set when it is missing or stale."""
         now = _monotonic()
         if self._fetching is None and (kid not in self._keys or now - self._fetched >= _KEYS_TTL) \
                 and now - self._attempted >= _FETCH_INTERVAL:
             self._attempted = now
             self._fetching = asyncio.ensure_future(self._refresh())
-            self._fetching.add_done_callback(self._fetched_done)
+            self._fetching.add_done_callback(self._done)
         # Only a kid not yet held waits; others use the held keys meanwhile.
         if self._fetching is not None and kid not in self._keys:
             try:
                 await asyncio.shield(self._fetching)
             except Exception:
-                pass  # logged once by _fetched_done; keep any keys already held
+                pass  # logged once by _done; keep any keys already held
         if not self._keys:
             raise _Unavailable
         return self._keys.get(kid)
 
-    def _fetched_done(self, future: asyncio.Future) -> None:
+    def _done(self, future: asyncio.Future) -> None:
         self._fetching = None
         if not future.cancelled() and future.exception() is not None:
             logger.warning(f'BearerAuth: cannot fetch the key set: {future.exception()!r}')
@@ -191,6 +201,6 @@ class BearerAuth:
             self._jwks_url = _https(str(document.get('jwks_uri')), 'jwks_uri')
         keys = {}
         for jwk in (await _get_json(self._jwks_url)).get('keys', ()):
-            if isinstance(jwk, dict) and (entry := self._signatures.public_key(jwk)) is not None:
+            if isinstance(jwk, dict) and (entry := self._public_key(jwk)) is not None:
                 keys[jwk['kid']] = entry
         self._keys, self._fetched = keys, _monotonic()
