@@ -23,8 +23,8 @@ import warnings
 
 from .di import Depends, _resolve_depends
 from .errors import HTTPException
-from .validation import (ValidationError, _response_fitter, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
-                         _plan, _tests, _unwrap_optional)
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
+                         _plan, _response_fitter, _tests, _unwrap_optional)
 from .connection import refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (

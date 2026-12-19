@@ -499,8 +499,8 @@ def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
         for f in dataclasses.fields(ann):
             if not f.init:
                 raise TypeError(f'{ann.__name__}.{f.name}: an init=False field is never checked')
-            default = (_MISSING if f.default_factory is dataclasses.MISSING else f.default_factory) \
-                if f.default is dataclasses.MISSING else (lambda d=f.default: d)
+            # A zero-argument callable for the default; MISSING when the field is required.
+            default = f.default_factory if f.default is dataclasses.MISSING else partial(_identity, f.default)
             try:
                 fields.append((f.name, _projector(hints[f.name], cache), default))
             except TypeError as exc:
@@ -508,17 +508,19 @@ def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
 
         def project(value):
             if isinstance(value, dict):
-                has, get = value.__contains__, value.__getitem__
+                get = value.get
             elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-                has, get = partial(hasattr, value), partial(getattr, value)
+                get = partial(getattr, value)
             else:
                 return value
             out = {}
             for name, p, default in fields:
-                if has(name):
-                    out[name] = p(get(name))
-                elif default is not _MISSING:
-                    out[name] = p(default())
+                v = get(name, _MISSING)
+                if v is _MISSING:
+                    if default is dataclasses.MISSING:
+                        continue
+                    v = default()
+                out[name] = p(v)
             return out
         cache[ann] = project
         return project
@@ -549,59 +551,28 @@ def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
     raise TypeError(f'cannot check {ann!r}')
 
 
+
 def _response_fitter(model: Any) -> Callable[[Any], Any]:
     """``fit(result)``: *result* reduced to *model*'s fields and checked as input.
 
     The checked projection is returned, so ``__post_init__`` can refuse a result
     but never changes what is sent.  Registration raises TypeError for a model
-    whose every field cannot be checked; ``fit`` raises TypeError naming field
-    paths with dict keys redacted, never values.
+    whose every field cannot be checked; ``fit`` raises TypeError naming only the
+    model's top-level fields, never values.
     """
-    if not (dataclasses.is_dataclass(model) and isinstance(model, type)
-            or get_origin(model) in (list, tuple)):
+    many = get_origin(model) is list and len(get_args(model)) == 1
+    item = get_args(model)[0] if many else model
+    if not (dataclasses.is_dataclass(item) and isinstance(item, type)):
         raise TypeError(f'response_model must be a dataclass or a list of one, not {model!r}')
     project = _projector(model, {})
     convert = _converter(model, False, frozenset(), _Plan())
+    depth = 2 if many else 1  # [index.]field — deeper segments may be dict keys
 
     def fit(result):
         errors: dict[str, str] = {}
         projected = project(result)
-        token = _BINDING.set({})
-        try:
-            value = convert(projected, '', errors)
-        finally:
-            _BINDING.reset(token)
-        if value is _INVALID:
-            paths = sorted({_redacted(model, path) for path in errors})
-            raise TypeError(f'result does not fit response_model {model!r} at: ' + ', '.join(paths))
+        if convert(projected, '', errors) is _INVALID:
+            fields = sorted({'.'.join(path.split('.')[:depth]) or '<root>' for path in errors})
+            raise TypeError(f'result does not fit response_model {model!r} at: ' + ', '.join(fields))
         return projected
     return fit
-
-
-def _redacted(model: Any, path: str) -> str:
-    """*path* up to its first ``dict[str, T]`` key, which ends it as ``<key>``:
-    a key may itself contain dots, so nothing after it is attributable."""
-    out, ann = [], model
-    for segment in path.split('.') if path else ():
-        while True:
-            if get_origin(ann) is Annotated:
-                ann = get_args(ann)[0]
-            elif get_origin(ann) in (Union, types.UnionType):
-                rest = [a for a in get_args(ann) if a is not type(None)]
-                if len(rest) != 1:
-                    break
-                ann = rest[0]
-            else:
-                break
-        origin, args = get_origin(ann), get_args(ann)
-        if dataclasses.is_dataclass(ann) and isinstance(ann, type):
-            out.append(segment)
-            ann = typing.get_type_hints(ann, include_extras=True).get(segment)
-        elif origin is list or origin is tuple:
-            out.append(segment)
-            ann = args[0] if origin is list or args[-1] is Ellipsis else (
-                args[int(segment)] if segment.isdigit() and int(segment) < len(args) else None)
-        else:
-            out.append('<key>')
-            break
-    return '.'.join(out) or '<root>'

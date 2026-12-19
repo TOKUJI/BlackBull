@@ -49,6 +49,12 @@ class Normalised:
 
 
 @dataclasses.dataclass
+class Node:
+    name: str
+    children: list['Node'] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
 class Bag:
     items: dict[str, list[Tag]]
 
@@ -79,6 +85,11 @@ def _app():
     @app.route(path='/post-init', response_model=Normalised)
     async def post_init():
         return {'n': 6}
+
+    @app.route(path='/tree', response_model=Node)
+    async def tree():
+        return {'name': 'a', 'internal': SECRET,
+                'children': [{'name': 'b', 'children': [{'name': 'c', 'internal': SECRET}]}]}
 
     @app.route(path='/bag', response_model=Bag)
     async def bag():
@@ -129,6 +140,7 @@ SENT = {
     '/list': [{'id': 3, 'tags': [], 'nick': None}, {'id': 4, 'tags': [], 'nick': None}],
     '/group': {'id': 5, 'tags': [], 'nick': None},
     '/post-init': {'n': 6},
+    '/tree': {'name': 'a', 'children': [{'name': 'b', 'children': [{'name': 'c', 'children': []}]}]},
 }
 REFUSED = ['/bag', '/missing', '/wrong-type', '/below-minimum', '/nested-wrong',
            '/response', '/text', '/none', '/stream']
@@ -165,7 +177,7 @@ async def test_a_result_that_does_not_fit_is_never_sent(client_cls, caplog):
             assert response.status == 500, path
             assert SECRET.encode() not in response.body, path
     logged = caplog.text
-    assert 'response_model' in logged
+    assert 'response_model' in logged and 'at: items' in logged
     assert SECRET not in logged
 
 
@@ -230,8 +242,9 @@ async def _simple():
     lambda app: app.route(path='/u', response_model=Either)(_simple),
     lambda app: app.route(path='/s', response_model=str)(_simple),
     lambda app: app.route(path='/d', response_model=list[Derived])(_simple),
+    lambda app: app.route(path='/i', response_model=list[int])(_simple),
 ], ids=['full-handler', 'websocket', 'unchecked-type', 'unchecked-items',
-        'ambiguous-union', 'not-a-dataclass', 'init-false-field'])
+        'ambiguous-union', 'not-a-dataclass', 'init-false-field', 'list-of-scalars'])
 def test_a_model_that_cannot_be_enforced_is_refused_at_registration(register):
     with pytest.raises(TypeError):
         register(BlackBull())
