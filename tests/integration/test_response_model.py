@@ -50,7 +50,7 @@ class Normalised:
 
 @dataclasses.dataclass
 class Bag:
-    items: dict[str, int]
+    items: dict[str, list[Tag]]
 
 
 async def _passthrough(conn, receive, send, call_next):
@@ -82,7 +82,7 @@ def _app():
 
     @app.route(path='/bag', response_model=Bag)
     async def bag():
-        return {'items': {SECRET: 'not an integer'}}
+        return {'items': {f'x.{SECRET}': [{'name': 1}]}}
 
     @app.route(path='/missing', response_model=Public)
     async def missing():

@@ -579,7 +579,8 @@ def _response_fitter(model: Any) -> Callable[[Any], Any]:
 
 
 def _redacted(model: Any, path: str) -> str:
-    """*path* with every segment that is a key of a ``dict[str, T]`` replaced."""
+    """*path* up to its first ``dict[str, T]`` key, which ends it as ``<key>``:
+    a key may itself contain dots, so nothing after it is attributable."""
     out, ann = [], model
     for segment in path.split('.') if path else ():
         while True:
@@ -602,5 +603,5 @@ def _redacted(model: Any, path: str) -> str:
                 args[int(segment)] if segment.isdigit() and int(segment) < len(args) else None)
         else:
             out.append('<key>')
-            ann = args[1] if origin is dict else None
+            break
     return '.'.join(out) or '<root>'
