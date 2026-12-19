@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import logging
+import math
 import ssl
 import time
 from urllib.parse import urlsplit
@@ -60,7 +61,7 @@ def _object(segment: str) -> dict:
 
 
 def _number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 async def _get_json(url: str) -> dict:
@@ -161,12 +162,13 @@ class BearerAuth:
 
     async def _key(self, kid: str):
         now = _monotonic()
-        if (kid not in self._keys or now - self._fetched >= _KEYS_TTL) \
+        if self._fetching is None and (kid not in self._keys or now - self._fetched >= _KEYS_TTL) \
                 and now - self._attempted >= _FETCH_INTERVAL:
-            if self._fetching is None:
-                self._attempted = now
-                self._fetching = asyncio.ensure_future(self._refresh())
-                self._fetching.add_done_callback(self._fetched_done)
+            self._attempted = now
+            self._fetching = asyncio.ensure_future(self._refresh())
+            self._fetching.add_done_callback(self._fetched_done)
+        # Only a kid not yet held waits; others use the held keys meanwhile.
+        if self._fetching is not None and kid not in self._keys:
             try:
                 await asyncio.shield(self._fetching)
             except Exception:

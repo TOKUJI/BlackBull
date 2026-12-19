@@ -186,6 +186,8 @@ def _refusals(url):
                      'Bearer error="invalid_token"', id='crit-header'),
         pytest.param('Bearer ' + _token(url, exp=now - 1), 'Bearer error="invalid_token"', id='expired'),
         pytest.param('Bearer ' + _token(url, exp=None), 'Bearer error="invalid_token"', id='no-exp'),
+        pytest.param('Bearer ' + _token(url, exp=float('nan')), 'Bearer error="invalid_token"', id='exp-nan'),
+        pytest.param('Bearer ' + _token(url, nbf=float('nan')), 'Bearer error="invalid_token"', id='nbf-nan'),
         pytest.param('Bearer ' + _token(url, nbf=now + 300), 'Bearer error="invalid_token"', id='not-yet-valid'),
         pytest.param('Bearer ' + _token(url, iss='https://evil.example'),
                      'Bearer error="invalid_token"', id='other-issuer'),
@@ -226,6 +228,17 @@ def test_websocket_handshake_without_a_token_is_refused(issuer):
     with TestClient(app) as client, pytest.raises(HandshakeError, match='HTTP 401'), \
             client.websocket_connect('/ws'):
         pass
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_requests_share_one_key_fetch(issuer):
+    app, seen = _protected(issuer.url)
+    authorization = [(b'authorization', ('Bearer ' + _token(issuer.url)).encode())]
+    async with NativeTestServer(app) as server, HTTP2Client('127.0.0.1', server.port) as client:
+        responses = await asyncio.gather(*(client.request('GET', '/me', headers=authorization)
+                                           for _ in range(8)))
+    assert [r.status for r in responses] == [200] * 8
+    assert issuer.jwks_hits == 1
 
 
 @pytest.mark.asyncio
