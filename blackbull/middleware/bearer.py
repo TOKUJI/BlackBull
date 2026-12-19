@@ -12,8 +12,6 @@ from urllib.parse import urlsplit
 from ..response import Response
 from .utils import as_middleware
 
-__all__ = ['BearerAuth']
-
 logger = logging.getLogger(__name__)
 
 _monotonic = time.monotonic
@@ -102,20 +100,23 @@ class BearerAuth:
         self._verifies = _signatures.verifies
         self._issuer = _https(issuer, 'issuer')
         self._audience = audience
-        self._keys = _KeySet(self._issuer, jwks_url, _signatures.public_key)
+        self._key_set = _KeySet(self._issuer, jwks_url, _signatures)
 
     async def __call__(self, conn, receive, send, call_next) -> None:
         fields = conn.headers.getlist(b'authorization')
         scheme, _, token = fields[0][1].partition(b' ') if len(fields) == 1 else (b'', b'', b'')
         if scheme.lower() != b'bearer' or not token:
-            return await self._refuse(conn, receive, send, 401, b'Bearer')
+            await self._refuse(conn, receive, send, 401, b'Bearer')
+            return
         try:
             conn.state['claims'] = await self._verify(token.decode('ascii', 'replace').strip())
         except _Invalid as exc:
             logger.debug(f'bearer token refused: {exc}')
-            return await self._refuse(conn, receive, send, 401, b'Bearer error="invalid_token"')
+            await self._refuse(conn, receive, send, 401, b'Bearer error="invalid_token"')
+            return
         except _Unavailable:
-            return await self._refuse(conn, receive, send, 503, None)
+            await self._refuse(conn, receive, send, 503, None)
+            return
         await call_next(conn, receive, send)
 
     @staticmethod
@@ -136,7 +137,7 @@ class BearerAuth:
         if 'crit' in header:
             raise _Invalid('crit header')
         alg, kid = header.get('alg'), header.get('kid')
-        entry = await self._keys.get(kid) if isinstance(kid, str) else None
+        entry = await self._key_set.get(kid) if isinstance(kid, str) else None
         # A key is held only as RS256 or ES256, so this also refuses every other alg.
         if entry is None or entry[0] != alg:
             raise _Invalid(f'no {alg!r} key for this kid')
@@ -162,10 +163,10 @@ class BearerAuth:
 class _KeySet:
     """An issuer's signing keys, fetched on demand with at most one fetch in flight."""
 
-    def __init__(self, issuer: str, jwks_url: str | None, public_key) -> None:
+    def __init__(self, issuer: str, jwks_url: str | None, signatures) -> None:
         self._issuer = issuer
         self._jwks_url = None if jwks_url is None else _https(jwks_url, 'jwks_url')
-        self._public_key = public_key
+        self._signatures = signatures
         self._keys: dict[str, tuple[str, object]] = {}
         self._fetched = self._attempted = float('-inf')
         self._fetching: asyncio.Future | None = None
@@ -201,6 +202,23 @@ class _KeySet:
             self._jwks_url = _https(str(document.get('jwks_uri')), 'jwks_uri')
         keys = {}
         for jwk in (await _get_json(self._jwks_url)).get('keys', ()):
-            if isinstance(jwk, dict) and (entry := self._public_key(jwk)) is not None:
+            if isinstance(jwk, dict) and (entry := self._entry(jwk)) is not None:
                 keys[jwk['kid']] = entry
         self._keys, self._fetched = keys, _monotonic()
+
+    def _entry(self, jwk: dict):
+        """``(alg, key)`` for a usable RS256 or ES256 signing key, else ``None``."""
+        if not isinstance(jwk.get('kid'), str) or jwk.get('use', 'sig') != 'sig':
+            return None
+        kty, alg = jwk.get('kty'), jwk.get('alg')
+        try:
+            if kty == 'RSA' and alg in (None, 'RS256'):
+                n = int.from_bytes(_b64(jwk['n']))
+                if n.bit_length() >= 2048:
+                    return 'RS256', self._signatures.rsa_key(n, int.from_bytes(_b64(jwk['e'])))
+            elif kty == 'EC' and jwk.get('crv') == 'P-256' and alg in (None, 'ES256'):
+                x, y = int.from_bytes(_b64(jwk['x'])), int.from_bytes(_b64(jwk['y']))
+                return 'ES256', self._signatures.p256_key(x, y)
+        except (KeyError, TypeError, ValueError, _Invalid):
+            pass
+        return None
