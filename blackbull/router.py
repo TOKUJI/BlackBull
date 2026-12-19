@@ -591,7 +591,7 @@ def _without_content(result, status: HTTPStatus, converters):
 def _success_status(status) -> HTTPStatus:
     """*status* as a declarable success status, else ValueError."""
     status = HTTPStatus(status)
-    if not status.is_success:
+    if not 200 <= status < 300:
         raise ValueError(f'status declares a 2xx success status; got {status.value}')
     return status
 
