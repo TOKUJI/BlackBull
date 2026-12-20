@@ -14,7 +14,7 @@ _SPOOL_BYTES = 1 << 20
 
 class UploadFile:
     """A file part of a multipart form.  ``file`` is rewound and stays open
-    until the response is sent."""
+    until the handler's response is sent; an error handler sees it closed."""
     __slots__ = ('content_type', 'file', 'filename', 'size')
 
     def __init__(self, filename: str | None, content_type: str, size: int, file: BinaryIO):

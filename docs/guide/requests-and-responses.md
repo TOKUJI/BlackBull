@@ -438,8 +438,10 @@ async def create(form: Annotated[Report, Form(max_file_size=10 << 20)]):
   `content_type` (`text/plain` when the part sends none), `size` and `file`,
   a binary file object at its start.  Past 1 MiB a file is kept on disk.
   `filename` is whatever the client sent: never use it as a path.
-- **Every file is closed once the response is sent**, whatever the outcome.
-  Copy what must outlive the request before then.
+- **Every file is closed once the handler's response is sent, or as soon as
+  binding or the handler fails**, so an error handler such as
+  `on_error(422)` sees it closed (`filename`, `content_type` and `size` stay
+  readable).  Copy what must outlive the request before then.
 - Text fields bind as in an urlencoded form, the last of a repeated name
   winning.  A list field collects every part of its name, and a file input
   left empty counts as absent.  Parts the model does not declare are skipped

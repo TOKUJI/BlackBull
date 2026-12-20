@@ -284,6 +284,20 @@ async def test_an_urlencoded_value_never_binds_to_an_upload_field():
     assert json.loads(response.body) == {'errors': {'attachment': 'must be a file'}}
 
 
+@pytest.mark.asyncio
+async def test_an_error_handler_sees_the_uploads_closed():
+    app = _app()
+
+    @app.on_error(422)
+    async def invalid(conn, receive, send):
+        upload = conn.state['error_exception'].values['attachment']
+        await send(json.dumps({'filename': upload.filename, 'closed': upload.file.closed}).encode(), 422, [])
+
+    response = await native.post(app, '/report', headers=MP, body=body(part(b'note', b'h'), DATA))
+    assert response.status == 422
+    assert json.loads(response.body) == {'filename': 'a.txt', 'closed': True}
+
+
 def test_importing_blackbull_loads_no_upload_machinery():
     probe = 'import sys, blackbull; print([m for m in ("tempfile", "python_multipart") if m in sys.modules])'
     out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True,
