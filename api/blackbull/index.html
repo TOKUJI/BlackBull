@@ -9235,7 +9235,7 @@ explicit <code>run(...)</code> argument overrides them.</p>
 
 
         <p>The application: a router, its error handlers, and the ASGI callable.</p>
-<p>Register routes with <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None, response_model=None)" href="app/#blackbull.app.BlackBull.route"><code>route</code></a>, or with <a class="autorefs autorefs-internal" title="group(middlewares=[])" href="app/#blackbull.app.BlackBull.group"><code>group</code></a> when several
+<p>Register routes with <a class="autorefs autorefs-internal" title="route(methods=[HTTPMethod.GET], path='/', scheme=Scheme.http, functions=[], middlewares=[], name=None, accept_query=None, response_model=None, status=None)" href="app/#blackbull.app.BlackBull.route"><code>route</code></a>, or with <a class="autorefs autorefs-internal" title="group(middlewares=[])" href="app/#blackbull.app.BlackBull.group"><code>group</code></a> when several
 should share a middleware prefix; global middleware with <a class="autorefs autorefs-internal" title="use(mw)" href="app/#blackbull.app.BlackBull.use"><code>use</code></a>;
 lifecycle hooks with <a class="autorefs autorefs-internal" title="on_startup(fn)" href="app/#blackbull.app.BlackBull.on_startup"><code>on_startup</code></a>, <a class="autorefs autorefs-internal" title="on_shutdown(fn)" href="app/#blackbull.app.BlackBull.on_shutdown"><code>on_shutdown</code></a> and
 <a class="autorefs autorefs-internal" title="on_warmup(fn)" href="app/#blackbull.app.BlackBull.on_warmup"><code>on_warmup</code></a>.  <a class="autorefs autorefs-internal" title="run(certfile=None, keyfile=None, port=None, unix_path=None, inherited_fd=None, listeners=None, workers=None, max_connections=None, stream_queue_depth=None, ws_queue_depth=None, reload=None, reload_paths=None)" href="app/#blackbull.app.BlackBull.run"><code>run</code></a> serves the app on BlackBull's own server,
@@ -10124,7 +10124,7 @@ exchanges.</p>
 
 
 <h4 id="blackbull.BlackBull.route" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">functions</span><span class="o">=</span><span class="p">[],</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[],</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="n">HTTPMethod</span><span class="o">.</span><span class="n">GET</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">http</span><span class="p">,</span> <span class="n">functions</span><span class="o">=</span><span class="p">[],</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[],</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">accept_query</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">status</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#blackbull.BlackBull.route" class="headerlink" title="Permanent link">&para;</a></h4>
 
@@ -10148,6 +10148,9 @@ methods on the same route still receive the <code>Accept-Query</code> header.</p
 <p><code>response_model</code> (a dataclass, or a list of one) makes a simplified
 HTTP handler send only that model's fields and answer <code>500</code> for a
 result that does not fit; see the OpenAPI guide.</p>
+<p><code>status</code> (a 2xx status) is what a simplified HTTP handler's result is
+sent with, and what OpenAPI documents; a returned <code>Response</code> keeps its
+own status; see <em>Return value mapping</em> in Your First App.</p>
 
 
     </div>

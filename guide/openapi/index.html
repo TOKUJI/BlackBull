@@ -6244,7 +6244,11 @@ and the docs page.</p>
 </tr>
 <tr>
 <td><code>POST</code> / <code>PUT</code> / <code>PATCH</code> route</td>
-<td>A placeholder <code>requestBody: {type: object}</code> — replaced by a real schema when the handler is annotated with a dataclass (below)</td>
+<td>A placeholder <code>requestBody: {type: object}</code> when the handler may read the body — it takes <code>body</code>, a dataclass (real schema, below), <code>conn</code> or a <code>Depends</code> provider, or is a full <code>(conn, receive, send)</code> handler</td>
+</tr>
+<tr>
+<td><code>route(status=...)</code></td>
+<td>The success response's status code; <code>204</code>/<code>205</code> carry no <code>content</code> (see <a href="../../getting-started/first-app/#return-value-mapping">Return value mapping</a>)</td>
 </tr>
 </tbody>
 </table>
@@ -6539,11 +6543,11 @@ if you want one of those, parse the body yourself from a
 <li><strong>Tags / grouping.</strong>  Operations are flat under their path;
   tag-based grouping in Swagger UI requires manual annotation
   today.</li>
-<li><strong>Status-code variants.</strong>  Every operation emits <code>200: OK</code>, plus
-  <code>400</code> and <code>422</code> when it takes a dataclass body and <code>422</code> when a query
-  or path parameter carries a constraint.  Distinguishing <code>201 Created</code> for POST,
-  <code>204 No Content</code> for DELETE, etc. needs more cues than the
-  return annotation alone.</li>
+<li><strong>Status-code variants.</strong>  Every operation emits one success status
+  (<code>200</code> unless declared with <code>status=</code>), plus <code>400</code> and <code>422</code> when it
+  takes a dataclass body and <code>422</code> when a query or path parameter carries
+  a constraint.  A status chosen per request by returning a <code>Response</code> is
+  not documented.</li>
 </ul>
 <h2 id="next">Next<a class="headerlink" href="#next" title="Permanent link">&para;</a></h2>
 <ul>
