@@ -4,10 +4,11 @@
 ``float``, ``bool``, optionally ``| None``); ``Header`` and ``Query`` also read
 ``list[...]`` of one.  ``name`` is the name on the wire; omitted, it is the
 parameter name, with ``_`` read as ``-`` for a header.  ``Form`` reads an
-``application/x-www-form-urlencoded`` body into a dataclass.
+``application/x-www-form-urlencoded`` body into a dataclass, or a
+``multipart/form-data`` one when the dataclass has [`UploadFile`][] fields.
 """
 from collections.abc import Mapping
-from dataclasses import dataclass, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 import inspect
 import types
@@ -15,6 +16,7 @@ import warnings
 from typing import Annotated, Any, Callable, NamedTuple, get_args, get_origin, get_type_hints
 
 from .di import Depends
+from .multipart import _MultipartForm, UploadFile
 from .protocol.field_grammar import method_token_is_valid
 from .validation import (_QUERY_COERCERS, _checker, _param_constraints, _plan,
                          _unwrap_optional)
@@ -40,7 +42,11 @@ class Query:
 
 @dataclass(frozen=True, slots=True)
 class Form:
-    """The urlencoded form body, bound to the annotated dataclass."""
+    """The form body, bound to the annotated dataclass.  The limits apply to a
+    multipart form: past one the request is answered ``413``."""
+    max_parts: int = 1000
+    max_field_size: int = 1 << 20
+    max_file_size: int | None = None
 
 
 class _RequestParamSpec(NamedTuple):
@@ -67,6 +73,7 @@ class _ParamKind(Enum):
     HEADER = 'header'
     COOKIE = 'cookie'
     FORM = 'form'
+    MULTIPART = 'multipart'
 
 
 #: Recognised only on an *un*annotated parameter; ``ws: WebSocket`` works
@@ -91,7 +98,7 @@ def _annotations(fn, params) -> dict:
     return out
 
 
-_BODY_KINDS = (_ParamKind.BODY, _ParamKind.DATACLASS, _ParamKind.FORM)
+_BODY_KINDS = (_ParamKind.BODY, _ParamKind.DATACLASS, _ParamKind.FORM, _ParamKind.MULTIPART)
 _REQUEST_PARAM_KINDS = (_ParamKind.QUERY, _ParamKind.HEADER, _ParamKind.COOKIE)
 _CONSTRAINED_KINDS = _REQUEST_PARAM_KINDS + (_ParamKind.PATH,)
 _MARKER_KINDS = {Header: _ParamKind.HEADER, Cookie: _ParamKind.COOKIE,
@@ -139,7 +146,15 @@ def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool) -> 
             raise TypeError(f"{where}: Form() binds an HTTP form body to a dataclass")
         if default is not inspect.Parameter.empty:
             raise TypeError(f"{where}: a Form() parameter has no default")
-        return (name, kind, ann)
+        files = _upload_fields(ann)
+        if not files:
+            if marker != Form():
+                raise TypeError(f"{where}: Form() limits apply to a form with UploadFile fields")
+            return (name, kind, ann)
+        limits = (marker.max_parts, marker.max_field_size, marker.max_file_size)
+        if any(n is not None and (not isinstance(n, int) or n < 1) for n in limits):
+            raise TypeError(f"{where}: Form() limits are positive integers")
+        return (name, _ParamKind.MULTIPART, _MultipartForm(ann, files, *limits))
     many, target = _list_item(fn, name, _unwrap_optional(ann))
     coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
     if coercer is None or (many and kind is _ParamKind.COOKIE):
@@ -149,6 +164,21 @@ def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool) -> 
     if kind is _ParamKind.HEADER and not (key.isascii() and method_token_is_valid(key.encode('ascii'))):
         raise TypeError(f"{where}: {key!r} is not a header field name")
     return (name, kind, _request_param_spec(key, target, coercer, default, many))
+
+
+def _upload_fields(model: type) -> dict[str, bool]:
+    """``{field name: holds a list}`` for each UploadFile field of *model*."""
+    hints = get_type_hints(model, include_extras=True)
+    out = {}
+    for f in fields(model):
+        ann = hints.get(f.name, f.type)
+        while get_origin(ann := _unwrap_optional(ann)) is Annotated:
+            ann = get_args(ann)[0]
+        if ann is UploadFile:
+            out[f.name] = False
+        elif get_origin(ann) is list and get_args(ann) == (UploadFile,):
+            out[f.name] = True
+    return out
 
 
 @dataclass(frozen=True, slots=True)

@@ -20,6 +20,7 @@ from urllib.parse import unquote_plus
 import uuid as _uuid
 
 from .di import Depends, _replacement, _resolve_depends
+from .multipart import _closes_uploads
 from .params import (_BODY_KINDS, _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan,
                      _RequestParamSpec, _param_plan)
 from .errors import HTTPException
@@ -876,6 +877,10 @@ def _body_reader(entry, fn_name):
                                     'expected an application/x-www-form-urlencoded body')
             return _bind_model(model, await conn._urlencoded_form(), raw=None)
         return read_form
+    if kind is _ParamKind.MULTIPART:
+        async def read_multipart(conn):
+            return _bind_model(model.model, await model.read(conn), raw=None)
+        return read_multipart
     if kind is _DATACLASS or _is_body_dataclass_annotation(model):
         async def read_json(conn):
             return _decode_json_body(model, await conn.body(), fn_name)
@@ -955,6 +960,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
     fn_name = fn.__name__
     body_name = body[0] if body else None
     read_body = _body_reader(body, fn_name) if body else None
+    uploads = body is not None and body[1] is _ParamKind.MULTIPART
 
     send_result = _result_sender(status, response_model)
 
@@ -978,7 +984,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
             if not await send_result(result, conn, receive, send):
                 await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
             return None
-        return _wrapper
+        return _closes_uploads(_wrapper) if uploads else _wrapper
 
     teardown_scope = _teardown_scope(depends_plan)
 
@@ -1010,7 +1016,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
         return None
 
-    return _depends_wrapper
+    return _closes_uploads(_depends_wrapper) if uploads else _depends_wrapper
 
 
 QUERY: str = 'QUERY'

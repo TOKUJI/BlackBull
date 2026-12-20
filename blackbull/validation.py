@@ -14,6 +14,7 @@ from typing import Annotated, Any, Union, get_args, get_origin
 
 from .env import get_settings
 from .errors import HTTPException
+from .multipart import UploadFile
 
 
 class ValidationError(HTTPException):
@@ -251,6 +252,10 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
             return _INVALID
         return checked
 
+    if ann is UploadFile or (form and get_origin(ann) is list and get_args(ann) == (UploadFile,)):
+        if not form:
+            raise TypeError('an UploadFile is read by Form()')
+        return _pass
     scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable
     if scalar is not None:
         return scalar

@@ -134,6 +134,9 @@ grpc-interop = [
 # Signature verification for blackbull.middleware.BearerAuth.
 jwt = ["cryptography"]
 
+# multipart/form-data uploads through Form() (blackbull.UploadFile fields).
+multipart = ["python-multipart>=0.0.27"]
+
 testing = [
     "pytest",
     "pytest-asyncio",
@@ -157,6 +160,8 @@ testing = [
     "python-dotenv",
     # Exercises BearerAuth (blackbull[jwt]).
     "cryptography",
+    # Exercises Form() uploads (blackbull[multipart]).
+    "python-multipart>=0.0.27",
     # Validates the generated OpenAPI 3.1 documents against the upstream
     # schema in tests/unit/test_openapi.py — proves the spec we emit is
     # consumable by the wider OpenAPI ecosystem.

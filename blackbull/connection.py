@@ -489,8 +489,8 @@ class Connection:
         Reads the body through [`body`][], so a later [`json`][] /
         [`text`][] call reuses the cached bytes.  On a non-form
         ``Content-Type`` (or no body) it returns ``{}`` rather than raising,
-        and does not touch the body.  Multipart uploads are out of scope — use
-        [`stream`][] and parse them manually.
+        and does not touch the body.  For multipart uploads declare a
+        ``Form()`` dataclass with [`UploadFile`][blackbull.UploadFile] fields.
         """
         if self._form is None:
             if _is_urlencoded(self.headers):

@@ -376,9 +376,8 @@ and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
 `422` with `{"errors": {...}}`.
 
-Multipart file uploads (`multipart/form-data`) are not yet
-supported by a built-in helper.  Use the `python-multipart`
-package to parse the body manually.
+`conn.form()` reads urlencoded bodies only; for file uploads declare a
+[`Form()` dataclass with `UploadFile` fields](#file-uploads).
 
 ## Headers, cookies and forms as parameters
 
@@ -405,11 +404,49 @@ async def login(form: Annotated[Login, Form()],
   for a constraint are as for [query parameters](#query-parameters).
   When wire names collide, constraint errors include the source
   (e.g. `header.key` and `query.key`). WebSocket handlers also accept these sources.
-- **`Form()`** binds the body as `await conn.form(Model)` does.  Another
-  `Content-Type` is answered `415` before the body is read.  It is HTTP only,
-  and a handler has at most one of `body`, a dataclass body or a form.
+- **`Form()`** binds the body as `await conn.form(Model)` does, or as a
+  [multipart upload](#file-uploads) when the model has `UploadFile` fields.
+  Another `Content-Type` is answered `415` before the body is read.  It is
+  HTTP only, and a handler has at most one of `body`, a dataclass body or a form.
 - OpenAPI lists each as `in: header` / `in: cookie`, and the form as an
-  `application/x-www-form-urlencoded` request body.
+  `application/x-www-form-urlencoded` or `multipart/form-data` request body.
+
+### File uploads
+
+A `Form()` dataclass with `UploadFile` fields reads a `multipart/form-data`
+body.  It needs the `multipart` extra (`pip install 'blackbull[multipart]'`);
+without it, registering the route raises `ImportError`.
+
+```python
+from dataclasses import dataclass, field
+from blackbull import Form, UploadFile
+
+@dataclass
+class Report:
+    note: str
+    attachment: UploadFile
+    extras: list[UploadFile] = field(default_factory=list)
+    cover: UploadFile | None = None
+
+@app.route(methods=['POST'], path='/reports')
+async def create(form: Annotated[Report, Form(max_file_size=10 << 20)]):
+    data = form.attachment.file.read()
+    ...
+```
+
+- `UploadFile` has `filename` (`None` when the part names none),
+  `content_type` (`text/plain` when the part sends none), `size` and `file`,
+  a binary file object at its start.  Past 1 MiB a file is kept on disk.
+- **Every file is closed once the response is sent**, whatever the outcome.
+  Copy what must outlive the request before then.
+- Text fields bind as in an urlencoded form, the last of a repeated name
+  winning.  A list field collects every part of its name, and a file input
+  left empty counts as absent.  Parts the model does not declare are skipped
+  unstored.
+- `Form(max_parts=1000, max_field_size=1 MiB, max_file_size=None)` bounds the
+  parts, each text field and each file; past one the request is answered `413`.
+  The whole body stays capped by `BB_MAX_BODY_SIZE`.  A malformed body, or
+  one cut off before its closing boundary, is answered `400`.
 
 ## Responses
 

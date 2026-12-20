@@ -45,6 +45,10 @@ metadata; reinstall an editable checkout after changing that version.
 - `Header`, `Cookie`, `Query` and `Form` declare in `Annotated` where a
   simplified handler parameter comes from, and `list[T]` reads a repeated
   query key; OpenAPI describes each source (BLA-799).
+- A `Form()` dataclass with `UploadFile` fields reads a `multipart/form-data`
+  upload, with limits on parts, text fields and files (`413`), and closes every
+  file once the response is sent; the new `multipart` extra provides
+  python-multipart (BLA-801).
 
 ### Changed
 

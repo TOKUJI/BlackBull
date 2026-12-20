@@ -16,6 +16,7 @@ from http import HTTPMethod, HTTPStatus
 from typing import Any
 
 from .extension import Extension
+from .multipart import UploadFile
 from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 from .params import _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan
 from .validation import _constraints, _input_fields
@@ -109,6 +110,7 @@ _PRIMITIVE_SCHEMAS: dict[type, dict] = {
     float: {'type': 'number'},
     bool:  {'type': 'boolean'},
     bytes: {'type': 'string', 'format': 'binary'},
+    UploadFile: {'type': 'string', 'contentMediaType': 'application/octet-stream'},
 }
 
 
@@ -264,6 +266,10 @@ def _request_body(plan: _ParamPlan | None) -> tuple[dict | None, dict]:
         if kind is _ParamKind.FORM:
             return {'content': {'application/x-www-form-urlencoded': {'schema': _form_schema(ann)}}}, {
                 '415': {'description': 'Not an urlencoded form'}, '422': _VALIDATION_RESPONSE}
+        if kind is _ParamKind.MULTIPART:
+            return {'content': {'multipart/form-data': {'schema': _form_schema(ann.model)}}}, {
+                '400': {'description': 'Malformed multipart body'}, '413': {'description': 'A part over its limit'},
+                '415': {'description': 'Not a multipart form'}, '422': _VALIDATION_RESPONSE}
         if kind is _ParamKind.BODY or kind is _ParamKind.DATACLASS:
             if not dataclasses.is_dataclass(ann):
                 return placeholder, {}
