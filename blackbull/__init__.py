@@ -22,6 +22,7 @@ from .deprecations import BlackBullDeprecationWarning, _warn_deprecated
 from .app import BlackBull, serve
 from .asgi_app import ASGIApp
 from .di import Depends
+from .multipart import UploadFile
 from .params import Cookie, Form, Header, Query
 from .router import RouteInfo, HTTPException, UnprocessableQuery, QUERY
 from .validation import ValidationError
@@ -56,7 +57,7 @@ __all__ = [
     # request side
     'Connection', 'Headers', 'read_body', 'read_json', 'read_text',
     'parse_cookies', 'cookies_from_headers', 'ClientDisconnected',
-    'Header', 'Cookie', 'Query', 'Form',
+    'Header', 'Cookie', 'Query', 'Form', 'UploadFile',
     # response side
     'Response', 'JSONResponse', 'RedirectResponse', 'StreamingResponse',
     'EventSourceResponse', 'WebSocketResponse', 'cookie_header',

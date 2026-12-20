@@ -1,8 +1,11 @@
 """Small primitives shared by resource-owning cleanup paths."""
 import asyncio
+from typing import TypeVar
+
+_T = TypeVar('_T')
 
 
-async def wait_for_cleanup(completion: asyncio.Future[None]) -> None:
+async def wait_for_cleanup(completion: asyncio.Future[_T]) -> _T:
     """Defer caller cancellation until an owned cleanup finishes."""
     cancelled = None
     while not completion.done():
@@ -10,9 +13,10 @@ async def wait_for_cleanup(completion: asyncio.Future[None]) -> None:
             await asyncio.shield(completion)
         except asyncio.CancelledError as exc:
             cancelled = exc
-    completion.result()
+    result = completion.result()
     if cancelled is not None:
         raise cancelled
+    return result
 
 
 async def cancel_and_wait(*tasks: asyncio.Task) -> None:

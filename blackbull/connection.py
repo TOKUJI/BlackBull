@@ -428,6 +428,19 @@ class Connection:
         async for chunk in stream_body(self._receive):
             yield chunk
 
+    def _body_chunks(self) -> AsyncIterator[bytes]:
+        """The body as [`stream`][] yields it, or as [`body`][] buffered it."""
+        if self._body is None:
+            return self.stream()
+        return self._buffered_chunks()
+
+    async def _buffered_chunks(self) -> AsyncIterator[bytes]:
+        data = self._body
+        assert data is not None
+        block = 256 << 10
+        for offset in range(0, len(data), block):
+            yield data[offset:offset + block]
+
     async def json(self) -> Any:
         """Parse the cached body as JSON (``None`` on empty/invalid input)."""
         return _json_or_none(await self.body())
@@ -489,8 +502,8 @@ class Connection:
         Reads the body through [`body`][], so a later [`json`][] /
         [`text`][] call reuses the cached bytes.  On a non-form
         ``Content-Type`` (or no body) it returns ``{}`` rather than raising,
-        and does not touch the body.  Multipart uploads are out of scope — use
-        [`stream`][] and parse them manually.
+        and does not touch the body.  For multipart uploads declare a
+        ``Form()`` dataclass with [`UploadFile`][blackbull.UploadFile] fields.
         """
         if self._form is None:
             if _is_urlencoded(self.headers):

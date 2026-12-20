@@ -14,6 +14,7 @@ from typing import Annotated, Any, Union, get_args, get_origin
 
 from .env import get_settings
 from .errors import HTTPException
+from .multipart import UploadFile
 
 
 class ValidationError(HTTPException):
@@ -217,6 +218,29 @@ def _pass(value, path, errors):
     return value
 
 
+def _upload_kind(ann) -> bool | None:
+    """True for multiple uploads, False for one, None for other fields."""
+    if ann is UploadFile:
+        return False
+    if get_origin(ann) is list and get_args(ann) == (UploadFile,):
+        return True
+    return None
+
+
+def _upload(value, path, errors):
+    if type(value) is UploadFile:
+        return value
+    errors[path] = 'must be a file'
+    return _INVALID
+
+
+def _uploads(value, path, errors):
+    if type(value) is list and all(type(v) is UploadFile for v in value):
+        return value
+    errors[path] = 'must be files'
+    return _INVALID
+
+
 _MESSAGES = {str: 'must be a string', int: 'must be an integer',
              float: 'must be a number', bool: 'must be a boolean'}
 # {from a form: {annotation: convert}}
@@ -251,6 +275,11 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
             return _INVALID
         return checked
 
+    many = _upload_kind(ann)
+    if many is not None:
+        if not form:
+            raise TypeError('an UploadFile is read by Form()')
+        return _uploads if many else _upload
     scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable
     if scalar is not None:
         return scalar
@@ -342,6 +371,7 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
 
 @dataclasses.dataclass(slots=True)
 class _Plan:
+    uploads: dict[str, bool] | None = None
     names: frozenset = frozenset()
     # (name, convert, required, value when a form omits it)
     fields: tuple = ()
@@ -380,6 +410,14 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
         except TypeError as exc:
             raise TypeError(f'{cls.__name__}.{f.name}: {exc}') from exc
         fields.append((f.name, convert, required, absent))
+        if form:
+            while get_origin(base := _unwrap_optional(base)) is Annotated:
+                base = get_args(base)[0]
+            many = _upload_kind(base)
+            if many is not None:
+                if plan.uploads is None:
+                    plan.uploads = {}
+                plan.uploads[f.name] = many
     plan.names = frozenset(f[0] for f in fields)
     plan.fields = tuple(fields)
     if plan.resolved:

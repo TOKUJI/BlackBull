@@ -4,7 +4,8 @@
 ``float``, ``bool``, optionally ``| None``); ``Header`` and ``Query`` also read
 ``list[...]`` of one.  ``name`` is the name on the wire; omitted, it is the
 parameter name, with ``_`` read as ``-`` for a header.  ``Form`` reads an
-``application/x-www-form-urlencoded`` body into a dataclass.
+``application/x-www-form-urlencoded`` body into a dataclass, or a
+``multipart/form-data`` one for direct uploads or models with [`UploadFile`][blackbull.UploadFile] fields.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass
@@ -15,8 +16,9 @@ import warnings
 from typing import Annotated, Any, Callable, NamedTuple, get_args, get_origin, get_type_hints
 
 from .di import Depends
+from .multipart import _MultipartForm
 from .protocol.field_grammar import method_token_is_valid
-from .validation import (_QUERY_COERCERS, _checker, _param_constraints, _plan,
+from .validation import (_QUERY_COERCERS, _checker, _upload_kind, _param_constraints, _plan,
                          _unwrap_optional)
 
 
@@ -40,7 +42,11 @@ class Query:
 
 @dataclass(frozen=True, slots=True)
 class Form:
-    """The urlencoded form body, bound to the annotated dataclass."""
+    """The form body, bound to the annotated dataclass.  The limits apply to a
+    multipart form: past one the request is answered ``413``."""
+    max_parts: int = 1000
+    max_field_size: int = 1 << 20
+    max_file_size: int | None = None
 
 
 class _RequestParamSpec(NamedTuple):
@@ -67,6 +73,7 @@ class _ParamKind(Enum):
     HEADER = 'header'
     COOKIE = 'cookie'
     FORM = 'form'
+    MULTIPART = 'multipart'
 
 
 #: Recognised only on an *un*annotated parameter; ``ws: WebSocket`` works
@@ -91,7 +98,7 @@ def _annotations(fn, params) -> dict:
     return out
 
 
-_BODY_KINDS = (_ParamKind.BODY, _ParamKind.DATACLASS, _ParamKind.FORM)
+_BODY_KINDS = (_ParamKind.BODY, _ParamKind.DATACLASS, _ParamKind.FORM, _ParamKind.MULTIPART)
 _REQUEST_PARAM_KINDS = (_ParamKind.QUERY, _ParamKind.HEADER, _ParamKind.COOKIE)
 _CONSTRAINED_KINDS = _REQUEST_PARAM_KINDS + (_ParamKind.PATH,)
 _MARKER_KINDS = {Header: _ParamKind.HEADER, Cookie: _ParamKind.COOKIE,
@@ -130,16 +137,33 @@ def _request_param_spec(key: str, target, coercer, default, many: bool) -> _Requ
                              default=None if required else default, many=many)
 
 
-def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool) -> tuple:
+def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool, annotated) -> tuple:
     """The plan entry of a parameter whose ``Annotated`` names its source."""
     kind = _MARKER_KINDS[type(marker)]
     where = f"handler {fn.__name__!r}: parameter {name!r}"
     if kind is _ParamKind.FORM:
-        if websocket or not (isinstance(ann, type) and is_dataclass(ann)):
-            raise TypeError(f"{where}: Form() binds an HTTP form body to a dataclass")
-        if default is not inspect.Parameter.empty:
-            raise TypeError(f"{where}: a Form() parameter has no default")
-        return (name, kind, ann)
+        if websocket or default is not inspect.Parameter.empty:
+            raise TypeError(f"{where}: Form() requires an HTTP body without a default")
+        many = _upload_kind(ann)
+        if many is not None:
+            model, files, texts = None, {name: many}, frozenset()
+        elif isinstance(ann, type) and is_dataclass(ann):
+            model = ann
+            plan = _plan(model, True)
+            files = plan.uploads
+            if not files:
+                if marker != Form():
+                    raise TypeError(f"{where}: Form() limits apply to a form with UploadFile fields")
+                return (name, kind, ann)
+            texts = plan.names.difference(files)
+        else:
+            raise TypeError(f"{where}: Form() expects a dataclass, UploadFile or list[UploadFile]")
+        limits = (marker.max_parts, marker.max_field_size, marker.max_file_size)
+        checked = limits[:2] if marker.max_file_size is None else limits
+        if any(type(n) is not int or n < 1 for n in checked):
+            raise TypeError(f"{where}: Form() limits are positive integers")
+        return (name, _ParamKind.MULTIPART, _MultipartForm(model, files, texts, *limits,
+                                                           constraints=_param_constraints(annotated)))
     many, target = _list_item(fn, name, _unwrap_optional(ann))
     coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
     if coercer is None or (many and kind is _ParamKind.COOKIE):
@@ -184,12 +208,14 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
         default = p.default
         is_dep = isinstance(default, Depends)
         bare = ann is inspect.Parameter.empty
+        if marker is None and not is_dep and _upload_kind(ann) is not None:
+            marker = Form()
         if marker is not None:
             if is_dep or name in path_param_names:
                 raise TypeError(f"{what} {fn.__name__!r}: parameter {name!r} declares "
                                 f"{marker!r}, so it can be neither a path param "
                                 f"nor a Depends(...).")
-            plan.append(_plan_marked_param(fn, name, ann, default, marker, websocket))
+            plan.append(_plan_marked_param(fn, name, ann, default, marker, websocket, extras[name]))
             continue
         if websocket:
             if ann is _WS or (bare and name in _WS_PARAM_NAMES):
@@ -286,10 +312,10 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
         raise TypeError(
             f"Simplified handler {fn.__name__!r}: more than one parameter would "
             f"consume the request body.  Pick one of 'body', a dataclass-typed "
-            f"parameter or a Form.")
+            f"parameter, an upload or a Form.")
     for _, kind, ann in plan:
-        if kind in _BODY_KINDS and is_dataclass(ann):
-            _plan(ann, kind is _ParamKind.FORM)
+        if kind in (_ParamKind.BODY, _ParamKind.DATACLASS) and is_dataclass(ann):
+            _plan(ann, False)
     names = (name for name, kind, _ in plan if kind in _CONSTRAINED_KINDS)
     constraints = _parameter_constraints(fn, names, params, extras)
     return _ParamPlan(tuple(plan), types.MappingProxyType(constraints))
