@@ -46,6 +46,12 @@ def _app():
                   name: Annotated[str, Header('X-Name'), MinLen(2)]):
         return {'via': via, 'name': name}
 
+    @app.route(path='/outer-optional')
+    async def outer_optional(session: Annotated[str, Cookie()] | None = None,
+                             tenant: Annotated[str, Header('X-Tenant')] | None = None,
+                             ids: Annotated[list[int], Query('i')] | None = None):
+        return {'session': session, 'tenant': tenant, 'ids': ids}
+
     @app.route(path='/renamed')
     async def renamed(n: Annotated[int, Query('page-no'), Ge(1)]):
         return {'n': n}
@@ -84,6 +90,9 @@ SENT = [
     ('GET', '/via', [(b'via', b'a,, b'), (b'via', b'c'), (b'x-name', b'ok')], b'', 200,
      {'via': ['a', 'b', 'c'], 'name': 'ok'}),
     ('GET', '/via', [(b'via', b'a'), (b'x-name', b'k')], b'', 422, {'errors': {'X-Name': 'length must be at least 2'}}),
+    ('GET', '/outer-optional?i=1&i=2&session=q', TENANT + [(b'cookie', b'session=c')], b'', 200,
+     {'session': 'c', 'tenant': 't1', 'ids': [1, 2]}),
+    ('GET', '/outer-optional', [], b'', 200, {'session': None, 'tenant': None, 'ids': None}),
     ('GET', '/renamed?page-no=0', [], b'', 422, None),
     ('GET', '/renamed', [], b'', 400, None),
     ('POST', '/login', FORM + TENANT, b'user=a&age=3&user=b', 200,
@@ -154,7 +163,21 @@ async def _two_bodies(body: bytes, form: Annotated[Login, Form()]): ...
 async def _list_of_dicts(q: list[dict]): ...
 async def _form_on_websocket(ws: WebSocket, form: Annotated[Login, Form()]): ...
 async def _item_constraint(ids: list[Annotated[int, Ge(1)]]): ...
-async def _marked_item_constraint(ids: Annotated[list[Annotated[int, Ge(1)]], Header()]): ...
+async def _marked_item_constraint(ids: Annotated[list[Annotated[int, Ge(1)]], Header()] | None = None): ...
+async def _same_query_key(a: Annotated[int, Query('x')] = 1, b: Annotated[int, Query('x')] = 2): ...
+async def _query_key_shadows_name(b: int = 0, a: Annotated[int, Query('b')] = 1): ...
+async def _same_header(a: Annotated[str, Header('X-A')], b: Annotated[str, Header('x-a')]): ...
+async def _same_cookie(a: Annotated[str, Cookie('s')], s: Annotated[str, Cookie()]): ...
+
+
+def _provided():
+    return [1]
+
+
+def test_a_dependency_is_not_a_request_input():
+    @BlackBull().route(path='/d')
+    async def d(ids: list[Annotated[int, Ge(1)]] = Depends(_provided)):
+        return ids
 
 
 @pytest.mark.parametrize(('fn', 'kwargs'), [
@@ -167,8 +190,13 @@ async def _marked_item_constraint(ids: Annotated[list[Annotated[int, Ge(1)]], He
     (_form_on_websocket, {'scheme': Scheme.websocket}),
     (_item_constraint, {}),
     (_marked_item_constraint, {}),
+    (_same_query_key, {}),
+    (_query_key_shadows_name, {}),
+    (_same_header, {}),
+    (_same_cookie, {}),
 ], ids=['form-not-dataclass', 'cookie-list', 'marker-and-depends', 'marker-on-path',
-        'two-bodies', 'list-of-dicts', 'form-on-websocket', 'item-constraint', 'marked-item-constraint'])
+        'two-bodies', 'list-of-dicts', 'form-on-websocket', 'item-constraint', 'marked-item-constraint',
+        'same-query-key', 'query-key-shadows-name', 'same-header', 'same-cookie'])
 def test_a_declaration_that_cannot_hold_is_refused_at_registration(fn, kwargs):
     with pytest.raises(TypeError):
         _register(BlackBull(), fn, **kwargs)

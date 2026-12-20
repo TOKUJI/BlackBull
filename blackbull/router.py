@@ -804,20 +804,17 @@ def _annotations(fn, params, include_extras: bool = False) -> dict:
 
 
 _BODY_KINDS = (_ParamKind.BODY, _ParamKind.DATACLASS, _ParamKind.FORM)
-_CONSTRAINED_KINDS = (_ParamKind.QUERY, _ParamKind.PATH, _ParamKind.HEADER, _ParamKind.COOKIE)
+_WIRE_KINDS = (_ParamKind.QUERY, _ParamKind.HEADER, _ParamKind.COOKIE)
+_CONSTRAINED_KINDS = _WIRE_KINDS + (_ParamKind.PATH,)
 _MARKER_KINDS = {Header: _ParamKind.HEADER, Cookie: _ParamKind.COOKIE,
                  Query: _ParamKind.QUERY, Form: _ParamKind.FORM}
 
 
-def _markers(fn, params) -> dict:
-    """``{parameter: marker}`` for each parameter whose ``Annotated`` names a
-    source; TypeError for ``Annotated`` on a list item, which no binder checks."""
+def _markers(fn, extras: dict) -> dict:
+    """``{parameter: marker}`` for each parameter whose ``Annotated`` names a source."""
     out = {}
-    for name, ann in _annotations(fn, params, include_extras=True).items():
-        base = _unwrap_optional(get_args(ann)[0] if get_origin(ann) is Annotated else ann)
-        if get_origin(base) is list and any(get_origin(a) is Annotated for a in get_args(base)):
-            raise TypeError(f"handler {fn.__name__!r}: parameter {name!r} annotates a list "
-                            f"item; constrain the list itself (MinLen/MaxLen)")
+    for name, ann in extras.items():
+        ann = _unwrap_optional(ann)
         if get_origin(ann) is not Annotated:
             continue
         found = [m for m in get_args(ann)[1:] if type(m) in _MARKER_KINDS]
@@ -829,12 +826,19 @@ def _markers(fn, params) -> dict:
     return out
 
 
-def _list_item(target) -> tuple[bool, Any]:
-    """``(True, item)`` for ``list[item]``, else ``(False, target)``."""
-    if get_origin(target) is list:
-        args = get_args(target)
-        return True, args[0] if len(args) == 1 else None
-    return False, target
+def _list_item(fn, name: str, target, extra) -> tuple[bool, Any]:
+    """``(True, item)`` for ``list[item]``, else ``(False, target)``; *extra* is
+    the annotation with its ``Annotated`` metadata, which no binder checks on an item."""
+    if get_origin(target) is not list:
+        return False, target
+    extra = _unwrap_optional(extra)
+    if get_origin(extra) is Annotated:
+        extra = _unwrap_optional(get_args(extra)[0])
+    if any(get_origin(a) is Annotated for a in get_args(extra)):
+        raise TypeError(f"handler {fn.__name__!r}: parameter {name!r} annotates a list "
+                        f"item; constrain the list itself (MinLen/MaxLen)")
+    args = get_args(target)
+    return True, args[0] if len(args) == 1 else None
 
 
 def _field_spec(key: str, target, coercer, default, many: bool) -> _FieldSpec:
@@ -843,7 +847,7 @@ def _field_spec(key: str, target, coercer, default, many: bool) -> _FieldSpec:
                       default=None if required else default, many=many)
 
 
-def _marked(fn, name: str, ann, default, marker, websocket: bool) -> tuple:
+def _marked(fn, name: str, ann, extra, default, marker, websocket: bool) -> tuple:
     """The plan entry of a parameter whose ``Annotated`` names its source."""
     kind = _MARKER_KINDS[type(marker)]
     where = f"handler {fn.__name__!r}: parameter {name!r}"
@@ -853,7 +857,7 @@ def _marked(fn, name: str, ann, default, marker, websocket: bool) -> tuple:
         if default is not inspect.Parameter.empty:
             raise TypeError(f"{where}: a Form() parameter has no default")
         return (name, kind, ann)
-    many, target = _list_item(_unwrap_optional(ann))
+    many, target = _list_item(fn, name, _unwrap_optional(ann), extra)
     coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
     if coercer is None or (many and kind is _ParamKind.COOKIE):
         raise TypeError(f"{where}: {marker!r} reads str, int, float or bool"
@@ -881,7 +885,8 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
     what = 'WebSocket handler' if websocket else 'Simplified handler'
     params = inspect.signature(fn).parameters
     annotations = _annotations(fn, params)
-    markers = _markers(fn, params)
+    extras = _annotations(fn, params, include_extras=True)
+    markers = _markers(fn, extras)
 
     plan: list[tuple] = []
     for name, p in params.items():
@@ -894,7 +899,7 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                 raise TypeError(f"{what} {fn.__name__!r}: parameter {name!r} declares "
                                 f"{markers[name]!r}, so it can be neither a path param "
                                 f"nor a Depends(...).")
-            plan.append(_marked(fn, name, ann, default, markers[name], websocket))
+            plan.append(_marked(fn, name, ann, extras[name], default, markers[name], websocket))
             continue
         if websocket:
             if ann is _WS or (bare and name in _WS_PARAM_NAMES):
@@ -946,7 +951,7 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
             plan.append((name, _ParamKind.DATACLASS, ann))
         else:
             target = (None if websocket else str) if bare else _unwrap_optional(ann)
-            many, target = _list_item(target)
+            many, target = _list_item(fn, name, target, extras[name])
             coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
             if coercer is None:
                 if websocket:
@@ -972,6 +977,14 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"(optionally `| None`) or a list of one.")
             plan.append((name, _ParamKind.QUERY, _field_spec(name, target, coercer, default, many)))
 
+    read: dict = {}
+    for name, kind, payload in plan:
+        if kind in _WIRE_KINDS:
+            key = (kind, payload.name.lower() if kind is _ParamKind.HEADER else payload.name)
+            if key in read:
+                raise TypeError(f"{what} {fn.__name__!r}: parameters {read[key]!r} and "
+                                f"{name!r} both read {kind.value} {payload.name!r}")
+            read[key] = name
     if sum(1 for _, kind, _ in plan if kind in _BODY_KINDS) > 1:
         raise TypeError(
             f"Simplified handler {fn.__name__!r}: more than one parameter would "
@@ -1037,8 +1050,7 @@ def _binder(plan: tuple, has_query: bool, fn):
                         if kind is _QUERY)
     query_names = {spec.name: name for name, spec in query_specs}
     # A 422 names a parameter as the client sent it.
-    wire = {name: payload.name for name, kind, payload in plan
-            if kind in _CONSTRAINED_KINDS and kind is not _PATH}
+    wire = {name: payload.name for name, kind, payload in plan if kind in _WIRE_KINDS}
     # A non-ASCII parameter name keeps the full parser: its raw spelling is
     # ambiguous between latin-1 and UTF-8, and that is not the hot path.
     fast_query = bool(query_specs) and all(key.isascii() for key in query_names)

@@ -17,7 +17,7 @@ from typing import Any
 
 from .extension import Extension
 from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
-from .router import _parameter_constraints, _ParamKind
+from .router import _WIRE_KINDS, _parameter_constraints, _ParamKind
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
@@ -63,9 +63,6 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-_PARAMETER_IN = {_ParamKind.QUERY: 'query', _ParamKind.HEADER: 'header', _ParamKind.COOKIE: 'cookie'}
-
-
 def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[tuple[str, dict]]:
     """``(parameter, entry)`` for ``in: path``, then query, header and cookie.
 
@@ -82,9 +79,9 @@ def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[tuple[str, 
             schema = coerced[name]
         out.append((name, {'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)}))
     for name, kind, payload in plan:
-        if kind in _PARAMETER_IN:
+        if kind in _WIRE_KINDS:  # each kind's value is its OpenAPI ``in``
             schema = _type_to_schema(list[payload.type] if payload.many else payload.type)
-            out.append((name, {'name': payload.name, 'in': _PARAMETER_IN[kind],
+            out.append((name, {'name': payload.name, 'in': kind.value,
                                'required': payload.required, 'schema': schema}))
     return out
 
