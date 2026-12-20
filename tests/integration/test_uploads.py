@@ -7,14 +7,15 @@ import dataclasses
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from typing import Annotated
 
 import pytest
-from annotated_types import MinLen
+from annotated_types import Ge, MinLen
 from openapi_spec_validator import validate
 
-from blackbull import BlackBull, Depends, Form, UploadFile
+from blackbull import BlackBull, Connection, Depends, Form, UploadFile
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.openapi import generate_spec
 from blackbull.testing import native
@@ -251,6 +252,45 @@ async def test_an_upload_on_disk_is_released_whatever_the_outcome(path, tail, th
     assert all(f.file.closed for f in kept)
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='counts /proc/self/fd')
+@pytest.mark.asyncio
+async def test_a_replaced_upload_is_released_before_the_handler_runs():
+    app = BlackBull()
+    during = []
+
+    @app.route(methods=['POST'], path='/report')
+    async def report(form: Annotated[Report, Form()]):
+        during.append(_fds())
+        return form.attachment.filename
+
+    base = _fds()
+    response = await native.post(app, '/report', headers=MP, body=body(
+        part(b'note', b'hi'), part(b'attachment', ON_DISK, b'first'), part(b'attachment', ON_DISK, b'second')))
+    assert response.body == b'second'
+    assert during == [base + 1]
+
+
+@pytest.mark.asyncio
+async def test_an_urlencoded_value_never_binds_to_an_upload_field():
+    app = BlackBull()
+
+    @app.route(methods=['POST'], path='/')
+    async def by_hand(conn: Connection):
+        return {'note': (await conn.form(Report)).note}
+
+    response = await native.post(app, '/', headers={'content-type': 'application/x-www-form-urlencoded'},
+                                 body=b'note=hi&attachment=zzz')
+    assert response.status == 422
+    assert json.loads(response.body) == {'errors': {'attachment': 'must be a file'}}
+
+
+def test_importing_blackbull_loads_no_upload_machinery():
+    probe = 'import sys, blackbull; print([m for m in ("tempfile", "python_multipart") if m in sys.modules])'
+    out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True,
+                         timeout=60, check=True).stdout
+    assert out.strip() == '[]'
+
+
 def test_the_spec_describes_a_multipart_body():
     spec = generate_spec(_app())
     validate(spec)
@@ -273,13 +313,20 @@ class Plain:
     name: str
 
 
+@dataclasses.dataclass
+class ConstrainedUpload:
+    attachment: Annotated[UploadFile, Ge(1)]
+
+
 async def _limits_without_files(form: Annotated[Plain, Form(max_parts=3)]): ...
+async def _constrained_upload(form: Annotated[ConstrainedUpload, Form()]): ...
 async def _non_positive_limit(form: Annotated[Report, Form(max_parts=0)]): ...
 async def _json_body_with_file(body: Report): ...
 async def _unmarked_file(attachment: UploadFile): ...
 
 
-@pytest.mark.parametrize('fn', [_limits_without_files, _non_positive_limit, _json_body_with_file, _unmarked_file])
+@pytest.mark.parametrize('fn', [_limits_without_files, _constrained_upload, _non_positive_limit,
+                                _json_body_with_file, _unmarked_file])
 def test_an_upload_declaration_that_cannot_hold_is_refused_at_registration(fn):
     with pytest.raises(TypeError):
         _register(fn)

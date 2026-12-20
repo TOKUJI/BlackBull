@@ -428,6 +428,14 @@ class Connection:
         async for chunk in stream_body(self._receive):
             yield chunk
 
+    async def _body_chunks(self) -> AsyncIterator[bytes]:
+        """The body as [`stream`][] yields it, or as [`body`][] buffered it."""
+        if self._body is not None:
+            yield self._body
+        else:
+            async for chunk in self.stream():
+                yield chunk
+
     async def json(self) -> Any:
         """Parse the cached body as JSON (``None`` on empty/invalid input)."""
         return _json_or_none(await self.body())

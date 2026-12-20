@@ -1,9 +1,8 @@
 """``multipart/form-data`` bodies (RFC 7578) for a ``Form()`` dataclass with
 [`UploadFile`][] fields, parsed by python-multipart (``blackbull[multipart]``)."""
-import tempfile
 from contextvars import ContextVar
 from dataclasses import fields
-from functools import wraps
+from functools import partial, wraps
 from http import HTTPStatus
 from typing import BinaryIO
 
@@ -46,7 +45,7 @@ def _closes_uploads(wrapper):
 
 class _MultipartForm:
     """The registration-time plan of one multipart ``Form()`` parameter."""
-    __slots__ = ('_files', '_max_field_size', '_max_file_size', '_max_parts', '_mp', '_texts', 'model')
+    __slots__ = ('_files', '_max_field_size', '_max_file_size', '_max_parts', '_mp', '_spool', '_texts', 'model')
 
     def __init__(self, model: type, files: dict[str, bool], max_parts: int,
                  max_field_size: int, max_file_size: int | None):
@@ -62,6 +61,8 @@ class _MultipartForm:
         self._max_field_size = max_field_size
         self._max_file_size = max_file_size
         self._mp = multipart
+        import tempfile  # kept off `import blackbull`: it loads random
+        self._spool = partial(tempfile.SpooledTemporaryFile, max_size=_SPOOL_BYTES)
 
     async def read(self, conn) -> dict:
         """The declared fields of *conn*'s body: text as ``str`` (the last of a
@@ -76,11 +77,8 @@ class _MultipartForm:
         parts = _Parts(self, _OPENED.get())
         try:
             parser = mp.MultipartParser(boundary, parts.callbacks())
-            if conn._body is not None:   # buffered by an earlier body() call
-                parser.write(conn._body)
-            else:
-                async for chunk in conn.stream():
-                    parser.write(chunk)
+            async for chunk in conn._body_chunks():
+                parser.write(chunk)
             parser.finalize()
         except mp.FormParserError as exc:
             raise HTTPException(HTTPStatus.BAD_REQUEST, f'malformed multipart body: {exc}') from exc
@@ -138,7 +136,7 @@ class _Parts:
         filename = params.get(b'filename')
         self.filename = None if filename is None else filename.decode('utf-8', 'replace')
         if self.name in form._files:
-            self.sink = tempfile.SpooledTemporaryFile(max_size=_SPOOL_BYTES)  # noqa: SIM115 — closed by _closes_uploads
+            self.sink = form._spool()
             self.opened.append(self.sink)
             self.limit = form._max_file_size
         elif self.name in form._texts:
@@ -171,6 +169,9 @@ class _Parts:
         if self.form._files[self.name]:
             self.data.setdefault(self.name, []).append(upload)
         else:
+            replaced = self.data.get(self.name)
+            if replaced is not None:
+                replaced.file.close()
             self.data[self.name] = upload
 
     def on_end(self):

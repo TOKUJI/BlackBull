@@ -318,7 +318,9 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
             f"consume the request body.  Pick one of 'body', a dataclass-typed "
             f"parameter or a Form.")
     for _, kind, ann in plan:
-        if kind in _BODY_KINDS and is_dataclass(ann):
+        if kind is _ParamKind.MULTIPART:
+            _plan(ann.model, True)
+        elif kind in _BODY_KINDS and is_dataclass(ann):
             _plan(ann, kind is _ParamKind.FORM)
     names = (name for name, kind, _ in plan if kind in _CONSTRAINED_KINDS)
     constraints = _parameter_constraints(fn, names, params, extras)

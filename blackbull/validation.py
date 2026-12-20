@@ -218,6 +218,20 @@ def _pass(value, path, errors):
     return value
 
 
+def _upload(value, path, errors):
+    if type(value) is UploadFile:
+        return value
+    errors[path] = 'must be a file'
+    return _INVALID
+
+
+def _uploads(value, path, errors):
+    if type(value) is list and all(type(v) is UploadFile for v in value):
+        return value
+    errors[path] = 'must be files'
+    return _INVALID
+
+
 _MESSAGES = {str: 'must be a string', int: 'must be an integer',
              float: 'must be a number', bool: 'must be a boolean'}
 # {from a form: {annotation: convert}}
@@ -252,10 +266,12 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
             return _INVALID
         return checked
 
-    if ann is UploadFile or (form and get_origin(ann) is list and get_args(ann) == (UploadFile,)):
+    if ann is UploadFile:
         if not form:
             raise TypeError('an UploadFile is read by Form()')
-        return _pass
+        return _upload
+    if form and get_origin(ann) is list and get_args(ann) == (UploadFile,):
+        return _uploads
     scalar = _SCALARS[form].get(ann) if isinstance(ann, type) else None  # list[Annotated[...]] may be unhashable
     if scalar is not None:
         return scalar

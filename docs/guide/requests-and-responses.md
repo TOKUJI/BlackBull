@@ -437,6 +437,7 @@ async def create(form: Annotated[Report, Form(max_file_size=10 << 20)]):
 - `UploadFile` has `filename` (`None` when the part names none),
   `content_type` (`text/plain` when the part sends none), `size` and `file`,
   a binary file object at its start.  Past 1 MiB a file is kept on disk.
+  `filename` is whatever the client sent: never use it as a path.
 - **Every file is closed once the response is sent**, whatever the outcome.
   Copy what must outlive the request before then.
 - Text fields bind as in an urlencoded form, the last of a repeated name
@@ -445,7 +446,7 @@ async def create(form: Annotated[Report, Form(max_file_size=10 << 20)]):
   unstored.
 - `Form(max_parts=1000, max_field_size=1 MiB, max_file_size=None)` bounds the
   parts, each text field and each file; past one the request is answered `413`.
-  The whole body stays capped by `BB_MAX_BODY_SIZE`.  A malformed body, or
+  `BB_MAX_BODY_SIZE` caps the whole body.  A malformed body, or
   one cut off before its closing boundary, is answered `400`.
 
 ## Responses
