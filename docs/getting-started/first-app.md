@@ -137,10 +137,10 @@ What you return determines what BlackBull sends:
 
 To answer with another 2xx status, declare it on the route with
 `status=` (see `create_task` below); OpenAPI documents the same status.
-Every result above is then sent with that status, and `None` as an empty
-response.  A `204`/`205` route must return `None`.  A returned `Response`
-keeps its own status, so a handler that picks its status per request returns
-one.  Errors such as `HTTPException` are unaffected.
+`None` sends an empty response. For `204` and `205`, return `None`.
+An explicit `Response` or `StreamingResponse` overrides the declared status.
+With [`response_model`](../guide/openapi.md#limiting-a-response-response_model),
+the result must fit the model instead. Errors such as `HTTPException` are unaffected.
 
 For extra headers or streaming bodies, return a `Response` /
 `JSONResponse` / `StreamingResponse` explicitly.  See the

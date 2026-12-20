@@ -347,7 +347,7 @@ class UnprocessableQuery(ValidationError):
 _NO_PARAMS: Mapping[str, str] = types.MappingProxyType({})
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _RouteInfo:
     template: str
     handler: Callable
@@ -406,7 +406,10 @@ def _middleware_param(fn) -> str | None:
     Checks for 'call_next' first (Starlette/FastAPI convention), then falls
     back to 'inner' (legacy BlackBull convention) for backwards compatibility.
     """
-    params = inspect.signature(fn).parameters
+    return _middleware_name(inspect.signature(fn).parameters)
+
+
+def _middleware_name(params) -> str | None:
     if 'call_next' in params:
         return 'call_next'
     if 'inner' in params:
@@ -434,9 +437,9 @@ def _is_simplified_handler(fn) -> bool:
     Middlewares (call_next/inner) and variadic handlers (*args/**kwargs) are
     never considered simplified — they can already accept any arguments.
     """
-    if _middleware_param(fn) is not None:
-        return False
     params = inspect.signature(fn).parameters
+    if _middleware_name(params) is not None:
+        return False
     for p in params.values():
         if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             return False
@@ -489,61 +492,74 @@ def _lookup_mro(handlers: dict, target_type: type):
     return None
 
 
-async def _send_native(result, conn, receive, send) -> bool:
-    """Send a supported handler or converter result, returning whether it matched.
+_BODY_TYPES = (bytes, str)
 
-    None sends nothing. Streaming results own their start event; Response,
-    bytes, str and JSON-able dict/list/dataclass values use native responses.
-    False leaves unsupported values to the caller's converter/error path.
-    """
-    if result is None:
+
+def _native_sender(status):
+    code = status or HTTPStatus.OK
+
+    async def send_native(result, conn, receive, send):
+        if result is None:
+            if status is not None:
+                await send(_Response(b'', code))
+            return True
+        if isinstance(result, _Response):
+            await send(result)
+        elif isinstance(result, _BODY_TYPES):
+            await send(_Response(result, code))
+        elif isinstance(result, (dict, list)):
+            await send(_JSONResponse(_to_jsonable(result), code))
+        elif isinstance(result, _StreamingResponse):
+            await result(conn, receive, send)
+        elif inspect.isasyncgen(result):
+            await _StreamingResponse(result, status=code)(conn, receive, send)
+        elif dataclasses.is_dataclass(result) and not isinstance(result, type):
+            await send(_JSONResponse(dataclasses.asdict(result), code))
+        else:
+            return False
         return True
-    if isinstance(result, _Response):
-        await send(result)
-    elif isinstance(result, bytes):
-        await send(_Response(result))
-    elif isinstance(result, str):
-        await send(_Response(result.encode()))
-    elif isinstance(result, _StreamingResponse):
-        await result(conn, receive, send)
-    elif inspect.isasyncgen(result):
-        # Backpressure flows naturally: each ``await send()`` on a body event
-        # blocks on flow-control credit (HTTP/2) or drain (HTTP/1).
-        await _StreamingResponse(result)(conn, receive, send)
-    elif dataclasses.is_dataclass(result) and not isinstance(result, type):
-        # Dataclass instance → recurse so nested dataclasses serialise too.
-        await send(_JSONResponse(_to_jsonable(result)))
-    elif isinstance(result, (dict, list)):
-        await send(_JSONResponse(_to_jsonable(result)))
-    else:
-        return False
-    return True
+
+    return send_native
 
 
-async def _send_converted(value, conn, receive, send) -> None:
-    """Serialise a converter's output and send it.
-
-    A converter must return a *natively supported* sendable (see
-    [`_send_native`][]).  Anything else raises here — the intended loud
-    failure — rather than silently dropping the response.
-    """
-    if await _send_native(value, conn, receive, send):
-        return
-    raise _converter_error(value)
+_DEFAULT_SENDER = _native_sender(None)
 
 
-def _converter_error(value) -> TypeError:
-    return TypeError(
-        'a registered converter must return a Response, StreamingResponse, '
-        f'bytes, str, dict, list, dataclass, or None; got {type(value).__name__!r}')
+async def _send_no_content(status, result, conn, receive, send) -> bool:
+    if result is None:
+        await send(_Response(b'', status))
+        return True
+    if isinstance(result, (_Response, _StreamingResponse)):
+        return await _DEFAULT_SENDER(result, conn, receive, send)
+    raise TypeError(f'a {status.value} route returns None or a Response; '
+                    f'got {type(result).__name__!r}')
 
 
-async def _send_unsupported(result, conn, receive, send, converters, fn_name: str) -> None:
-    """Send what a registered converter makes of a result [`_send_native`][]
-    refused; raise TypeError when no converter matches."""
+def _result_sender(status, response_model):
+    if response_model is not None:
+        fit = _response_fitter(response_model)
+        code = status or HTTPStatus.OK
+
+        async def send_model(result, conn, receive, send):
+            await send(_JSONResponse(fit(result), code))
+            return True
+
+        return send_model
+    if status is None:
+        return _DEFAULT_SENDER
+    if status in NO_CONTENT_GENERATED_STATUSES:
+        return partial(_send_no_content, status)
+    return _native_sender(status)
+
+
+async def _send_unsupported(result, conn, receive, send, converters, fn_name: str, send_result) -> None:
     if converters and (conv := _lookup_mro(converters, type(result))) is not None:
-        await _send_converted(conv(result), conn, receive, send)
-        return
+        value = conv(result)
+        if await send_result(value, conn, receive, send):
+            return
+        raise TypeError(
+            'a registered converter must return a Response, StreamingResponse, '
+            f'bytes, str, dict, list, dataclass, or None; got {type(value).__name__!r}')
     raise TypeError(
         f"Simplified handler {fn_name!r} returned unsupported type "
         f"{type(result).__name__!r}.  Return a Response, str, bytes, "
@@ -552,43 +568,7 @@ async def _send_unsupported(result, conn, receive, send, converters, fn_name: st
     )
 
 
-def _with_status(result, status: HTTPStatus, converters):
-    """*result* as a response with the route's declared *status*; a Response
-    keeps its own.  An unsupported result is returned for the caller to refuse."""
-    if isinstance(result, (_Response, _StreamingResponse)):
-        return result
-    if isinstance(result, (dict, list)):
-        return _JSONResponse(_to_jsonable(result), status=status)
-    if isinstance(result, bytes):
-        return _Response(result, status=status)
-    if isinstance(result, str):
-        return _Response(result.encode(), status=status)
-    if result is None:
-        return _Response(b'', status=status)
-    if inspect.isasyncgen(result):
-        return _StreamingResponse(result, status=status)
-    if dataclasses.is_dataclass(result) and not isinstance(result, type):
-        return _JSONResponse(_to_jsonable(result), status=status)
-    if converters and (conv := _lookup_mro(converters, type(result))) is not None:
-        converted = conv(result)
-        response = _with_status(converted, status, None)
-        if response is converted and not isinstance(converted, (_Response, _StreamingResponse)):
-            raise _converter_error(converted)
-        return response
-    return result
-
-
-def _without_content(result, status: HTTPStatus, converters):
-    """[`_with_status`][] for a status that forbids content."""
-    if result is None:
-        return _Response(b'', status=status)
-    if isinstance(result, (_Response, _StreamingResponse)):
-        return result
-    raise TypeError(f'a {status.value} route returns None or a Response; '
-                    f'got {type(result).__name__!r}')
-
-
-def _success_status(status) -> HTTPStatus:
+def _validate_success_status(status) -> HTTPStatus:
     """*status* as a declarable success status, else ValueError."""
     status = HTTPStatus(status)
     if not 200 <= status < 300:
@@ -1135,24 +1115,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
 
-    if response_model is not None:
-        fit, handler, handler_is_async = _response_fitter(response_model), fn, is_async
-        respond = _JSONResponse if status is None else partial(_JSONResponse, status=status)
-
-        @wraps(handler)
-        async def fn(**kwargs):
-            result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
-            return respond(fit(result))
-        is_async = True
-    elif status is not None:
-        handler, handler_is_async = fn, is_async
-        shape = _without_content if status in NO_CONTENT_GENERATED_STATUSES else _with_status
-
-        @wraps(handler)
-        async def fn(**kwargs):
-            result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
-            return shape(result, status, converters)
-        is_async = True
+    send_result = _result_sender(status, response_model)
 
     if not depends_plan:
         @wraps(fn)
@@ -1171,8 +1134,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             else:
                 result = (await fn()) if is_async else fn()
-            if not await _send_native(result, conn, receive, send):
-                await _send_unsupported(result, conn, receive, send, converters, fn_name)
+            if not await send_result(result, conn, receive, send):
+                await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
             return None
         return _wrapper
 
@@ -1202,8 +1165,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
             # the client has the response (LIFO on the stack).
-            if not await _send_native(result, conn, receive, send):
-                await _send_unsupported(result, conn, receive, send, converters, fn_name)
+            if not await send_result(result, conn, receive, send):
+                await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
         return None
 
     return _depends_wrapper
@@ -1586,6 +1549,8 @@ class Router:
         See [`BlackBull.route`][BlackBull.route] for ``accept_query``.
         """
         logger.debug('Router.route_fn() is called.')
+        if status is not None:
+            status = _validate_success_status(status)
         scheme = _schemes(scheme)
         methods = _to_tuple(methods)
         for m in methods:
@@ -1613,17 +1578,16 @@ class Router:
     def _adapt(self, fn, path, scheme, response_model=None, status=None):
         """*fn* adapted to ``(conn, receive, send)`` when it is a simplified
         handler: as a WebSocket handler on a WebSocket-only route."""
-        if (response_model is not None or status is not None) and (
-                not _is_simplified_handler(fn) or _is_websocket_route(scheme)):
+        simplified = _is_simplified_handler(fn)
+        websocket = simplified and _is_websocket_route(scheme)
+        if (response_model is not None or status is not None) and (not simplified or websocket):
             raise TypeError('response_model and status apply only to a simplified HTTP handler')
-        if status is not None:
-            status = _success_status(status)
-            if response_model is not None and status in NO_CONTENT_GENERATED_STATUSES:
-                raise TypeError(f'a {status.value} route sends no content for response_model')
-        if not _is_simplified_handler(fn):
+        if response_model is not None and status in NO_CONTENT_GENERATED_STATUSES:
+            raise TypeError(f'a {status.value} route sends no content for response_model')
+        if not simplified:
             self.exposes_receive |= _scope_types(scheme)
             return fn
-        if _is_websocket_route(scheme):
+        if websocket:
             return _adapt_websocket_handler(fn, path, self._dependency_overrides)
         return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides,
                               status)
@@ -1632,7 +1596,7 @@ class Router:
                         name: str | None = None, original_handler=None,
                         accept_query: Iterable[str] | None = None,
                         response_model: Any = None,
-                        status: int | None = None):
+                        status: HTTPStatus | None = None):
         """Build a middleware chain from *functions* and register it.
 
         ``accept_query``'s hooks attach to the chain wrapper, not to the inner
@@ -1674,7 +1638,7 @@ class Router:
                       name: str | None,
                       methods: tuple, scheme: tuple | _AnyScheme,
                       response_model: Any = None,
-                      status: int | None = None) -> None:
+                      status: HTTPStatus | None = None) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1698,7 +1662,7 @@ class Router:
             name=name,
             explicit_param_specs=explicit_param_specs,
             response_model=response_model,
-            status=None if status is None else HTTPStatus(status),
+            status=status,
         )
         if name is not None:
             if name in self._named_routes:
@@ -1843,6 +1807,8 @@ class Router:
                 "Router is frozen — routes cannot be added after startup validation")
 
         if functions or middlewares:
+            if status is not None:
+                status = _validate_success_status(status)
             scheme = _schemes(scheme)
             methods = _to_tuple(methods)
 

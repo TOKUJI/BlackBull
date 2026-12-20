@@ -149,9 +149,11 @@ def test_http_route_metadata_is_read_only():
     async def item(n: int):
         return n
 
-    specs = next(router.http_routes()).param_specs
+    route = next(router.http_routes())
+    with pytest.raises(AttributeError):
+        route.status = 201
     with pytest.raises(TypeError):
-        specs['n'] = 'str'
+        route.param_specs['n'] = 'str'
 
 
 @pytest.mark.parametrize('scheme', ['http', 'https'])

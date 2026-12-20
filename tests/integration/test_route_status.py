@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 import pytest
 
-from blackbull import BlackBull, HTTPException, Response, WebSocket
+from blackbull import BlackBull, Depends, HTTPException, Response, StreamingResponse, WebSocket
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.openapi import generate_spec
 from blackbull.utils import Scheme
@@ -56,6 +56,14 @@ def _app():
     def text():
         return 'queued'
 
+    @app.route(path='/bytes', status=202)
+    async def binary():
+        return b'queued'
+
+    @app.route(path='/list', status=201)
+    async def items():
+        return [Accepted(1)]
+
     @app.route(path='/stream', status=HTTPStatus.ACCEPTED)
     async def stream():
         yield b'a'
@@ -89,6 +97,18 @@ def _app():
     async def body_on_204():
         return {'id': 3}
 
+    @app.route(path='/reset', status=205)
+    async def reset():
+        return None
+
+    @app.route(path='/override', status=204)
+    async def override():
+        return Response(b'changed', status=202)
+
+    @app.route(path='/invalid-model', response_model=Accepted, status=201)
+    async def invalid_model():
+        return Response(b'not projected', status=202)
+
     @app.route(methods=['POST'], path='/undeclared')
     async def undeclared(body: bytes):
         return body
@@ -100,11 +120,15 @@ SENT = {
     ('POST', '/accepted'): (201, b'{"id": 1}'),
     ('POST', '/model'): (201, b'{"id": 2}'),
     ('GET', '/text'): (202, b'queued'),
+    ('GET', '/bytes'): (202, b'queued'),
+    ('GET', '/list'): (201, b'[{"id": 1}]'),
     ('GET', '/stream'): (202, b'ab'),
     ('GET', '/converted'): (201, b'{"cents": 5}'),
     ('GET', '/explicit'): (303, b'seen'),
     ('DELETE', '/gone'): (204, b''),
     ('GET', '/empty'): (201, b''),
+    ('GET', '/reset'): (205, b''),
+    ('GET', '/override'): (202, b'changed'),
     ('HEAD', '/text'): (202, b''),
     ('HEAD', '/gone'): (204, b''),
     ('POST', '/undeclared'): (200, b'raw'),
@@ -123,8 +147,45 @@ async def test_the_declared_status_is_sent(client_cls):
                 assert b'content-length' not in response.headers
         refused = await client.request('GET', '/refused')
         assert refused.status == 409
-        for path in ('/body-on-204', '/converted-twice'):
+        for path in ('/body-on-204', '/converted-twice', '/invalid-model'):
             assert (await client.request('GET', path)).status == 500, path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('client_cls', [HTTP1Client, HTTP2Client])
+async def test_converter_and_dependency_lifetime(client_cls):
+    app = BlackBull()
+    events = []
+
+    async def resource():
+        try:
+            yield 7
+        finally:
+            events.append('closed')
+
+    async def chunks():
+        events.append('sent')
+        yield b'chunk'
+
+    def convert(value):
+        if value.cents == 0:
+            return None
+        if value.cents == 1:
+            return Accepted(1)
+        return StreamingResponse(chunks(), status=202)
+
+    app.register_converter(Money, convert)
+
+    @app.route(path='/amount/{n:int}', status=201)
+    async def amount(n: int, item=Depends(resource)):
+        return Money(n)
+
+    async with (served(app) as server,
+                client_cls('127.0.0.1', server.server.port) as client):
+        for n, expected in enumerate([(201, b''), (201, b'{"id": 1}'), (202, b'chunk')]):
+            response = await client.request('GET', f'/amount/{n}')
+            assert (response.status, response.body) == expected
+    assert events == ['closed', 'closed', 'sent', 'closed']
 
 
 def test_the_spec_describes_the_declared_status_and_only_a_read_body():
@@ -150,6 +211,7 @@ def test_the_spec_describes_the_declared_status_and_only_a_read_body():
     assert accepted['responses']['201']['content']['application/json']['schema']['title'] == 'Accepted'
     assert list(paths['/model']['post']['responses']) == ['201']
     assert paths['/gone']['delete']['responses'] == {'204': {'description': 'No Content'}}
+    assert paths['/reset']['get']['responses'] == {'205': {'description': 'Reset Content'}}
     assert paths['/text']['get']['responses'] == {'202': {'description': 'Accepted'}}
     order_body = paths['/order']['post']['requestBody']['content']['application/json']['schema']
     assert order_body['title'] == 'Order'
