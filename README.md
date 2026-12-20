@@ -53,7 +53,8 @@ Hello, world!
   routing, `Accept-Query` negotiation, and Content-Type
   enforcement, years before it reaches the standard library.
 - **Declare, don't plumb.** Handlers name what they need — path
-  params, query params, the body, a `Connection` view, a
+  params, query params, headers, cookies, the body, a form with file
+  uploads, a `Connection` view, a
   `WebSocket` on a websocket route, or a `Depends(get_db)` resource
   with teardown when the handler is done — and
   the router resolves it all when the route is *registered*.  The
