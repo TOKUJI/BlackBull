@@ -3909,6 +3909,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../api/blackbull/multipart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    multipart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../api/blackbull/native/" class="md-nav__link">
         
   
@@ -4001,10 +4029,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_26" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_27" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_26" id="__nav_5_4_1_26_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_27" id="__nav_5_4_1_27_label" tabindex="0">
             
   
   
@@ -4022,8 +4050,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_26_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_26">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_27_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_27">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -4420,10 +4448,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
             
   
   
@@ -4441,8 +4469,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_30">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_31">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -5343,10 +5371,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_32" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_32" id="__nav_5_4_1_32_label" tabindex="0">
             
   
   
@@ -5364,8 +5392,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_31">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_32_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_32">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -6272,7 +6300,7 @@ and the docs page.</p>
 </tr>
 <tr>
 <td><code>POST</code> / <code>PUT</code> / <code>PATCH</code> route</td>
-<td>A placeholder <code>requestBody: {type: object}</code> when the handler may read the body — it takes <code>body</code>, a dataclass (real schema, below), <code>conn</code> or a <code>Depends</code> provider, or is a full <code>(conn, receive, send)</code> handler.  A <code>Form()</code> parameter gives an <code>application/x-www-form-urlencoded</code> body instead.</td>
+<td>A placeholder <code>requestBody: {type: object}</code> when the handler may read the body — it takes <code>body</code>, a dataclass (real schema, below), <code>conn</code> or a <code>Depends</code> provider, or is a full <code>(conn, receive, send)</code> handler. Forms require a body. Direct uploads and forms with <code>UploadFile</code> fields use <code>multipart/form-data</code>; text-only forms use <code>application/x-www-form-urlencoded</code>.</td>
 </tr>
 <tr>
 <td><code>route(status=...)</code></td>

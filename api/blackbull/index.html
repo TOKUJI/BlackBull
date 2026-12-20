@@ -2838,6 +2838,34 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.UploadFile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UploadFile
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="UploadFile">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.UploadFile.chunks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        chunks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.ValidationError" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5337,6 +5365,34 @@
   
   
     <li class="md-nav__item">
+      <a href="multipart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    multipart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="native/" class="md-nav__link">
         
   
@@ -5429,10 +5485,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_26" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_27" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_26" id="__nav_5_4_1_26_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_27" id="__nav_5_4_1_27_label" tabindex="0">
             
   
   
@@ -5450,8 +5506,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_26_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_26">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_27_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_27">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -5848,10 +5904,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
             
   
   
@@ -5869,8 +5925,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_30">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_31">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -6771,10 +6827,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_32" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_32" id="__nav_5_4_1_32_label" tabindex="0">
             
   
   
@@ -6792,8 +6848,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_31">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_32_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_32">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -8619,6 +8675,34 @@
       
     </span>
   </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.UploadFile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        UploadFile
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="UploadFile">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.UploadFile.chunks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        chunks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -10995,12 +11079,8 @@ Anything else raises <a class="autorefs autorefs-internal" href="#blackbull.Vali
       async
   " href="connection/#blackbull.connection.Connection.text"><code>text</code></a> call reuses the cached bytes.  On a non-form
 <code>Content-Type</code> (or no body) it returns <code>{}</code> rather than raising,
-and does not touch the body.  Multipart uploads are out of scope — use
-<a class="autorefs autorefs-internal" title="stream()
-
-  
-      async
-  " href="connection/#blackbull.connection.Connection.stream"><code>stream</code></a> and parse them manually.</p>
+and does not touch the body.  For multipart uploads declare a
+<code>Form()</code> dataclass with <a class="autorefs autorefs-internal" href="#blackbull.UploadFile"><code>UploadFile</code></a> fields.</p>
 
 
     </div>
@@ -11387,7 +11467,8 @@ Defaults to text/event-stream and Cache-Control: no-cache; headers may override.
 
 
 
-        <p>The urlencoded form body, bound to the annotated dataclass.</p>
+        <p>The form body, bound to the annotated dataclass.  The limits apply to a
+multipart form: past one the request is answered <code>413</code>.</p>
 
 
 
@@ -12681,6 +12762,75 @@ It is answered like any <a class="autorefs autorefs-internal" href="#blackbull.V
 
 
 
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="blackbull.UploadFile" class="doc doc-heading">
+            <code>UploadFile</code>
+
+
+<a href="#blackbull.UploadFile" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+
+
+        <p>A file part of a multipart form.  <code>file</code> is rewound and stays open
+until the handler's response is sent; an error handler sees it closed.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.UploadFile.chunks" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">chunks</span><span class="p">(</span><span class="n">size</span><span class="o">=</span><span class="mi">65536</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.UploadFile.chunks" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Read from the current position in blocks of at most size bytes.</p>
+
+
+    </div>
+
+</div>
 
 
 

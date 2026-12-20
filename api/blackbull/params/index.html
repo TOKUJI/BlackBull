@@ -3778,6 +3778,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../multipart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    multipart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../native/" class="md-nav__link">
         
   
@@ -3978,10 +4006,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_26" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_27" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_26" id="__nav_5_4_1_26_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_27" id="__nav_5_4_1_27_label" tabindex="0">
             
   
   
@@ -3999,8 +4027,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_26_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_26">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_27_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_27">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -4397,10 +4425,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
             
   
   
@@ -4418,8 +4446,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_30">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_31">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -5320,10 +5348,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_32" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_32" id="__nav_5_4_1_32_label" tabindex="0">
             
   
   
@@ -5341,8 +5369,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_31">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_32_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_32">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -6178,7 +6206,8 @@
 <code>float</code>, <code>bool</code>, optionally <code>| None</code>); <code>Header</code> and <code>Query</code> also read
 <code>list[...]</code> of one.  <code>name</code> is the name on the wire; omitted, it is the
 parameter name, with <code>_</code> read as <code>-</code> for a header.  <code>Form</code> reads an
-<code>application/x-www-form-urlencoded</code> body into a dataclass.</p>
+<code>application/x-www-form-urlencoded</code> body into a dataclass, or a
+<code>multipart/form-data</code> one for direct uploads or models with <a class="autorefs autorefs-internal" href="../#blackbull.UploadFile"><code>UploadFile</code></a> fields.</p>
 
 
 
@@ -6268,7 +6297,8 @@ parameter name, with <code>_</code> read as <code>-</code> for a header.  <code>
 
 
 
-        <p>The urlencoded form body, bound to the annotated dataclass.</p>
+        <p>The form body, bound to the annotated dataclass.  The limits apply to a
+multipart form: past one the request is answered <code>413</code>.</p>
 
 
 
