@@ -262,12 +262,18 @@ def _request_body(plan: _ParamPlan | None) -> tuple[dict | None, dict]:
     if plan is None:
         return placeholder, {}
     reads = False
-    for _, kind, ann in plan:
+    for name, kind, ann in plan:
         if kind is _ParamKind.FORM:
-            return {'content': {'application/x-www-form-urlencoded': {'schema': _form_schema(ann)}}}, {
+            return {'required': True, 'content': {'application/x-www-form-urlencoded': {'schema': _form_schema(ann)}}}, {
                 '415': {'description': 'Not an urlencoded form'}, '422': _VALIDATION_RESPONSE}
         if kind is _ParamKind.MULTIPART:
-            return {'content': {'multipart/form-data': {'schema': _form_schema(ann.model)}}}, {
+            if ann.model is None:
+                item = _constrained(_type_to_schema(list[UploadFile] if ann.files[name] else UploadFile),
+                                    ann.constraints)
+                schema = {'type': 'object', 'properties': {name: item}, 'required': [name]}
+            else:
+                schema = _form_schema(ann.model)
+            return {'required': True, 'content': {'multipart/form-data': {'schema': schema}}}, {
                 '400': {'description': 'Malformed multipart body'}, '413': {'description': 'A part over its limit'},
                 '415': {'description': 'Not a multipart form'}, '422': _VALIDATION_RESPONSE}
         if kind is _ParamKind.BODY or kind is _ParamKind.DATACLASS:

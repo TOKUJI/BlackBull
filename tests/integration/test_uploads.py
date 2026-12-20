@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 from typing import Annotated
 
 import pytest
@@ -77,6 +79,16 @@ def _app():
     async def small(form: Annotated[Report, Form(max_parts=3, max_field_size=4, max_file_size=8)]):
         return {'size': form.attachment.size}
 
+    @app.route(methods=['POST'], path='/one')
+    async def one(attachment: UploadFile):
+        first = await attachment.read(1)
+        await attachment.seek(0)
+        return {'first': first.decode(), 'size': sum([len(c) async for c in attachment.chunks(2)])}
+
+    @app.route(methods=['POST'], path='/many')
+    async def many(photos: Annotated[list[UploadFile], Form(max_file_size=4), MinLen(2)]):
+        return {'names': [p.filename for p in photos]}
+
     return app
 
 
@@ -85,6 +97,13 @@ DATA_SEEN = {'filename': 'a.txt', 'type': 'text/plain', 'size': 4, 'sha': sha(b'
 BIG = bytes(range(256)) * 160   # 40 KiB: several HTTP/2 DATA frames
 
 SENT = [
+    ('/one', MP, body(DATA), 200, {'first': 'd', 'size': 4}),
+    ('/one', MP, body(part(b'other', b'x')), 422, {'errors': {'attachment': 'required'}}),
+    ('/many', MP, body(part(b'photos', b'1', b'a'), part(b'photos', b'2', b'b')), 200,
+     {'names': ['a', 'b']}),
+    ('/many', MP, body(part(b'photos', b'12345', b'a')), 413, None),
+    ('/many', MP, body(part(b'photos', b'1', b'a')), 422, {'errors': {'photos': 'length must be at least 2'}}),
+    ('/report', MP, body(part(b'note', b'hi', b'x.txt'), DATA), 422, None),
     ('/report', MP, body(part(b'note', b'hi'), DATA, part(b'pages', b'2')), 200,
      {'note': 'hi', 'pages': 2, 'attachment': DATA_SEEN}),
     # The last of a repeated field wins; undeclared parts are ignored.
@@ -167,6 +186,28 @@ async def test_an_upload_already_read_by_a_middleware_binds_the_same():
 
 
 ON_DISK = b'x' * (2 << 20)   # past the 1 MiB spool threshold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('client_cls', [HTTP1Client, HTTP2Client])
+async def test_large_upload_preserves_bytes_across_disk_batches(client_cls):
+    app = BlackBull()
+
+    @app.route(methods=['POST'], path='/')
+    async def upload(files: list[UploadFile]):
+        large, tail = files
+        digest = hashlib.sha256()
+        async for chunk in large.chunks():
+            digest.update(chunk)
+        return {'digest': digest.hexdigest(), 'tail': (await tail.read()).decode()}
+
+    data = BIG * 53
+    payload = body(part(b'files', data, b'large'), part(b'files', b'end', b'small'))
+    async with (served(app) as server,
+                client_cls('127.0.0.1', server.server.port) as client):
+        response = await client.request('POST', '/', headers=MP, body=payload)
+    assert response.status == 200
+    assert json.loads(response.body) == {'digest': sha(data), 'tail': 'end'}
 
 
 def _fds() -> int:
@@ -330,6 +371,15 @@ def test_the_spec_describes_a_multipart_body():
     spec = generate_spec(_app())
     validate(spec)
     report = spec['paths']['/report']['post']
+    assert report['requestBody']['required']
+    for path, key, kind in [('/one', 'attachment', 'string'), ('/many', 'photos', 'array')]:
+        request = spec['paths'][path]['post']['requestBody']
+        assert request['required']
+        obj = request['content']['multipart/form-data']['schema']
+        assert obj['required'] == [key]
+        assert obj['properties'][key]['type'] == kind
+        if key == 'photos':
+            assert obj['properties'][key]['minItems'] == 2
     schema = report['requestBody']['content']['multipart/form-data']['schema']
     assert schema['properties']['attachment'] == {'type': 'string', 'contentMediaType': 'application/octet-stream'}
     assert schema['required'] == ['note', 'attachment']
@@ -357,14 +407,76 @@ async def _limits_without_files(form: Annotated[Plain, Form(max_parts=3)]): ...
 async def _constrained_upload(form: Annotated[ConstrainedUpload, Form()]): ...
 async def _non_positive_limit(form: Annotated[Report, Form(max_parts=0)]): ...
 async def _json_body_with_file(body: Report): ...
-async def _unmarked_file(attachment: UploadFile): ...
+async def _two_files(first: UploadFile, second: UploadFile): ...
+async def _invalid_constraint(file: Annotated[UploadFile, Ge(1)]): ...
 
 
 @pytest.mark.parametrize('fn', [_limits_without_files, _constrained_upload, _non_positive_limit,
-                                _json_body_with_file, _unmarked_file])
+                                _json_body_with_file, _two_files, _invalid_constraint])
 def test_an_upload_declaration_that_cannot_hold_is_refused_at_registration(fn):
     with pytest.raises(TypeError):
         _register(fn)
+
+
+@pytest.mark.parametrize('opts', [{'max_parts': None}, {'max_field_size': None}, {'max_file_size': True}])
+def test_invalid_upload_limits(opts):
+    from beartype.roar import BeartypeCallHintParamViolation
+
+    with pytest.raises((TypeError, BeartypeCallHintParamViolation)):
+        async def upload(form: Annotated[Report, Form(**opts)]): ...
+        _register(upload)
+
+
+@pytest.mark.asyncio
+async def test_disk_upload_lives_through_dependency_teardown():
+    app = BlackBull()
+    files = []
+    events = []
+
+    async def dependency():
+        yield
+        events.append(files[0].file.closed)
+
+    @app.route(methods=['POST'], path='/')
+    async def upload(attachment: UploadFile, dep=Depends(dependency)):
+        files.append(attachment)
+        return str(sum([len(c) async for c in attachment.chunks()]))
+
+    result = await native.post(app, '/', headers=MP, body=body(part(b'attachment', ON_DISK, b'x')))
+    assert result.body == str(len(ON_DISK)).encode()
+    assert events == [False]
+    assert files[0].file.closed
+
+
+@pytest.mark.asyncio
+async def test_cancellation_waits_for_inflight_spool_write(monkeypatch):
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    resume = threading.Event()
+    files = []
+
+    class SlowFile(tempfile.SpooledTemporaryFile):
+        def write(self, data):
+            if len(data) > 1 << 20:
+                files.append(self)
+                loop.call_soon_threadsafe(writing.set)
+                assert resume.wait(5)
+                assert not self.closed
+            return super().write(data)
+
+    monkeypatch.setattr(tempfile, 'SpooledTemporaryFile', SlowFile)
+    task = asyncio.create_task(native.post(_app(), '/one', headers=MP,
+                                           body=body(part(b'attachment', ON_DISK, b'x'))))
+    try:
+        await asyncio.wait_for(writing.wait(), 3)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert files[0].closed
 
 
 def test_an_upload_form_needs_the_multipart_extra(monkeypatch):

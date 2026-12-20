@@ -20,12 +20,11 @@ from urllib.parse import unquote_plus
 import uuid as _uuid
 
 from .di import Depends, _replacement, _resolve_depends
-from .multipart import _closes_uploads
 from .params import (_BODY_KINDS, _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan,
                      _RequestParamSpec, _param_plan)
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int,
-                         _response_fitter, _tests)
+                         _checker, _response_fitter, _tests)
 from .connection import _is_urlencoded, refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -869,7 +868,7 @@ def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
 
 
 def _body_reader(entry, fn_name):
-    _, kind, model = entry
+    name, kind, model = entry
     if kind is _ParamKind.FORM:
         async def read_form(conn):
             if not _is_urlencoded(conn.headers):
@@ -878,8 +877,18 @@ def _body_reader(entry, fn_name):
             return _bind_model(model, await conn._urlencoded_form(), raw=None)
         return read_form
     if kind is _ParamKind.MULTIPART:
-        async def read_multipart(conn):
-            return _bind_model(model.model, await model.read(conn), raw=None)
+        form = model
+        check = _checker(form.constraints) if form.constraints else None
+
+        async def read_multipart(conn, stack):
+            data = await form.read(conn, stack)
+            if form.model is not None:
+                return _bind_model(form.model, data, raw=None)
+            if name not in data:
+                raise ValidationError({name: 'required'})
+            if check and (message := check(data[name])):
+                raise ValidationError({name: message}, data)
+            return data[name]
         return read_multipart
     if kind is _DATACLASS or _is_body_dataclass_annotation(model):
         async def read_json(conn):
@@ -948,9 +957,7 @@ async def _ws_reject(ws, detail: str) -> None:
 def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
                    overrides: dict | None = None, status: HTTPStatus | None = None,
                    plan: _ParamPlan | None = None):
-    """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
-    wrapper, which holds no dependency machinery and binds nothing for a
-    handler without parameters."""
+    """Only uploads and dependencies need a resource scope around the response."""
     if plan is None:
         plan = _param_plan(fn, _path_param_names(path), path=path)
 
@@ -964,7 +971,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
 
     send_result = _result_sender(status, response_model)
 
-    if not depends_plan:
+    if not depends_plan and not uploads:
         @wraps(fn)
         async def _wrapper(conn, receive, send):
             try:
@@ -984,12 +991,12 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
             if not await send_result(result, conn, receive, send):
                 await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
             return None
-        return _closes_uploads(_wrapper) if uploads else _wrapper
+        return _wrapper
 
-    teardown_scope = _teardown_scope(depends_plan)
+    teardown_scope = AsyncExitStack if uploads else _teardown_scope(depends_plan)
 
     @wraps(fn)
-    async def _depends_wrapper(conn, receive, send):
+    async def _resource_wrapper(conn, receive, send):
         try:
             conn = _conn_of(conn, receive)
         except FieldError:
@@ -1001,14 +1008,20 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 kwargs = bind(conn, None)
             except _Unbound as exc:
                 raise exc.http from exc.__cause__
-            if body_name is not None:
-                kwargs[body_name] = await read_body(conn) if read_body else await conn.body()
         if overrides:
             plan, scope = _overridden(depends_plan, overrides)
+            if uploads:
+                scope = AsyncExitStack
         else:
             plan, scope = depends_plan, teardown_scope
         async with scope() as stack:
-            kwargs = await _resolved(plan, kwargs, stack)
+            if body_name is not None:
+                if uploads:
+                    kwargs[body_name] = await read_body(conn, stack)
+                else:
+                    kwargs[body_name] = await read_body(conn) if read_body else await conn.body()
+            if plan:
+                kwargs = await _resolved(plan, kwargs, stack)
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
             # the client has the response (LIFO on the stack).
@@ -1016,7 +1029,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
         return None
 
-    return _closes_uploads(_depends_wrapper) if uploads else _depends_wrapper
+    return _resource_wrapper
 
 
 QUERY: str = 'QUERY'

@@ -376,8 +376,7 @@ and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
 `422` with `{"errors": {...}}`.
 
-`conn.form()` reads urlencoded bodies only; for file uploads declare a
-[`Form()` dataclass with `UploadFile` fields](#file-uploads).
+`conn.form()` reads urlencoded bodies only. See [file uploads](#file-uploads) for multipart.
 
 ## Headers, cookies and forms as parameters
 
@@ -413,13 +412,18 @@ async def login(form: Annotated[Login, Form()],
 
 ### File uploads
 
-A `Form()` dataclass with `UploadFile` fields reads a `multipart/form-data`
-body.  It needs the `multipart` extra (`pip install 'blackbull[multipart]'`);
-without it, registering the route raises `ImportError`.
+Install `pip install 'blackbull[multipart]'` before registering upload routes.
+Use the multipart field name as the parameter name. For repeated files use
+`list[UploadFile]`. Use a `Form()` dataclass to mix files and text.
 
 ```python
 from dataclasses import dataclass, field
+from typing import Annotated
 from blackbull import Form, UploadFile
+
+@app.route(methods=['POST'], path='/upload')
+async def upload(file: UploadFile):
+    return {'size': file.size}
 
 @dataclass
 class Report:
@@ -430,24 +434,29 @@ class Report:
 
 @app.route(methods=['POST'], path='/reports')
 async def create(form: Annotated[Report, Form(max_file_size=10 << 20)]):
-    data = form.attachment.file.read()
-    ...
+    async for chunk in form.attachment.chunks():
+        await storage.write(chunk)
 ```
 
 - `UploadFile` has `filename` (`None` when the part names none),
   `content_type` (`text/plain` when the part sends none), `size` and `file`,
   a binary file object at its start.  Past 1 MiB a file is kept on disk.
   `filename` is whatever the client sent: never use it as a path.
+- Use `await file.read(size)`, `await file.seek(0)` or `async for chunk in file.chunks()`
+  for nonblocking disk access. `file.file` is synchronous. To release a file
+  early, use `await file.close()`.
 - **Every file is closed once the handler's response is sent, or as soon as
   binding or the handler fails**, so an error handler such as
   `on_error(422)` sees it closed (`filename`, `content_type` and `size` stay
   readable).  Copy what must outlive the request before then.
 - Text fields bind as in an urlencoded form, the last of a repeated name
-  winning.  A list field collects every part of its name, and a file input
+  winning. A filename on a text field gives `422`. File fields accept parts
+  without a filename. A list collects every part of its name, and a file input
   left empty counts as absent.  Parts the model does not declare are skipped
   unstored.
 - `Form(max_parts=1000, max_field_size=1 MiB, max_file_size=None)` bounds the
   parts, each text field and each file; past one the request is answered `413`.
+  For a single upload use `file: Annotated[UploadFile, Form(max_file_size=10 << 20)]`.
   `BB_MAX_BODY_SIZE` caps the whole body.  A malformed body, or
   one cut off before its closing boundary, is answered `400`.
 
