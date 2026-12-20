@@ -241,6 +241,17 @@ def _long_port(digits: bytes, default_port: int | None) -> int | None:
         return default_port
 
 
+# A list member runs to the next comma outside a quoted string (RFC 9110 §5.6.1, §5.6.4).
+_LIST_MEMBER = re.compile(r'(?:"(?:[^"\\]|\\.)*"|[^,"])+', re.DOTALL)
+
+
+def field_list_items(value: str) -> list[str]:
+    """The non-empty members of a comma-separated field value, OWS stripped
+    and quoted strings kept as written."""
+    parts = _LIST_MEMBER.findall(value) if '"' in value else value.split(',')
+    return [item for raw in parts if (item := raw.strip(' \t'))]
+
+
 def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]:
     """Split a Host header value into ``(host, port)``; never raises.
 

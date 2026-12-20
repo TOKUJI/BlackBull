@@ -462,7 +462,7 @@ class Connection:
 
         Last value wins on repeated keys (``?tag=a&tag=b`` → ``{'tag': 'b'}``).
         This is the honest exit for what the declared-parameter form cannot
-        express — keys not known at registration time, and repeated keys; it
+        express — keys not known at registration time. It
         does **not** coerce types (that is the declared form's job, which also
         answers a malformed value with 400 rather than a silent fallback).
         """
@@ -494,12 +494,14 @@ class Connection:
         """
         if self._form is None:
             if _is_urlencoded(self.headers):
-                result: dict[str, str] = {}
-                for k, v in _parse_qsl(await self.body()):
-                    result[k] = v
-                self._form = result
+                await self._urlencoded_form()
             else:
                 self._form = {}
         if model is None:
             return self._form
         return _bind_model(model, self._form, raw=None)
+
+    async def _urlencoded_form(self) -> dict[str, str]:
+        if self._form is None:
+            self._form = dict(_parse_qsl(await self.body()))
+        return self._form

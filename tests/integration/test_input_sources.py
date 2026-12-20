@@ -12,6 +12,7 @@ from blackbull import BlackBull, Cookie, Depends, Form, Header, Query, WebSocket
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.openapi import generate_spec
 from blackbull.testing import TestClient
+from blackbull.testing import native
 from blackbull.utils import Scheme
 from tests.harness import served
 
@@ -52,6 +53,14 @@ def _app():
                              ids: Annotated[list[int], Query('i')] | None = None):
         return {'session': session, 'tenant': tenant, 'ids': ids}
 
+    @app.route(path='/etags')
+    async def etags(tags: Annotated[list[str], Header('If-Match')]):
+        return {'tags': tags}
+
+    @app.route(path='/spaced')
+    async def spaced(first: Annotated[str, Query('first name')], tag: Annotated[list[str], Query('a+b')] = []):  # noqa: B006
+        return {'first': first, 'tag': tag}
+
     @app.route(path='/renamed')
     async def renamed(n: Annotated[int, Query('page-no'), Ge(1)]):
         return {'n': n}
@@ -79,7 +88,7 @@ SENT = [
     ('GET', '/orders?tag=b&page=2&tag=a', TENANT + [(b'cookie', b'session=s0; session=s1')], b'', 200,
      {'tenant': 't1', 'session': 's1', 'tag': ['b', 'a'], 'page': 2}),
     ('GET', '/orders', [(b'X-Tenant', b't0'), (b'x-tenant', b't2')], b'', 200,
-     {'tenant': 't2', 'session': None, 'tag': [], 'page': 1}),
+     {'tenant': 't0', 'session': None, 'tag': [], 'page': 1}),
     ('GET', '/orders', [], b'', 400, None),
     ('GET', '/ids?id=2&id=1', [(b'trace-id', b'7')], b'', 200, {'ids': [2, 1], 'trace': 7}),
     ('GET', '/ids', [], b'', 400, None),
@@ -93,6 +102,10 @@ SENT = [
     ('GET', '/outer-optional?i=1&i=2&session=q', TENANT + [(b'cookie', b'session=c')], b'', 200,
      {'session': 'c', 'tenant': 't1', 'ids': [1, 2]}),
     ('GET', '/outer-optional', [], b'', 200, {'session': None, 'tenant': None, 'ids': None}),
+    ('GET', '/etags', [(b'if-match', b'"a,b", "c"'), (b'if-match', b'W/"d\\",e"')], b'', 200,
+     {'tags': ['"a,b"', '"c"', 'W/"d\\",e"']}),
+    ('GET', '/spaced?first+name=Al', [], b'', 200, {'first': 'Al', 'tag': []}),
+    ('GET', '/spaced?first%20name=Al&a%2Bb=x&a+b=y', [], b'', 200, {'first': 'Al', 'tag': ['x']}),
     ('GET', '/renamed?page-no=0', [], b'', 422, None),
     ('GET', '/renamed', [], b'', 400, None),
     ('POST', '/login', FORM + TENANT, b'user=a&age=3&user=b', 200,
@@ -117,6 +130,62 @@ async def test_each_parameter_is_bound_from_its_declared_source(client_cls):
                 assert json.loads(response.body) == expected, (path, headers, body)
             if path == '/renamed?page-no=0':
                 assert list(json.loads(response.body)['errors']) == ['page-no']
+
+
+def test_invalid_form_model_fails_at_registration():
+    @dataclasses.dataclass
+    class Invalid:
+        ids: list[int]
+
+    with pytest.raises(TypeError, match='Invalid.ids'):
+        @BlackBull().route(path='/', methods=['POST'])
+        async def search(form: Annotated[Invalid, Form()]):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_form_validation_precedes_dependencies():
+    app = BlackBull()
+    calls = []
+
+    def provider():
+        calls.append('called')
+
+    @app.route(path='/', methods=['POST'])
+    async def login(form: Annotated[Login, Form()], dep=Depends(provider)):
+        return form.user
+
+    assert (await native.post(app, '/')).status == 415
+    assert (await native.post(app, '/', headers=FORM, body=b'age=x')).status == 422
+    assert calls == []
+    assert (await native.post(app, '/', headers=FORM, body=b'user=a&age=1')).body == b'a'
+    assert calls == ['called']
+
+
+@pytest.mark.asyncio
+async def test_constraint_errors_distinguish_sources_with_the_same_name():
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def check(q: Annotated[str, Query('key'), MinLen(2)],
+                    h: Annotated[str, Header('key'), MinLen(3)],
+                    c: Annotated[str, Cookie('query.key'), MinLen(4)]):
+        return 'ok'
+
+    result = await native.get(app, '/?key=x', headers={'key': 'a', 'cookie': 'query.key=b'})
+    assert result.status == 422
+    assert set(json.loads(result.body)['errors']) == {'header.key', 'query.key', 'cookie.query.key'}
+
+
+def test_reserved_openapi_headers_are_not_ordinary_parameters():
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def check(auth: Annotated[str, Header('Authorization')],
+                    accept: Annotated[str, Header()], content_type: Annotated[str, Header()]):
+        return 'ok'
+
+    assert not generate_spec(app)['paths']['/']['get'].get('parameters')
 
 
 def test_a_websocket_handler_binds_headers_and_repeated_queries():

@@ -398,12 +398,13 @@ async def login(form: Annotated[Login, Form()],
 
 - **`Header(name)`** matches case-insensitively; without a name it is the
   parameter name with `_` read as `-` (`trace_id` → `trace-id`).  A scalar
-  takes the last field; `list[str]` takes every comma-separated element of
-  every field, in order.
+  takes the first field, like `headers.get()`. Lists preserve field order
+  and split on commas outside quoted strings.
 - **`Cookie(name)`** reads one cookie; the last of a repeated name wins.
 - Types, required-ness, `400` for a missing or uncoercible value and `422`
   for a constraint are as for [query parameters](#query-parameters).
-  WebSocket handlers take `Header`, `Cookie` and `Query` too.
+  When wire names collide, constraint errors include the source
+  (e.g. `header.key` and `query.key`). WebSocket handlers also accept these sources.
 - **`Form()`** binds the body as `await conn.form(Model)` does.  Another
   `Content-Type` is answered `415` before the body is read.  It is HTTP only,
   and a handler has at most one of `body`, a dataclass body or a form.

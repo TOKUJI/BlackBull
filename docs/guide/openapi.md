@@ -42,6 +42,9 @@ and the docs page.
 | `POST` / `PUT` / `PATCH` route | A placeholder `requestBody: {type: object}` when the handler may read the body — it takes `body`, a dataclass (real schema, below), `conn` or a `Depends` provider, or is a full `(conn, receive, send)` handler.  A `Form()` parameter gives an `application/x-www-form-urlencoded` body instead. |
 | `route(status=...)` | The success response's status code; `204`/`205` carry no `content` (see [Return value mapping](../getting-started/first-app.md#return-value-mapping)) |
 
+OpenAPI ignores `Accept`, `Content-Type` and `Authorization` as header
+parameters. BlackBull binds them at runtime but omits them from the parameter list.
+
 ## `app.enable_openapi(...)` parameters
 
 | Parameter | Default | Notes |

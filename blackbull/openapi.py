@@ -17,7 +17,7 @@ from typing import Any
 
 from .extension import Extension
 from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
-from .router import _WIRE_KINDS, _parameter_constraints, _ParamKind
+from .params import _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,10 @@ def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[tuple[str, 
             schema = coerced[name]
         out.append((name, {'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)}))
     for name, kind, payload in plan:
-        if kind in _WIRE_KINDS:  # each kind's value is its OpenAPI ``in``
+        if kind in _REQUEST_PARAM_KINDS:
+            # OpenAPI 3.1 ignores these names in header parameters.
+            if kind is _ParamKind.HEADER and payload.name.lower() in ('accept', 'content-type', 'authorization'):
+                continue
             schema = _type_to_schema(list[payload.type] if payload.many else payload.type)
             out.append((name, {'name': payload.name, 'in': kind.value,
                                'required': payload.required, 'schema': schema}))
@@ -247,7 +250,7 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _request_body(plan: tuple | None) -> tuple[dict | None, dict]:
+def _request_body(plan: _ParamPlan | None) -> tuple[dict | None, dict]:
     """``(requestBody or None, the responses it adds)``.
 
     A ``conn``, a ``Depends`` provider or a full handler may read the body by
@@ -306,12 +309,9 @@ def _operation(route, method: HTTPMethod) -> dict:
     if description:
         op['description'] = description
 
-    params = _parameters(route.plan or (), route.param_specs)
+    params = _parameters(route.plan.entries if route.plan else (), route.param_specs)
+    constraints = route.plan.constraints if route.plan else {}
     if params:
-        try:
-            constraints = _parameter_constraints(handler, [name for name, _ in params])
-        except TypeError:
-            constraints = {}  # Registration rejects invalid constraints.
         for name, p in params:
             if name in constraints:
                 p['schema'] = _constrained(p['schema'], constraints[name])
@@ -338,7 +338,7 @@ def _operation(route, method: HTTPMethod) -> dict:
         if response_schema:
             success['content'] = {'application/json': {'schema': response_schema}}
     op['responses'] = {str(status.value): success, **body_responses}
-    if params and constraints:
+    if constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
     return op
