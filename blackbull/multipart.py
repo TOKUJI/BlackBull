@@ -1,7 +1,6 @@
 """``multipart/form-data`` bodies (RFC 7578) for a ``Form()`` dataclass with
 [`UploadFile`][] fields, parsed by python-multipart (``blackbull[multipart]``)."""
 from contextvars import ContextVar
-from dataclasses import fields
 from functools import partial, wraps
 from http import HTTPStatus
 from typing import BinaryIO
@@ -47,7 +46,7 @@ class _MultipartForm:
     """The registration-time plan of one multipart ``Form()`` parameter."""
     __slots__ = ('_files', '_max_field_size', '_max_file_size', '_max_parts', '_mp', '_spool', '_texts', 'model')
 
-    def __init__(self, model: type, files: dict[str, bool], max_parts: int,
+    def __init__(self, model: type, files: dict[str, bool], texts: frozenset[str], max_parts: int,
                  max_field_size: int, max_file_size: int | None):
         try:
             from python_multipart import multipart
@@ -56,7 +55,7 @@ class _MultipartForm:
                               "pip install 'blackbull[multipart]'") from exc
         self.model = model
         self._files = files
-        self._texts = frozenset(f.name for f in fields(model)) - files.keys()
+        self._texts = texts
         self._max_parts = max_parts
         self._max_field_size = max_field_size
         self._max_file_size = max_file_size

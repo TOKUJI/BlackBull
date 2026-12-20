@@ -8,7 +8,7 @@ parameter name, with ``_`` read as ``-`` for a header.  ``Form`` reads an
 ``multipart/form-data`` one when the dataclass has [`UploadFile`][] fields.
 """
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, is_dataclass
 from enum import Enum
 import inspect
 import types
@@ -18,7 +18,7 @@ from typing import Annotated, Any, Callable, NamedTuple, get_args, get_origin, g
 from .di import Depends
 from .multipart import _MultipartForm, UploadFile
 from .protocol.field_grammar import method_token_is_valid
-from .validation import (_QUERY_COERCERS, _checker, _param_constraints, _plan,
+from .validation import (_QUERY_COERCERS, _checker, _input_fields, _param_constraints, _plan,
                          _unwrap_optional)
 
 
@@ -154,7 +154,8 @@ def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool) -> 
         limits = (marker.max_parts, marker.max_field_size, marker.max_file_size)
         if any(n is not None and (not isinstance(n, int) or n < 1) for n in limits):
             raise TypeError(f"{where}: Form() limits are positive integers")
-        return (name, _ParamKind.MULTIPART, _MultipartForm(ann, files, *limits))
+        texts = frozenset(f.name for f in _input_fields(ann) if f.name not in files)
+        return (name, _ParamKind.MULTIPART, _MultipartForm(ann, files, texts, *limits))
     many, target = _list_item(fn, name, _unwrap_optional(ann))
     coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
     if coercer is None or (many and kind is _ParamKind.COOKIE):
@@ -167,10 +168,10 @@ def _plan_marked_param(fn, name: str, ann, default, marker, websocket: bool) -> 
 
 
 def _upload_fields(model: type) -> dict[str, bool]:
-    """``{field name: holds a list}`` for each UploadFile field of *model*."""
+    """``{field name: holds a list}`` for each UploadFile input field of *model*."""
     hints = get_type_hints(model, include_extras=True)
     out = {}
-    for f in fields(model):
+    for f in _input_fields(model):
         ann = hints.get(f.name, f.type)
         while get_origin(ann := _unwrap_optional(ann)) is Annotated:
             ann = get_args(ann)[0]

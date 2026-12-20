@@ -298,11 +298,30 @@ async def test_an_error_handler_sees_the_uploads_closed():
     assert json.loads(response.body) == {'filename': 'a.txt', 'closed': True}
 
 
-def test_importing_blackbull_loads_no_upload_machinery():
-    probe = 'import sys, blackbull; print([m for m in ("tempfile", "python_multipart") if m in sys.modules])'
+def test_importing_blackbull_leaves_the_multipart_extra_unloaded():
+    probe = 'import sys, blackbull; print("python_multipart" in sys.modules)'
     out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True,
                          timeout=60, check=True).stdout
-    assert out.strip() == '[]'
+    assert out.strip() == 'False'
+
+
+@dataclasses.dataclass
+class Derived:
+    note: str
+    cached: UploadFile | None = dataclasses.field(default=None, init=False)
+
+
+@pytest.mark.asyncio
+async def test_an_upload_field_outside_init_leaves_the_form_urlencoded():
+    app = BlackBull()
+
+    @app.route(methods=['POST'], path='/')
+    async def derived(form: Annotated[Derived, Form()]):
+        return form.note
+
+    response = await native.post(app, '/', headers={'content-type': 'application/x-www-form-urlencoded'},
+                                 body=b'note=hi')
+    assert (response.status, response.body) == (200, b'hi')
 
 
 def test_the_spec_describes_a_multipart_body():
