@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.86.0] — 2026-12-20
+
 ### Added
 
 - `route(response_model=...)` sends only a dataclass model's fields from a
@@ -41,14 +43,13 @@ metadata; reinstall an editable checkout after changing that version.
 - `route(status=...)` declares a simplified HTTP handler's 2xx success status
   once: its results are sent with it (`None` as an empty response) and OpenAPI
   documents it; a returned `Response` keeps its own status (BLA-798).
-
 - `Header`, `Cookie`, `Query` and `Form` declare in `Annotated` where a
   simplified handler parameter comes from, and `list[T]` reads a repeated
   query key; OpenAPI describes each source (BLA-799).
-- `UploadFile`, `list[UploadFile]` and `Form()` models with file fields read a `multipart/form-data`
-  upload, with limits on parts, text fields and files (`413`), and closes every
-  file once the response is sent; the new `multipart` extra provides
-  python-multipart (BLA-801).
+- `UploadFile`, `list[UploadFile]` and `Form()` models with file fields
+  read a `multipart/form-data` upload, with limits on parts, text fields
+  and files (`413`), and closes every file once the response is sent; the
+  new `multipart` extra provides python-multipart (BLA-801).
 
 ### Changed
 

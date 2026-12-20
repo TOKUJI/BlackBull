@@ -12,9 +12,9 @@ critical vulnerabilities.
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 0.86.x  | :white_check_mark: |
 | 0.85.x  | :white_check_mark: |
-| 0.84.x  | :white_check_mark: |
-| < 0.84  | :x:                |
+| < 0.85  | :x:                |
 
 This table updates with each minor release.
 
@@ -89,8 +89,9 @@ The following are in scope for security reports:
   A path that grows without a bound, or past a configured one, is a
   security report.
 - Middleware shipped in `blackbull/middleware/` (Compression,
-  StaticFiles, CORS, etc.).
-- Routing, request parsing, and response handling.
+  StaticFiles, CORS, BearerAuth, etc.).
+- Routing, request parsing (including multipart uploads), and response
+  handling.
 - The WebSocket handshake seam in `blackbull/websocket.py` and
   `blackbull/middleware/websocket.py`.  Rejection is expressed by
   closing *before* accepting, and the two layers coordinate through
@@ -159,11 +160,11 @@ The following are in scope for security reports:
 
 The following are typically **out of scope**:
 
-- Vulnerabilities in third-party dependencies (`hpack`, `beartype`, `annotated-types`,
-  and optional extras such as `brotli`, `zstandard`, `uvloop`,
-  `watchfiles`).  Report those to the upstream project.  We monitor
-  `pip-audit` and Dependabot for CVE-class issues in our dependency
-  tree.
+- Vulnerabilities in third-party dependencies (`hpack`, `beartype`,
+  `annotated-types`, and optional extras such as `brotli`, `zstandard`,
+  `uvloop`, `watchfiles`, `cryptography`, `python-multipart`). Report
+  those to the upstream project. We monitor `pip-audit` and Dependabot for
+  CVE-class issues in our dependency tree.
 - **Volumetric** denial-of-service — unauthenticated traffic at scales
   typical of a CDN's job.  BlackBull is designed to sit behind a CDN or
   reverse proxy for internet-facing deployments — see
