@@ -45,6 +45,7 @@ def __getattr__(name):
 import logging
 
 from .protocol.field_grammar import FieldError, media_type, method_token_is_valid
+from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 logger = logging.getLogger(__name__)
 
 
@@ -346,7 +347,7 @@ class UnprocessableQuery(ValidationError):
 _NO_PARAMS: Mapping[str, str] = types.MappingProxyType({})
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _RouteInfo:
     template: str
     handler: Callable
@@ -362,6 +363,7 @@ class _RouteInfo:
     # spec and annotation are *expected* to differ there.
     explicit_param_specs: frozenset = field(default_factory=frozenset)
     response_model: Any = None
+    status: HTTPStatus | None = None
 
 
 class RouteInfo(NamedTuple):
@@ -404,7 +406,10 @@ def _middleware_param(fn) -> str | None:
     Checks for 'call_next' first (Starlette/FastAPI convention), then falls
     back to 'inner' (legacy BlackBull convention) for backwards compatibility.
     """
-    params = inspect.signature(fn).parameters
+    return _middleware_name(inspect.signature(fn).parameters)
+
+
+def _middleware_name(params) -> str | None:
     if 'call_next' in params:
         return 'call_next'
     if 'inner' in params:
@@ -432,9 +437,9 @@ def _is_simplified_handler(fn) -> bool:
     Middlewares (call_next/inner) and variadic handlers (*args/**kwargs) are
     never considered simplified — they can already accept any arguments.
     """
-    if _middleware_param(fn) is not None:
-        return False
     params = inspect.signature(fn).parameters
+    if _middleware_name(params) is not None:
+        return False
     for p in params.values():
         if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             return False
@@ -487,63 +492,88 @@ def _lookup_mro(handlers: dict, target_type: type):
     return None
 
 
-async def _send_native(result, conn, receive, send) -> bool:
-    """Send a supported handler or converter result, returning whether it matched.
+_BODY_TYPES = (bytes, str)
 
-    None sends nothing. Streaming results own their start event; Response,
-    bytes, str and JSON-able dict/list/dataclass values use native responses.
-    False leaves unsupported values to the caller's converter/error path.
-    """
-    if result is None:
+
+def _native_sender(status):
+    code = status or HTTPStatus.OK
+
+    async def send_native(result, conn, receive, send):
+        if result is None:
+            if status is not None:
+                await send(_Response(b'', code))
+            return True
+        if isinstance(result, _Response):
+            await send(result)
+        elif isinstance(result, _BODY_TYPES):
+            await send(_Response(result, code))
+        elif isinstance(result, (dict, list)):
+            await send(_JSONResponse(_to_jsonable(result), code))
+        elif isinstance(result, _StreamingResponse):
+            await result(conn, receive, send)
+        elif inspect.isasyncgen(result):
+            await _StreamingResponse(result, status=code)(conn, receive, send)
+        elif dataclasses.is_dataclass(result) and not isinstance(result, type):
+            await send(_JSONResponse(dataclasses.asdict(result), code))
+        else:
+            return False
         return True
-    if isinstance(result, _Response):
-        await send(result)
-    elif isinstance(result, bytes):
-        await send(_Response(result))
-    elif isinstance(result, str):
-        await send(_Response(result.encode()))
-    elif isinstance(result, _StreamingResponse):
-        await result(conn, receive, send)
-    elif inspect.isasyncgen(result):
-        # Backpressure flows naturally: each ``await send()`` on a body event
-        # blocks on flow-control credit (HTTP/2) or drain (HTTP/1).
-        await _StreamingResponse(result)(conn, receive, send)
-    elif dataclasses.is_dataclass(result) and not isinstance(result, type):
-        # Dataclass instance → recurse so nested dataclasses serialise too.
-        await send(_JSONResponse(_to_jsonable(result)))
-    elif isinstance(result, (dict, list)):
-        await send(_JSONResponse(_to_jsonable(result)))
-    else:
-        return False
-    return True
+
+    return send_native
 
 
-async def _send_converted(value, conn, receive, send) -> None:
-    """Serialise a converter's output and send it.
-
-    A converter must return a *natively supported* sendable (see
-    [`_send_native`][]).  Anything else raises here — the intended loud
-    failure — rather than silently dropping the response.
-    """
-    if await _send_native(value, conn, receive, send):
-        return
-    raise TypeError(
-        'a registered converter must return a Response, StreamingResponse, '
-        f'bytes, str, dict, list, dataclass, or None; got {type(value).__name__!r}')
+_DEFAULT_SENDER = _native_sender(None)
 
 
-async def _send_unsupported(result, conn, receive, send, converters, fn_name: str) -> None:
-    """Send what a registered converter makes of a result [`_send_native`][]
-    refused; raise TypeError when no converter matches."""
+async def _send_no_content(status, result, conn, receive, send) -> bool:
+    if result is None:
+        await send(_Response(b'', status))
+        return True
+    if isinstance(result, (_Response, _StreamingResponse)):
+        return await _DEFAULT_SENDER(result, conn, receive, send)
+    raise TypeError(f'a {status.value} route returns None or a Response; '
+                    f'got {type(result).__name__!r}')
+
+
+def _result_sender(status, response_model):
+    if response_model is not None:
+        fit = _response_fitter(response_model)
+        code = status or HTTPStatus.OK
+
+        async def send_model(result, conn, receive, send):
+            await send(_JSONResponse(fit(result), code))
+            return True
+
+        return send_model
+    if status is None:
+        return _DEFAULT_SENDER
+    if status in NO_CONTENT_GENERATED_STATUSES:
+        return partial(_send_no_content, status)
+    return _native_sender(status)
+
+
+async def _send_unsupported(result, conn, receive, send, converters, fn_name: str, send_result) -> None:
     if converters and (conv := _lookup_mro(converters, type(result))) is not None:
-        await _send_converted(conv(result), conn, receive, send)
-        return
+        value = conv(result)
+        if await send_result(value, conn, receive, send):
+            return
+        raise TypeError(
+            'a registered converter must return a Response, StreamingResponse, '
+            f'bytes, str, dict, list, dataclass, or None; got {type(value).__name__!r}')
     raise TypeError(
         f"Simplified handler {fn_name!r} returned unsupported type "
         f"{type(result).__name__!r}.  Return a Response, str, bytes, "
         f"dict, list, or None, or register a converter with "
         f"app.register_converter({type(result).__name__}, ...)."
     )
+
+
+def _validate_success_status(status) -> HTTPStatus:
+    """*status* as a declarable success status, else ValueError."""
+    status = HTTPStatus(status)
+    if not 200 <= status < 300:
+        raise ValueError(f'status declares a 2xx success status; got {status.value}')
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -1061,7 +1091,7 @@ async def _ws_reject(ws, detail: str) -> None:
 
 
 def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
-                   overrides: dict | None = None):
+                   overrides: dict | None = None, status: HTTPStatus | None = None):
     """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
     wrapper, which holds no dependency machinery and binds nothing for a
     handler without parameters."""
@@ -1085,14 +1115,7 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
 
-    if response_model is not None:
-        fit, handler, handler_is_async = _response_fitter(response_model), fn, is_async
-
-        @wraps(handler)
-        async def fn(**kwargs):
-            result = (await handler(**kwargs)) if handler_is_async else handler(**kwargs)
-            return _JSONResponse(fit(result))
-        is_async = True
+    send_result = _result_sender(status, response_model)
 
     if not depends_plan:
         @wraps(fn)
@@ -1111,8 +1134,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             else:
                 result = (await fn()) if is_async else fn()
-            if not await _send_native(result, conn, receive, send):
-                await _send_unsupported(result, conn, receive, send, converters, fn_name)
+            if not await send_result(result, conn, receive, send):
+                await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
             return None
         return _wrapper
 
@@ -1142,8 +1165,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
             # the client has the response (LIFO on the stack).
-            if not await _send_native(result, conn, receive, send):
-                await _send_unsupported(result, conn, receive, send, converters, fn_name)
+            if not await send_result(result, conn, receive, send):
+                await _send_unsupported(result, conn, receive, send, converters, fn_name, send_result)
         return None
 
     return _depends_wrapper
@@ -1519,12 +1542,15 @@ class Router:
                  scheme: Scheme | Iterable[Scheme] = Scheme.http,
                  name: str | None = None,
                  accept_query: Iterable[str] | None = None,
-                 response_model: Any = None):
+                 response_model: Any = None,
+                 status: int | None = None):
         """Return a decorator that registers the decorated handler.
 
         See [`BlackBull.route`][BlackBull.route] for ``accept_query``.
         """
         logger.debug('Router.route_fn() is called.')
+        if status is not None:
+            status = _validate_success_status(status)
         scheme = _schemes(scheme)
         methods = _to_tuple(methods)
         for m in methods:
@@ -1536,7 +1562,7 @@ class Router:
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
             original = fn
-            fn = self._adapt(fn, path, scheme, response_model)
+            fn = self._adapt(fn, path, scheme, response_model, status)
 
             if hooks is not None:
                 fn._bb_response_headers, fn._bb_request_guard = hooks
@@ -1544,28 +1570,33 @@ class Router:
             logger.debug((path, methods, scheme))
             self[(path, methods, scheme)] = fn
 
-            self._record_route(path, original, name, methods, scheme, response_model)
+            self._record_route(path, original, name, methods, scheme, response_model, status)
             return fn
 
         return register
 
-    def _adapt(self, fn, path, scheme, response_model=None):
+    def _adapt(self, fn, path, scheme, response_model=None, status=None):
         """*fn* adapted to ``(conn, receive, send)`` when it is a simplified
         handler: as a WebSocket handler on a WebSocket-only route."""
-        if response_model is not None and (
-                not _is_simplified_handler(fn) or _is_websocket_route(scheme)):
-            raise TypeError('response_model applies only to a simplified HTTP handler')
-        if not _is_simplified_handler(fn):
+        simplified = _is_simplified_handler(fn)
+        websocket = simplified and _is_websocket_route(scheme)
+        if (response_model is not None or status is not None) and (not simplified or websocket):
+            raise TypeError('response_model and status apply only to a simplified HTTP handler')
+        if response_model is not None and status in NO_CONTENT_GENERATED_STATUSES:
+            raise TypeError(f'a {status.value} route sends no content for response_model')
+        if not simplified:
             self.exposes_receive |= _scope_types(scheme)
             return fn
-        if _is_websocket_route(scheme):
+        if websocket:
             return _adapt_websocket_handler(fn, path, self._dependency_overrides)
-        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides)
+        return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides,
+                              status)
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,
                         accept_query: Iterable[str] | None = None,
-                        response_model: Any = None):
+                        response_model: Any = None,
+                        status: HTTPStatus | None = None):
         """Build a middleware chain from *functions* and register it.
 
         ``accept_query``'s hooks attach to the chain wrapper, not to the inner
@@ -1601,12 +1632,13 @@ class Router:
 
         self[(path, methods, scheme)] = _chain_wrapper
         self._record_route(path, original_handler or fns[-1], name, methods, scheme,
-                           response_model)
+                           response_model, status)
 
     def _record_route(self, path: 'str | re.Pattern', handler: Callable,
                       name: str | None,
                       methods: tuple, scheme: tuple | _AnyScheme,
-                      response_model: Any = None) -> None:
+                      response_model: Any = None,
+                      status: HTTPStatus | None = None) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1630,6 +1662,7 @@ class Router:
             name=name,
             explicit_param_specs=explicit_param_specs,
             response_model=response_model,
+            status=status,
         )
         if name is not None:
             if name in self._named_routes:
@@ -1671,13 +1704,11 @@ class Router:
                 ))
         return routes
 
-    def http_routes(self) -> Iterator[tuple[str, Callable, Mapping[str, str], tuple, Any]]:
-        """Yield ``(template, handler, param_specs, methods, response_model)`` per
-        route served over HTTP, in registration order, duplicates included."""
+    def http_routes(self) -> Iterator[_RouteInfo]:
+        """Yield each route served over HTTP, in registration order, duplicates included."""
         for info in self._route_info:
             if _route_scheme_matches(Scheme.http, info.scheme):
-                yield (info.template, info.handler, info.param_specs, info.methods,
-                       info.response_model)
+                yield info
 
     def validate(self) -> None:
         """Check all route definitions for consistency, then freeze the router.
@@ -1753,7 +1784,8 @@ class Router:
               functions: list = [], middlewares: list = [],
               name: str | None = None,
               accept_query: Iterable[str] | None = None,
-              response_model: Any = None):
+              response_model: Any = None,
+              status: int | None = None):
         """Register a function or middleware chain in the routing table.
 
         Three calling conventions:
@@ -1775,29 +1807,34 @@ class Router:
                 "Router is frozen — routes cannot be added after startup validation")
 
         if functions or middlewares:
+            if status is not None:
+                status = _validate_success_status(status)
             scheme = _schemes(scheme)
             methods = _to_tuple(methods)
 
         if functions:
             fns = list(functions)
             original = fns[-1]
-            fns[-1] = self._adapt(fns[-1], path, scheme, response_model)
+            fns[-1] = self._adapt(fns[-1], path, scheme, response_model, status)
             self._register_chain(fns, path, methods, scheme,
                                  name=name, original_handler=original,
-                                 accept_query=accept_query, response_model=response_model)
+                                 accept_query=accept_query, response_model=response_model,
+                                 status=status)
             return lambda fn: fn
 
         if middlewares:
             def decorator(fn):
-                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model)],
+                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model, status)],
                                      path, methods, scheme,
                                      name=name, original_handler=fn,
-                                     accept_query=accept_query, response_model=response_model)
+                                     accept_query=accept_query, response_model=response_model,
+                                     status=status)
                 return fn
             return decorator
 
         return self.route_fn(methods, path, scheme, name=name,
-                             accept_query=accept_query, response_model=response_model)
+                             accept_query=accept_query, response_model=response_model,
+                             status=status)
 
 
 class ErrorRouter:

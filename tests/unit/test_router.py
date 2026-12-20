@@ -50,7 +50,7 @@ def test_one_shot_schemes_reach_dispatch_and_documentation(router, chain):
     else:
         router.route(path='/r', scheme=schemes)(handler)
     assert callable(router['/r', HTTPMethod.GET, Scheme.http])
-    assert [path for path, *_ in router.http_routes()] == ['/r']
+    assert [info.template for info in router.http_routes()] == ['/r']
     assert router.exposes_receive == {'http'}
 
 

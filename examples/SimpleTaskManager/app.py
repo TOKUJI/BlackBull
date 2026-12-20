@@ -257,11 +257,10 @@ async def handle_get_tasks(conn, receive, send):  # noqa: ARG001
     await send(JSONResponse(tasks))
 
 
-@app.route(methods=[HTTPMethod.POST], path='/tasks')
+@app.route(methods=[HTTPMethod.POST], path='/tasks', status=HTTPStatus.CREATED)
 async def handle_create_task(conn, body: db.TaskCreate):
     """Create a new task for the authenticated user."""
-    task = await db.create_task(conn.state['user'], body.title)
-    return JSONResponse(task, status=HTTPStatus.CREATED)
+    return await db.create_task(conn.state['user'], body.title)
 
 
 @app.route(methods=[HTTPMethod.PUT], path='/tasks/{task_id}',

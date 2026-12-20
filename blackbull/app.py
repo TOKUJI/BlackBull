@@ -259,7 +259,8 @@ class RouteGroup:
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,
               middlewares: list = [], name: str | None = None,
               accept_query: Iterable[str] | None = None,
-              response_model: Any = None):
+              response_model: Any = None,
+              status: int | None = None):
         """Register a route on this group, prepending the group middlewares.
 
         Same parameters as [`BlackBull.route`][BlackBull.route].  ``accept_query`` is the
@@ -276,6 +277,7 @@ class RouteGroup:
             name=name,
             accept_query=accept_query,
             response_model=response_model,
+            status=status,
         )
 
 
@@ -796,7 +798,8 @@ class BlackBull(EventHooks):
               functions: list = [], middlewares: list = [],
               name: str | None = None,
               accept_query: Iterable[str] | None = None,
-              response_model: Any = None):
+              response_model: Any = None,
+              status: int | None = None):
         """Register a route handler, optionally wrapping it in middlewares.
 
         ``accept_query`` (RFC 10008) names the request **media types** the
@@ -816,6 +819,10 @@ class BlackBull(EventHooks):
         ``response_model`` (a dataclass, or a list of one) makes a simplified
         HTTP handler send only that model's fields and answer ``500`` for a
         result that does not fit; see the OpenAPI guide.
+
+        ``status`` (a 2xx status) is what a simplified HTTP handler's result is
+        sent with, and what OpenAPI documents; a returned ``Response`` keeps its
+        own status; see *Return value mapping* in Your First App.
         """
         return self._router.route(
             methods=methods,
@@ -826,6 +833,7 @@ class BlackBull(EventHooks):
             name=name,
             accept_query=accept_query,
             response_model=response_model,
+            status=status,
             )
 
     def group(self, middlewares=[]) -> 'RouteGroup':

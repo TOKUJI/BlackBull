@@ -39,7 +39,8 @@ and the docs page.
 | Handler docstring — rest | Operation `description` |
 | HTTP-only (no `scheme=Scheme.websocket`) | Included.  WebSocket routes are skipped. |
 | Simplified-handler [query params](requests-and-responses.md#query-parameters) (`q: str, page: int = 1`) | `in: query` parameter entries — schema from the annotation, `required` from default-presence.  `Depends` params are not request inputs and are excluded. |
-| `POST` / `PUT` / `PATCH` route | A placeholder `requestBody: {type: object}` — replaced by a real schema when the handler is annotated with a dataclass (below) |
+| `POST` / `PUT` / `PATCH` route | A placeholder `requestBody: {type: object}` when the handler may read the body — it takes `body`, a dataclass (real schema, below), `conn` or a `Depends` provider, or is a full `(conn, receive, send)` handler |
+| `route(status=...)` | The success response's status code; `204`/`205` carry no `content` (see [Return value mapping](../getting-started/first-app.md#return-value-mapping)) |
 
 ## `app.enable_openapi(...)` parameters
 
@@ -301,11 +302,11 @@ both ends of the wire.
 - **Tags / grouping.**  Operations are flat under their path;
   tag-based grouping in Swagger UI requires manual annotation
   today.
-- **Status-code variants.**  Every operation emits `200: OK`, plus
-  `400` and `422` when it takes a dataclass body and `422` when a query
-  or path parameter carries a constraint.  Distinguishing `201 Created` for POST,
-  `204 No Content` for DELETE, etc. needs more cues than the
-  return annotation alone.
+- **Status-code variants.**  Every operation emits one success status
+  (`200` unless declared with `status=`), plus `400` and `422` when it
+  takes a dataclass body and `422` when a query or path parameter carries
+  a constraint.  A status chosen per request by returning a `Response` is
+  not documented.
 
 ## Next
 
