@@ -17,12 +17,7 @@ from typing import Any
 
 from .extension import Extension
 from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
-from .router import (
-    _is_simplified_handler,
-    _param_plan,
-    _parameter_constraints,
-    _ParamKind,
-)
+from .router import _parameter_constraints, _ParamKind
 from .validation import _constraints, _input_fields
 
 logger = logging.getLogger(__name__)
@@ -68,20 +63,11 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _handler_plan(handler, param_specs: Mapping[str, str]) -> tuple | None:
-    """The router's registration-time classification, so the spec cannot
-    disagree with what the binder resolves; None for a full handler or one
-    registration refuses."""
-    if not _is_simplified_handler(handler):
-        return None
-    try:
-        return _param_plan(handler, set(param_specs))
-    except (TypeError, ValueError):
-        return None
+_PARAMETER_IN = {_ParamKind.QUERY: 'query', _ParamKind.HEADER: 'header', _ParamKind.COOKIE: 'cookie'}
 
 
-def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[dict]:
-    """``in: path`` then ``in: query`` entries for a route.
+def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[tuple[str, dict]]:
+    """``(parameter, entry)`` for ``in: path``, then query, header and cookie.
 
     A placeholder captured as text takes the scalar type the binder coerces
     it to.  ``Depends`` params carry no entry.
@@ -94,11 +80,12 @@ def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[dict]:
         schema = _CONVERTER_SCHEMAS.get(spec, {'type': 'string'})
         if schema == {'type': 'string'} and name in coerced:
             schema = coerced[name]
-        out.append({'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)})
+        out.append((name, {'name': name, 'in': 'path', 'required': True, 'schema': dict(schema)}))
     for name, kind, payload in plan:
-        if kind is _ParamKind.QUERY:
-            out.append({'name': name, 'in': 'query', 'required': payload.required,
-                        'schema': _type_to_schema(payload.type)})
+        if kind in _PARAMETER_IN:
+            schema = _type_to_schema(list[payload.type] if payload.many else payload.type)
+            out.append((name, {'name': payload.name, 'in': _PARAMETER_IN[kind],
+                               'required': payload.required, 'schema': schema}))
     return out
 
 
@@ -263,19 +250,41 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _request_body(plan: tuple | None) -> tuple[bool, Any]:
-    """``(may read the body, declared dataclass or None)``.
+def _request_body(plan: tuple | None) -> tuple[dict | None, dict]:
+    """``(requestBody or None, the responses it adds)``.
 
-    A ``conn``, a ``Depends`` provider or a full handler may read it by hand.
+    A ``conn``, a ``Depends`` provider or a full handler may read the body by
+    hand, so it gets an opaque JSON placeholder.
     """
+    placeholder = {'content': {'application/json': {'schema': {'type': 'object'}}}}
     if plan is None:
-        return True, None
+        return placeholder, {}
     reads = False
     for _, kind, ann in plan:
+        if kind is _ParamKind.FORM:
+            return {'content': {'application/x-www-form-urlencoded': {'schema': _form_schema(ann)}}}, {
+                '415': {'description': 'Not an urlencoded form'}, '422': _VALIDATION_RESPONSE}
         if kind is _ParamKind.BODY or kind is _ParamKind.DATACLASS:
-            return True, ann if dataclasses.is_dataclass(ann) else None
+            if not dataclasses.is_dataclass(ann):
+                return placeholder, {}
+            return {'content': {'application/json': {'schema': _type_to_schema(ann, request=True)}}}, {
+                '400': {'description': 'Malformed JSON'}, '422': _VALIDATION_RESPONSE}
         reads |= kind is _ParamKind.CONN or kind is _ParamKind.DEPENDS
-    return reads, None
+    return (placeholder if reads else None), {}
+
+
+def _form_schema(model) -> dict:
+    """*model* as a form binds it: unknown fields are ignored and an absent
+    ``bool`` is ``False``."""
+    schema = _type_to_schema(model, request=True)
+    schema.pop('additionalProperties', None)
+    required = [name for name in schema.get('required', ())
+                if schema['properties'][name].get('type') != 'boolean']
+    if required:
+        schema['required'] = required
+    else:
+        schema.pop('required', None)
+    return schema
 
 
 def _docstring_split(handler) -> tuple[str, str]:
@@ -289,10 +298,9 @@ def _docstring_split(handler) -> tuple[str, str]:
     return summary, description
 
 
-def _operation(handler, param_specs: Mapping[str, str],
-               method: HTTPMethod, response_model: Any = None,
-               status: HTTPStatus | None = None) -> dict:
-    """Build one OpenAPI ``Operation Object`` for the given handler + method."""
+def _operation(route, method: HTTPMethod) -> dict:
+    """Build one OpenAPI ``Operation Object`` for *route* and *method*."""
+    handler = route.handler
     summary, description = _docstring_split(handler)
     op: dict[str, Any] = {}
 
@@ -301,45 +309,38 @@ def _operation(handler, param_specs: Mapping[str, str],
     if description:
         op['description'] = description
 
-    plan = _handler_plan(handler, param_specs)
-    params = _parameters(plan or (), param_specs)
+    params = _parameters(route.plan or (), route.param_specs)
     if params:
         try:
-            constraints = _parameter_constraints(handler, [p['name'] for p in params])
+            constraints = _parameter_constraints(handler, [name for name, _ in params])
         except TypeError:
             constraints = {}  # Registration rejects invalid constraints.
-        for p in params:
-            if p['name'] in constraints:
-                p['schema'] = _constrained(p['schema'], constraints[p['name']])
-        op['parameters'] = params
+        for name, p in params:
+            if name in constraints:
+                p['schema'] = _constrained(p['schema'], constraints[name])
+        op['parameters'] = [p for _, p in params]
 
     try:
         sig = inspect.signature(handler)
     except (TypeError, ValueError):
         sig = inspect.Signature()
     hints = _resolved_hints(handler)
-    body_type = None
+    body_responses: dict = {}
     if method in _BODY_METHODS:
-        reads, body_type = _request_body(plan)
-        if reads:
-            body_schema = _type_to_schema(body_type, request=True) if body_type is not None else {'type': 'object'}
-            op['requestBody'] = {
-                'content': {'application/json': {'schema': body_schema}},
-            }
+        body, body_responses = _request_body(route.plan)
+        if body is not None:
+            op['requestBody'] = body
 
-    status = HTTPStatus.OK if status is None else status
+    status = HTTPStatus.OK if route.status is None else route.status
     success: dict[str, Any] = {'description': status.phrase}
-    return_type = response_model if response_model is not None else hints.get(
+    return_type = route.response_model if route.response_model is not None else hints.get(
         'return', sig.return_annotation)
     if (status not in NO_CONTENT_GENERATED_STATUSES and return_type is not inspect.Signature.empty
             and return_type is not None and return_type is not type(None)):
         response_schema = _type_to_schema(return_type)
         if response_schema:
             success['content'] = {'application/json': {'schema': response_schema}}
-    op['responses'] = {str(status.value): success}
-    if body_type is not None:
-        op['responses']['400'] = {'description': 'Malformed JSON'}
-        op['responses']['422'] = _VALIDATION_RESPONSE
+    op['responses'] = {str(status.value): success, **body_responses}
     if params and constraints:
         op['responses']['422'] = _VALIDATION_RESPONSE
 
@@ -361,7 +362,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
     paths: dict[str, dict] = {}
     seen_paths_at_method: set[tuple[str, str]] = set()
     for route in app._router.http_routes():
-        template, handler, param_specs = route.template, route.handler, route.param_specs
+        template, handler = route.template, route.handler
         if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.
@@ -390,8 +391,7 @@ def generate_spec(app, *, title: str = 'BlackBull API',
                 # an existing route) — skip rather than emit a clashing op.
                 continue
             seen_paths_at_method.add(key)
-            path_item[method.value.lower()] = _operation(
-                handler, param_specs, method, route.response_model, route.status)
+            path_item[method.value.lower()] = _operation(route, method)
 
     return {
         'openapi': '3.1.0',

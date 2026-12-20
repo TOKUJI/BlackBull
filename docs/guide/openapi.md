@@ -38,8 +38,8 @@ and the docs page.
 | Handler docstring — first line | Operation `summary` |
 | Handler docstring — rest | Operation `description` |
 | HTTP-only (no `scheme=Scheme.websocket`) | Included.  WebSocket routes are skipped. |
-| Simplified-handler [query params](requests-and-responses.md#query-parameters) (`q: str, page: int = 1`) | `in: query` parameter entries — schema from the annotation, `required` from default-presence.  `Depends` params are not request inputs and are excluded. |
-| `POST` / `PUT` / `PATCH` route | A placeholder `requestBody: {type: object}` when the handler may read the body — it takes `body`, a dataclass (real schema, below), `conn` or a `Depends` provider, or is a full `(conn, receive, send)` handler |
+| Simplified-handler [query params](requests-and-responses.md#query-parameters) (`q: str, page: int = 1`) and [header, cookie](requests-and-responses.md#headers-cookies-and-forms-as-parameters) params | `in: query` / `in: header` / `in: cookie` entries under their wire names — schema from the annotation (an array for `list[T]`), `required` from default-presence.  `Depends` params are not request inputs and are excluded. |
+| `POST` / `PUT` / `PATCH` route | A placeholder `requestBody: {type: object}` when the handler may read the body — it takes `body`, a dataclass (real schema, below), `conn` or a `Depends` provider, or is a full `(conn, receive, send)` handler.  A `Form()` parameter gives an `application/x-www-form-urlencoded` body instead. |
 | `route(status=...)` | The success response's status code; `204`/`205` carry no `content` (see [Return value mapping](../getting-started/first-app.md#return-value-mapping)) |
 
 ## `app.enable_openapi(...)` parameters

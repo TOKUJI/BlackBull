@@ -42,6 +42,10 @@ metadata; reinstall an editable checkout after changing that version.
   once: its results are sent with it (`None` as an empty response) and OpenAPI
   documents it; a returned `Response` keeps its own status (BLA-798).
 
+- `Header`, `Cookie`, `Query` and `Form` declare in `Annotated` where a
+  simplified handler parameter comes from, and `list[T]` reads a repeated
+  query key; OpenAPI describes each source (BLA-799).
+
 ### Changed
 
 - OpenAPI describes a `requestBody` on a simplified `POST`/`PUT`/`PATCH`
