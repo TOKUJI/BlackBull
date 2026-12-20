@@ -598,9 +598,9 @@ class TestSimplifiedHandlerFailFast:
     # fail-fast contract holds only for annotations no category can resolve.
 
     def test_container_annotation_raises_at_registration(self):
-        async def fn(name: list[str]): pass
+        async def fn(name: dict[str, str]): pass
         with pytest.raises(TypeError, match="cannot resolve parameter 'name'"):
-            # path has {id}, not {name} — and list[str] is not a query scalar
+            # path has {id}, not {name} — and a dict is not a query value
             _adapt_handler(fn, '/items/{id}')
 
 

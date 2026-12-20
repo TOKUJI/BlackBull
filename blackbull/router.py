@@ -3,12 +3,11 @@
 RouteGroup is re-exported lazily from app to avoid a circular import.
 Handler and middleware contracts are in docs/guide/routing.md.
 """
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
-from enum import Enum
 import typing
 from typing import Any, Callable, NamedTuple, Tuple, Type, Optional
 from functools import wraps, partial
@@ -17,15 +16,16 @@ import json
 import re
 import inspect
 import types
-from urllib.parse import parse_qsl, unquote_plus
+from urllib.parse import unquote_plus
 import uuid as _uuid
-import warnings
 
 from .di import Depends, _replacement, _resolve_depends
+from .params import (_BODY_KINDS, _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan,
+                     _RequestParamSpec, _param_plan)
 from .errors import HTTPException
-from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int, _checker, _param_constraints,
-                         _plan, _response_fitter, _tests, _unwrap_optional)
-from .connection import refuse_scope, stashed_connection
+from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int,
+                         _response_fitter, _tests)
+from .connection import _is_urlencoded, refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
     Response as _Response, JSONResponse as _JSONResponse,
@@ -44,7 +44,7 @@ def __getattr__(name):
 
 import logging
 
-from .protocol.field_grammar import FieldError, media_type, method_token_is_valid
+from .protocol.field_grammar import FieldError, field_list_items, media_type, method_token_is_valid
 from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 logger = logging.getLogger(__name__)
 
@@ -364,6 +364,8 @@ class _RouteInfo:
     explicit_param_specs: frozenset = field(default_factory=frozenset)
     response_model: Any = None
     status: HTTPStatus | None = None
+    # The parameter plan of a simplified HTTP handler; None for any other.
+    plan: _ParamPlan | None = None
 
 
 class RouteInfo(NamedTuple):
@@ -577,17 +579,8 @@ def _validate_success_status(status) -> HTTPStatus:
 
 
 # ---------------------------------------------------------------------------
-# Simplified-handler parameter classification
+# Simplified-handler parameter binding
 # ---------------------------------------------------------------------------
-
-class _QuerySpec(NamedTuple):
-    """Registration-time plan for one query parameter."""
-    name: str
-    type: type
-    coercer: Callable[[str], Any]
-    required: bool
-    default: Any
-
 
 # Sentinel distinguishing "key absent from the query string" from any value.
 _QUERY_MISSING = object()
@@ -596,40 +589,50 @@ _QUERY_MISSING = object()
 _NO_QUERY: dict = {}
 
 
-def _declared_query_values(raw: bytes, by_raw_name: dict[bytes, str],
-                           names: frozenset[str]) -> dict[str, bytes]:
-    """Raw values for the declared query names only, last occurrence winning.
-
-    A field without ``=`` is present with an empty value, as in
-    ``parse_qsl(..., keep_blank_values=True)``.  Extra fields are skipped
-    without decoding; a percent-encoded name is decoded because the full
-    parse decoded names too.
-    """
-    values: dict[str, bytes] = {}
+def _declared_query_values(raw: bytes, by_raw_name: dict, names: dict, many: frozenset) -> dict:
+    """Keep only declared parameters. A bare key has an empty value."""
+    values: dict = {}
     for part in raw.split(b'&'):
         if not part:
             continue
-        name, sep, value = part.partition(b'=')
-        if not sep:
-            value = b''
+        name, _, value = part.partition(b'=')
         declared = by_raw_name.get(name)
         if declared is None and b'%' in name:
-            decoded = unquote_plus(name.decode('latin-1'))
-            if decoded in names:
-                declared = decoded
-        if declared is not None:
+            declared = names.get(unquote_plus(name.decode('latin-1')))
+        if declared in many:
+            values.setdefault(declared, []).append(value)
+        elif declared is not None:
             values[declared] = value
     return values
 
 
-def _coerce_declared_query(spec: _QuerySpec, raw: bytes) -> Any:
+def _missing_param(spec: _RequestParamSpec, where: str, fn_name: str):
+    """The value of an absent parameter: its default, or a 400 when required."""
+    if spec.required:
+        detail = f'missing required {where} for handler {fn_name!r}'
+        raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail))
+    return list(spec.default) if spec.many and spec.default is not None else spec.default
+
+
+def _coerce_param(spec: _RequestParamSpec, raw: str, where: str):
+    try:
+        return spec.coercer(raw)
+    except (ValueError, TypeError) as exc:
+        detail = f'{where}: cannot coerce {raw!r} to {spec.type.__name__}'
+        raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
+
+
+def _coerce_declared_query(spec: _RequestParamSpec, raw: bytes) -> Any:
     """Coerce one raw declared value, decoding only when the fast path cannot:
     an ASCII digit run, optionally after '-', is what ``_parse_int`` accepts."""
-    if spec.type is int:
-        digits = raw[1:] if raw[:1] == b'-' else raw
-        if digits.isdigit():  # ASCII only, as _parse_int requires
+    try:
+        if spec.type is int and (raw.isdigit() or raw[:1] == b'-' and raw[1:].isdigit()):
             return int(raw)
-    return spec.coercer(unquote_plus(raw.decode('latin-1')))
+        return spec.coercer(unquote_plus(raw.decode('latin-1')))
+    except (ValueError, TypeError) as exc:
+        shown = unquote_plus(raw.decode('latin-1'))
+        detail = f'query parameter {spec.name!r}: cannot coerce {shown!r} to {spec.type.__name__}'
+        raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
 
 
 def _conn_of(target, receive):
@@ -703,156 +706,9 @@ def _is_websocket_route(scheme) -> bool:
     return scheme is not _ANY_SCHEME and bool(scheme) and all(s == Scheme.websocket for s in scheme)
 
 
-class _ParamKind(Enum):
-    """Registration-time handler parameter classification.
-    """
-    PATH = 'path'
-    CONN = 'conn'
-    BODY = 'body'
-    DATACLASS = 'dataclass'
-    DEPENDS = 'depends'
-    QUERY = 'query'
-    WS = 'ws'
-
-
-_QUERY, _CONN, _PATH, _BODY, _DATACLASS, _WS = (
-    _ParamKind.QUERY, _ParamKind.CONN, _ParamKind.PATH, _ParamKind.BODY,
-    _ParamKind.DATACLASS, _ParamKind.WS)
-
-#: Recognised only on an *un*annotated parameter; ``ws: WebSocket`` works
-#: under any name.
-_WS_PARAM_NAMES = frozenset({'ws', 'websocket'})
-
-
-def _annotations(fn, params, include_extras: bool = False) -> dict:
-    """*fn*'s parameter annotations, each resolved on its own so one that
-    does not resolve (left as written) leaves the others usable."""
-    globalns = getattr(inspect.unwrap(fn), '__globals__', {})
-    out = {}
-    for n, p in params.items():
-        out[n] = p.annotation
-        if p.annotation is inspect.Parameter.empty:
-            continue
-        one = types.SimpleNamespace(__annotations__={n: p.annotation}, __globals__=globalns)
-        try:
-            out[n] = typing.get_type_hints(one, include_extras=include_extras)[n]
-        except Exception:
-            pass  # unresolvable: keep it as written for the caller to judge
-    return out
-
-
-def _param_plan(fn, path_param_names: set = frozenset(), *,
-                websocket: bool = False) -> tuple[tuple, ...]:
-    """Classify parameters once at registration as ``(name, kind, payload)``;
-    reject unresolvable forms with TypeError.
-
-    HTTP: path placeholders win, then ``body``/``conn``/``connection``, then
-    ``Connection`` (or a bare ``request``), dataclass bodies and query params,
-    bare ones as ``str``.  WebSocket: ``WebSocket`` and ``Connection``
-    annotations (or their bare names) win, query params must be annotated and
-    there is no body.  See docs/getting-started/first-app.md.
-    """
-    from .connection import Connection as _Conn  # noqa: PLC0415 — cycle-safe
-    from .websocket import WebSocket as _WS      # noqa: PLC0415 — cycle-safe
-
-    what = 'WebSocket handler' if websocket else 'Simplified handler'
-    params = inspect.signature(fn).parameters
-    annotations = _annotations(fn, params)
-
-    plan: list[tuple] = []
-    for name, p in params.items():
-        ann = annotations[name]
-        default = p.default
-        is_dep = isinstance(default, Depends)
-        bare = ann is inspect.Parameter.empty
-        if websocket:
-            if ann is _WS or (bare and name in _WS_PARAM_NAMES):
-                reserved = (_ParamKind.WS, 'the WebSocket object')
-            elif ann is _Conn or (bare and name in ('conn', 'connection')):
-                reserved = (_ParamKind.CONN, 'the Connection')
-            elif name in path_param_names:
-                reserved = (_ParamKind.PATH, None)
-            else:
-                reserved = None
-        elif name in path_param_names:
-            reserved = (_ParamKind.PATH, None)
-        elif name == 'scope':
-            # Must precede the query fallback: an unannotated ``scope`` would
-            # otherwise bind the query key "scope" instead of failing.
-            raise TypeError(
-                f"Simplified handler {fn.__name__!r}: parameter 'scope' is not "
-                f"supported — BlackBull threads a Connection, not an ASGI scope "
-                f"dict, so the name misdescribes what would be injected. Rename "
-                f"it to 'conn' and use the typed attributes (conn.headers, "
-                f"conn.query_string, conn.cookies, conn.state, conn.extensions). "
-                f"Full-form handlers (conn, receive, send) are unaffected — "
-                f"their parameters are positional.")
-        elif name in ('body', 'conn', 'connection'):
-            reserved = (_ParamKind.BODY if name == 'body' else _ParamKind.CONN,
-                        f'the request {name}')
-        else:
-            reserved = None
-        if reserved is not None:
-            kind, owner = reserved
-            if is_dep:
-                if kind is _ParamKind.PATH:
-                    raise TypeError(
-                        f"{what} {fn.__name__!r}: parameter {name!r} is a path "
-                        f"param of {sorted(path_param_names)!r} and cannot carry "
-                        f"a Depends default.")
-                raise TypeError(
-                    f"{what} {fn.__name__!r}: parameter {name!r} is reserved for "
-                    f"{owner} and cannot carry a Depends default — rename the "
-                    f"parameter.")
-            plan.append((name, kind, None if bare else
-                         _unwrap_optional(ann) if kind is _ParamKind.PATH else ann))
-        elif is_dep:
-            plan.append((name, _ParamKind.DEPENDS, default))
-        elif not websocket and (ann is _Conn or (name == 'request' and bare)):
-            # ``Request`` is an alias of ``Connection``.
-            plan.append((name, _ParamKind.CONN, None))
-        elif not websocket and _is_body_dataclass_annotation(ann):
-            plan.append((name, _ParamKind.DATACLASS, ann))
-        else:
-            target = (None if websocket else str) if bare else _unwrap_optional(ann)
-            coercer = _QUERY_COERCERS.get(target) if isinstance(target, type) else None
-            if coercer is None:
-                if websocket:
-                    got = 'no annotation' if bare else getattr(ann, '__name__', repr(ann))
-                    raise TypeError(
-                        f"WebSocket handler {fn.__name__!r}: cannot resolve parameter "
-                        f"{name!r} ({got}).  Expected 'ws: WebSocket' (or the bare "
-                        f"name 'ws'/'websocket'), 'conn: Connection', a path param of "
-                        f"{sorted(path_param_names)!r}, a Depends(...) default, or a "
-                        f"query param annotated str/int/float/bool (optionally "
-                        f"`| None`) — a WebSocket query param must carry its "
-                        f"annotation, it is not inferred.  A WebSocket has no request "
-                        f"body, so body and dataclass params have no WebSocket form.  "
-                        f"For full control, declare the raw '(conn, receive, send)' "
-                        f"signature instead.")
-                raise TypeError(
-                    f"Simplified handler {fn.__name__!r}: cannot resolve "
-                    f"parameter {name!r}. Expected a path param of "
-                    f"{sorted(path_param_names)!r}, 'body', 'conn', a "
-                    f"parameter annotated with Connection (or named 'request'), "
-                    f"a dataclass body param, a Depends(...) default, or a "
-                    f"query param annotated str/int/float/bool "
-                    f"(optionally `| None`).")
-            required = default is inspect.Parameter.empty
-            plan.append((name, _ParamKind.QUERY, _QuerySpec(
-                name=name, type=target, coercer=coercer, required=required,
-                default=None if required else default)))
-
-    if sum(1 for _, kind, _ in plan if kind in (_ParamKind.BODY, _ParamKind.DATACLASS)) > 1:
-        raise TypeError(
-            f"Simplified handler {fn.__name__!r}: more than one parameter would "
-            f"consume the request body.  Pick one of 'body' or a dataclass-typed "
-            f"parameter, not both.")
-    for _, kind, ann in plan:
-        if kind in (_ParamKind.BODY, _ParamKind.DATACLASS) and _is_body_dataclass_annotation(ann):
-            _plan(ann, False)  # an unsupported constraint fails here, not per request
-    return tuple(plan)
-
+_QUERY, _CONN, _PATH, _DATACLASS, _WS, _HEADER, _COOKIE = (
+    _ParamKind.QUERY, _ParamKind.CONN, _ParamKind.PATH, _ParamKind.DATACLASS,
+    _ParamKind.WS, _ParamKind.HEADER, _ParamKind.COOKIE)
 
 class _Unbound(Exception):
     """A request value could not be bound to a handler parameter.
@@ -866,82 +722,54 @@ class _Unbound(Exception):
         self.http = http
 
 
-def _parameter_constraints(fn, names) -> dict[str, tuple]:
-    """Constraints of *fn*'s parameters among *names* (query and path).
-
-    A default must satisfy its own constraints, so a binder may check every
-    bound value without knowing which were sent.
-    """
-    params = inspect.signature(fn).parameters
-    hints = _annotations(fn, params, include_extras=True)
-    out = {}
-    for name in names:
-        ann = hints.get(name)
-        if isinstance(ann, str) and 'Annotated' in ann:
-            raise TypeError(f"handler {fn.__name__!r}: cannot resolve the annotation "
-                            f"of parameter {name!r}, so its constraints would go "
-                            f"unenforced")
-        try:
-            constraints = _param_constraints(ann)
-        except TypeError as exc:
-            raise TypeError(f'parameter {name!r}: {exc}') from exc
-        if not constraints:
-            continue
-        default = params[name].default if name in params else None
-        if default is not inspect.Parameter.empty and default is not None:
-            message = _checker(constraints)(default)
-            if message is not None:
-                raise TypeError(f"handler {fn.__name__!r}: default {default!r} of "
-                                f"parameter {name!r} breaks its constraint: {message}")
-        out[name] = constraints
-    return out
+def _error_keys(plan: tuple) -> dict[str, str]:
+    keys = {name: (kind.value, payload.name if kind in _REQUEST_PARAM_KINDS else name)
+            for name, kind, payload in plan if kind in _REQUEST_PARAM_KINDS or kind is _PATH}
+    names = {name: key for name, (_, key) in keys.items()}
+    while len(set(names.values())) != len(names):
+        counts = Counter(names.values())
+        names = {name: f'{source}.{key}' if counts[names[name]] > 1 else names[name]
+                 for name, (source, key) in keys.items()}
+    return names
 
 
-def _binder(plan: tuple, has_query: bool, fn):
-    """``bind(conn, ws)``: *fn*'s keyword arguments for *plan*, which holds
-    neither the body nor Depends.  A value breaking an annotated constraint
-    is refused with a 422."""
+def _binder(plan: tuple, constraints, fn):
+    """Bind non-body inputs before reading the body or resolving dependencies."""
+    if not plan:
+        return lambda conn, ws: {}
     fn_name = fn.__name__
-    constraints = _parameter_constraints(
-        fn, [name for name, kind, _ in plan if kind is _QUERY or kind is _PATH])
-    query_specs = tuple((name, payload) for name, kind, payload in plan
-                        if kind is _QUERY)
-    # A non-ASCII parameter name keeps the full parser: its raw spelling is
-    # ambiguous between latin-1 and UTF-8, and that is not the hot path.
-    fast_query = bool(query_specs) and all(name.isascii() for name, _ in query_specs)
-    if fast_query:
-        query_by_raw = {name.encode('ascii'): name for name, _ in query_specs}
-        query_names = frozenset(name for name, _ in query_specs)
+    error_keys = _error_keys(plan) if constraints else {}
+    query_names = {spec.name: name for name, kind, spec in plan if kind is _QUERY}
+    many = frozenset(name for name, kind, spec in plan if kind is _QUERY and spec.many)
+    has_query = bool(query_names)
+    query_by_raw = {key.replace(' ', '+').encode('utf-8'): name for key, name in query_names.items()
+                    if '+' not in key and '%' not in key}
+
+    plan = tuple(
+        (name, kind, (payload, payload.name.lower().encode('ascii'), f'header {payload.name!r}'))
+        if kind is _HEADER else
+        (name, kind, (payload, f'cookie {payload.name!r}')) if kind is _COOKIE else
+        (name, kind, payload)
+        for name, kind, payload in plan)
 
     def bind(conn, ws) -> dict:
         kwargs: dict = {}
         if has_query:
-            raw_qs = conn.query_string or b''
-            if fast_query:
-                query = (_declared_query_values(raw_qs, query_by_raw, query_names)
-                         if raw_qs else _NO_QUERY)
-            else:
-                query = (dict(parse_qsl(raw_qs.decode('latin-1'), keep_blank_values=True))
-                         if raw_qs else _NO_QUERY)
+            raw_qs = conn.query_string
+            query = (_declared_query_values(raw_qs, query_by_raw, query_names, many)
+                     if raw_qs else _NO_QUERY)
         for name, kind, payload in plan:
             if kind is _CONN:
                 kwargs[name] = conn
             elif kind is _QUERY:
                 raw = query.get(name, _QUERY_MISSING)
                 if raw is _QUERY_MISSING:
-                    if payload.required:
-                        detail = f'missing required query parameter {name!r} for handler {fn_name!r}'
-                        raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail))
-                    kwargs[name] = payload.default
+                    kwargs[name] = (_missing_param(payload, f'query parameter {payload.name!r}', fn_name)
+                                    if payload.required or payload.many else payload.default)
+                elif payload.many:
+                    kwargs[name] = [_coerce_declared_query(payload, item) for item in raw]
                 else:
-                    try:
-                        kwargs[name] = (_coerce_declared_query(payload, raw)
-                                        if fast_query else payload.coercer(raw))
-                    except (ValueError, TypeError) as exc:
-                        shown = unquote_plus(raw.decode('latin-1')) if isinstance(raw, bytes) else raw
-                        detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
-                                  f'to {payload.type.__name__}')
-                        raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
+                    kwargs[name] = _coerce_declared_query(payload, raw)
             elif kind is _PATH:
                 raw = conn.path_params.get(name, '')
                 if payload is not None and not isinstance(raw, payload[0]):
@@ -954,6 +782,21 @@ def _binder(plan: tuple, has_query: bool, fn):
                     kwargs[name] = raw
             elif kind is _WS:
                 kwargs[name] = ws
+            elif kind is _HEADER:
+                spec, key, where = payload
+                fields = conn.headers.getlist(key)
+                if not fields:
+                    kwargs[name] = _missing_param(spec, where, fn_name)
+                elif spec.many:
+                    items = [item for _, v in fields for item in field_list_items(v.decode('latin-1'))]
+                    kwargs[name] = (items if spec.type is str else
+                                    [_coerce_param(spec, item, where) for item in items])
+                else:
+                    kwargs[name] = _coerce_param(spec, fields[0][1].decode('latin-1'), where)
+            elif kind is _COOKIE:
+                spec, where = payload
+                raw = conn.cookies.get(spec.name)
+                kwargs[name] = _missing_param(spec, where, fn_name) if raw is None else _coerce_param(spec, raw, where)
             else:  # unreachable: callers pass a plan without DEPENDS
                 raise AssertionError(f'unexpected param kind {kind!r} for {name!r}')
         return kwargs
@@ -970,7 +813,7 @@ def _binder(plan: tuple, has_query: bool, fn):
             value = kwargs[name]
             if value is not None and not holds(value, bound):
                 errors = errors or {}
-                errors.setdefault(name, message)
+                errors.setdefault(error_keys[name], message)
         if errors:
             exc = ValidationError(errors)
             raise _Unbound(f'parameters: {exc}', exc)
@@ -1004,33 +847,40 @@ async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | N
     return kwargs
 
 
-def _split_plan(plan: tuple) -> tuple[tuple, tuple, bool, tuple | None]:
-    """``(bind plan, depends plan, has query, body entry)``.  The body entry
+def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
+    """``(bind plan, depends plan, body entry)``.  The body entry
     binds last, so a bad path or query param is refused unread."""
     bind = []
     depends = []
     body = None
-    has_query = False
     for entry in plan:
         name, kind, payload = entry
         if kind is _ParamKind.DEPENDS:
             depends.append((name, payload))
-        elif kind is _BODY or kind is _DATACLASS:
+        elif kind in _BODY_KINDS:
             body = entry
         elif kind is _PATH:
             spec = (payload, _QUERY_COERCERS.get(payload, payload)) if isinstance(payload, type) else None
             bind.append((name, kind, spec))
         else:
-            has_query |= kind is _QUERY
             bind.append(entry)
-    return tuple(bind), tuple(depends), has_query, body
+    return tuple(bind), tuple(depends), body
 
 
-def _body_value(entry: tuple, raw: bytes, fn_name: str):
-    _name, kind, ann = entry
-    if kind is _DATACLASS or _is_body_dataclass_annotation(ann):
-        return _decode_json_body(ann, raw, fn_name)
-    return raw
+def _body_reader(entry, fn_name):
+    _, kind, model = entry
+    if kind is _ParamKind.FORM:
+        async def read_form(conn):
+            if not _is_urlencoded(conn.headers):
+                raise HTTPException(HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                                    'expected an application/x-www-form-urlencoded body')
+            return _bind_model(model, await conn._urlencoded_form(), raw=None)
+        return read_form
+    if kind is _DATACLASS or _is_body_dataclass_annotation(model):
+        async def read_json(conn):
+            return _decode_json_body(model, await conn.body(), fn_name)
+        return read_json
+    return None
 
 
 def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
@@ -1040,8 +890,8 @@ def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
     """
     from .websocket import WebSocket as _WS  # noqa: PLC0415 — cycle-safe
 
-    bind_plan, depends_plan, has_query, _ = _split_plan(
-        _param_plan(fn, _path_param_names(path), websocket=True))
+    plan = _param_plan(fn, _path_param_names(path), websocket=True)
+    bind_plan, depends_plan, _ = _split_plan(plan)
 
     # The overwhelmingly common shape — a lone ``ws`` — gets a wrapper with no
     # per-connection argument assembly at all.
@@ -1051,7 +901,7 @@ def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
             await fn(_WS(conn, receive, send))
         return _ws_wrapper
 
-    bind = _binder(bind_plan, has_query, fn)
+    bind = _binder(bind_plan, plan.constraints, fn)
     teardown_scope = _teardown_scope(depends_plan)
 
     @wraps(fn)
@@ -1091,29 +941,20 @@ async def _ws_reject(ws, detail: str) -> None:
 
 
 def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
-                   overrides: dict | None = None, status: HTTPStatus | None = None):
+                   overrides: dict | None = None, status: HTTPStatus | None = None,
+                   plan: _ParamPlan | None = None):
     """Adapt a simplified HTTP handler.  Without ``Depends`` it gets the plain
     wrapper, which holds no dependency machinery and binds nothing for a
     handler without parameters."""
-    path_param_names: set[str] = _path_param_names(path)
-    plan = _param_plan(fn, path_param_names)
+    if plan is None:
+        plan = _param_plan(fn, _path_param_names(path), path=path)
 
-    # A default on a path param is the one registration-time signal that the
-    # author may have meant a query param, so say so now rather than let the
-    # shadowing surprise them at request time.
-    for name, p in inspect.signature(fn).parameters.items():
-        if name in path_param_names and p.default is not inspect.Parameter.empty:
-            warnings.warn(
-                f"Simplified handler {fn.__name__!r}: parameter {name!r} matches "
-                f"a path placeholder in {path!r}; its default is never used and "
-                f"the path value shadows any '?{name}=' query key. Rename the "
-                f"parameter (or the placeholder) if you meant a query param.",
-                UserWarning, stacklevel=3)
-
-    bind_plan, depends_plan, has_query, body = _split_plan(plan)
-    bind = _binder(bind_plan, has_query, fn) if bind_plan or body else None
+    bind_plan, depends_plan, body = _split_plan(plan)
+    bind = _binder(bind_plan, plan.constraints, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
+    body_name = body[0] if body else None
+    read_body = _body_reader(body, fn_name) if body else None
 
     send_result = _result_sender(status, response_model)
 
@@ -1129,8 +970,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                     kwargs = bind(conn, None)
                 except _Unbound as exc:
                     raise exc.http from exc.__cause__
-                if body is not None:
-                    kwargs[body[0]] = _body_value(body, await conn.body(), fn_name)
+                if body_name is not None:
+                    kwargs[body_name] = await read_body(conn) if read_body else await conn.body()
                 result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             else:
                 result = (await fn()) if is_async else fn()
@@ -1154,8 +995,8 @@ def _adapt_handler(fn, path: str, converters: dict | None = None, response_model
                 kwargs = bind(conn, None)
             except _Unbound as exc:
                 raise exc.http from exc.__cause__
-            if body is not None:
-                kwargs[body[0]] = _body_value(body, await conn.body(), fn_name)
+            if body_name is not None:
+                kwargs[body_name] = await read_body(conn) if read_body else await conn.body()
         if overrides:
             plan, scope = _overridden(depends_plan, overrides)
         else:
@@ -1562,7 +1403,7 @@ class Router:
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
             original = fn
-            fn = self._adapt(fn, path, scheme, response_model, status)
+            fn, plan = self._adapt(fn, path, scheme, response_model, status)
 
             if hooks is not None:
                 fn._bb_response_headers, fn._bb_request_guard = hooks
@@ -1570,14 +1411,15 @@ class Router:
             logger.debug((path, methods, scheme))
             self[(path, methods, scheme)] = fn
 
-            self._record_route(path, original, name, methods, scheme, response_model, status)
+            self._record_route(path, original, name, methods, scheme, response_model, status, plan)
             return fn
 
         return register
 
-    def _adapt(self, fn, path, scheme, response_model=None, status=None):
-        """*fn* adapted to ``(conn, receive, send)`` when it is a simplified
-        handler: as a WebSocket handler on a WebSocket-only route."""
+    def _adapt(self, fn, path, scheme, response_model=None, status=None) -> tuple:
+        """``(handler, plan)``: *fn* adapted to ``(conn, receive, send)`` when it
+        is a simplified handler, as a WebSocket handler on a WebSocket-only
+        route, and the parameter plan of a simplified HTTP handler, else None."""
         simplified = _is_simplified_handler(fn)
         websocket = simplified and _is_websocket_route(scheme)
         if (response_model is not None or status is not None) and (not simplified or websocket):
@@ -1586,17 +1428,19 @@ class Router:
             raise TypeError(f'a {status.value} route sends no content for response_model')
         if not simplified:
             self.exposes_receive |= _scope_types(scheme)
-            return fn
+            return fn, None
         if websocket:
-            return _adapt_websocket_handler(fn, path, self._dependency_overrides)
+            return _adapt_websocket_handler(fn, path, self._dependency_overrides), None
+        plan = _param_plan(fn, _path_param_names(path), path=path)
         return _adapt_handler(fn, path, self._converters, response_model, self._dependency_overrides,
-                              status)
+                              status, plan), plan
 
     def _register_chain(self, functions, path, methods, scheme,
                         name: str | None = None, original_handler=None,
                         accept_query: Iterable[str] | None = None,
                         response_model: Any = None,
-                        status: HTTPStatus | None = None):
+                        status: HTTPStatus | None = None,
+                        plan: _ParamPlan | None = None):
         """Build a middleware chain from *functions* and register it.
 
         ``accept_query``'s hooks attach to the chain wrapper, not to the inner
@@ -1632,13 +1476,14 @@ class Router:
 
         self[(path, methods, scheme)] = _chain_wrapper
         self._record_route(path, original_handler or fns[-1], name, methods, scheme,
-                           response_model, status)
+                           response_model, status, plan)
 
     def _record_route(self, path: 'str | re.Pattern', handler: Callable,
                       name: str | None,
                       methods: tuple, scheme: tuple | _AnyScheme,
                       response_model: Any = None,
-                      status: HTTPStatus | None = None) -> None:
+                      status: HTTPStatus | None = None,
+                      plan: _ParamPlan | None = None) -> None:
         """Store route metadata for validation, url_path_for, and OpenAPI.
 
         *path* may be a raw ``re.Pattern`` route (the documented custom-regex
@@ -1663,6 +1508,7 @@ class Router:
             explicit_param_specs=explicit_param_specs,
             response_model=response_model,
             status=status,
+            plan=plan,
         )
         if name is not None:
             if name in self._named_routes:
@@ -1815,20 +1661,21 @@ class Router:
         if functions:
             fns = list(functions)
             original = fns[-1]
-            fns[-1] = self._adapt(fns[-1], path, scheme, response_model, status)
+            fns[-1], plan = self._adapt(fns[-1], path, scheme, response_model, status)
             self._register_chain(fns, path, methods, scheme,
                                  name=name, original_handler=original,
                                  accept_query=accept_query, response_model=response_model,
-                                 status=status)
+                                 status=status, plan=plan)
             return lambda fn: fn
 
         if middlewares:
             def decorator(fn):
-                self._register_chain(list(middlewares) + [self._adapt(fn, path, scheme, response_model, status)],
+                adapted, plan = self._adapt(fn, path, scheme, response_model, status)
+                self._register_chain(list(middlewares) + [adapted],
                                      path, methods, scheme,
                                      name=name, original_handler=fn,
                                      accept_query=accept_query, response_model=response_model,
-                                     status=status)
+                                     status=status, plan=plan)
                 return fn
             return decorator
 

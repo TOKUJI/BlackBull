@@ -285,9 +285,9 @@ async def search(q: str, page: int = 1, exact: bool = False):
   with an optional `-`, as the `{id:int}` path converter matches), `float`
   (a finite JSON number), and `bool` (`1/true/yes/on` and `0/false/no/off`,
   case-insensitive).  Path parameters and form fields read them the same way.
-  `T | None` of a supported scalar also works.  Anything else — containers,
-  models — is a registration-time `TypeError`; drop to `Connection` or the raw
-  scope for those.
+  `T | None` of a supported scalar also works, and `list[T]` reads a repeated
+  key.  Anything else — other containers, models — is a registration-time
+  `TypeError`; drop to `Connection` or the raw scope for those.
 - **Required vs optional**: a parameter with a default is optional; without
   one, a request missing the key is answered with **400**.  A value that
   fails coercion (`?page=abc` for `page: int`) is also a 400 — client
@@ -296,8 +296,10 @@ async def search(q: str, page: int = 1, exact: bool = False):
   [annotated-types markers](openapi.md#body-deserialization) as a dataclass
   field; a violation is answered `422 {"errors": {"page": "must be greater than 0"}}`.
   Invalid marker/type pairs and nonpositive `MultipleOf` steps raise `TypeError` at registration.
-- **Repeated keys** (`?tag=a&tag=b`): the last occurrence wins.  For
-  list-valued keys, parse the raw query string as shown below.
+- **Repeated keys** (`?tag=a&tag=b`): a scalar takes the last occurrence;
+  `tag: list[str]` takes every one, in order.  A list default is copied per
+  request.  Constraints go on the list (`MinLen`), not on its items.
+- **Wire name**: `ids: Annotated[list[int], Query('id')]` reads `?id=1&id=2`.
 - **Precedence**: a parameter that matches a `{placeholder}` in the path is
   always a path param — the path value shadows any same-named query key
   (declaring a default on a path param draws a registration-time warning,
@@ -377,6 +379,37 @@ and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int
 Multipart file uploads (`multipart/form-data`) are not yet
 supported by a built-in helper.  Use the `python-multipart`
 package to parse the body manually.
+
+## Headers, cookies and forms as parameters
+
+Name the source in `Annotated` and the router binds it like a query
+parameter:
+
+```python
+from typing import Annotated
+from blackbull import Cookie, Form, Header
+
+@app.route(methods=['POST'], path='/login')
+async def login(form: Annotated[Login, Form()],
+                tenant: Annotated[str, Header('X-Tenant')],
+                session: Annotated[str | None, Cookie()] = None):
+    ...
+```
+
+- **`Header(name)`** matches case-insensitively; without a name it is the
+  parameter name with `_` read as `-` (`trace_id` → `trace-id`).  A scalar
+  takes the first field, like `headers.get()`. Lists preserve field order
+  and split on commas outside quoted strings.
+- **`Cookie(name)`** reads one cookie; the last of a repeated name wins.
+- Types, required-ness, `400` for a missing or uncoercible value and `422`
+  for a constraint are as for [query parameters](#query-parameters).
+  When wire names collide, constraint errors include the source
+  (e.g. `header.key` and `query.key`). WebSocket handlers also accept these sources.
+- **`Form()`** binds the body as `await conn.form(Model)` does.  Another
+  `Content-Type` is answered `415` before the body is read.  It is HTTP only,
+  and a handler has at most one of `body`, a dataclass body or a form.
+- OpenAPI lists each as `in: header` / `in: cookie`, and the form as an
+  `application/x-www-form-urlencoded` request body.
 
 ## Responses
 
