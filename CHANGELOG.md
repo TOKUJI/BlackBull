@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.86.0] — 2026-12-20
+
 ### Added
 
 - `route(response_model=...)` sends only a dataclass model's fields from a
