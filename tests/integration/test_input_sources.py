@@ -6,7 +6,7 @@ import json
 from typing import Annotated
 
 import pytest
-from annotated_types import MinLen
+from annotated_types import Ge, MinLen
 
 from blackbull import BlackBull, Cookie, Depends, Form, Header, Query, WebSocket
 from blackbull.client import HTTP1Client, HTTP2Client
@@ -46,6 +46,10 @@ def _app():
                   name: Annotated[str, Header('X-Name'), MinLen(2)]):
         return {'via': via, 'name': name}
 
+    @app.route(path='/renamed')
+    async def renamed(n: Annotated[int, Query('page-no'), Ge(1)]):
+        return {'n': n}
+
     @app.route(methods=['POST'], path='/login')
     async def login(form: Annotated[Login, Form()], tenant: Annotated[str, Header('X-Tenant')]):
         return {'login': dataclasses.asdict(form), 'tenant': tenant}
@@ -77,7 +81,11 @@ SENT = [
     ('GET', '/ids?id=1', [(b'trace-id', b'x')], b'', 400, None),
     ('GET', '/via', [(b'via', b'a'), (b'via', b'b'), (b'x-name', b'ok')], b'', 200,
      {'via': ['a', 'b'], 'name': 'ok'}),
-    ('GET', '/via', [(b'via', b'a'), (b'x-name', b'k')], b'', 422, None),
+    ('GET', '/via', [(b'via', b'a,, b'), (b'via', b'c'), (b'x-name', b'ok')], b'', 200,
+     {'via': ['a', 'b', 'c'], 'name': 'ok'}),
+    ('GET', '/via', [(b'via', b'a'), (b'x-name', b'k')], b'', 422, {'errors': {'X-Name': 'length must be at least 2'}}),
+    ('GET', '/renamed?page-no=0', [], b'', 422, None),
+    ('GET', '/renamed', [], b'', 400, None),
     ('POST', '/login', FORM + TENANT, b'user=a&age=3&user=b', 200,
      {'login': {'user': 'b', 'age': 3, 'remember': False}, 'tenant': 't1'}),
     ('POST', '/login', FORM + TENANT, b'user=a', 422, None),
@@ -98,6 +106,8 @@ async def test_each_parameter_is_bound_from_its_declared_source(client_cls):
             assert response.status == status, (path, headers, body, response.body)
             if expected is not None:
                 assert json.loads(response.body) == expected, (path, headers, body)
+            if path == '/renamed?page-no=0':
+                assert list(json.loads(response.body)['errors']) == ['page-no']
 
 
 def test_a_websocket_handler_binds_headers_and_repeated_queries():
@@ -143,6 +153,8 @@ async def _marker_on_path(item: Annotated[str, Header()]): ...
 async def _two_bodies(body: bytes, form: Annotated[Login, Form()]): ...
 async def _list_of_dicts(q: list[dict]): ...
 async def _form_on_websocket(ws: WebSocket, form: Annotated[Login, Form()]): ...
+async def _item_constraint(ids: list[Annotated[int, Ge(1)]]): ...
+async def _marked_item_constraint(ids: Annotated[list[Annotated[int, Ge(1)]], Header()]): ...
 
 
 @pytest.mark.parametrize(('fn', 'kwargs'), [
@@ -153,8 +165,10 @@ async def _form_on_websocket(ws: WebSocket, form: Annotated[Login, Form()]): ...
     (_two_bodies, {'methods': ['POST']}),
     (_list_of_dicts, {}),
     (_form_on_websocket, {'scheme': Scheme.websocket}),
+    (_item_constraint, {}),
+    (_marked_item_constraint, {}),
 ], ids=['form-not-dataclass', 'cookie-list', 'marker-and-depends', 'marker-on-path',
-        'two-bodies', 'list-of-dicts', 'form-on-websocket'])
+        'two-bodies', 'list-of-dicts', 'form-on-websocket', 'item-constraint', 'marked-item-constraint'])
 def test_a_declaration_that_cannot_hold_is_refused_at_registration(fn, kwargs):
     with pytest.raises(TypeError):
         _register(BlackBull(), fn, **kwargs)

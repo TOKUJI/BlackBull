@@ -298,7 +298,7 @@ async def search(q: str, page: int = 1, exact: bool = False):
   Invalid marker/type pairs and nonpositive `MultipleOf` steps raise `TypeError` at registration.
 - **Repeated keys** (`?tag=a&tag=b`): a scalar takes the last occurrence;
   `tag: list[str]` takes every one, in order.  A list default is copied per
-  request.
+  request.  Constraints go on the list (`MinLen`), not on its items.
 - **Wire name**: `ids: Annotated[list[int], Query('id')]` reads `?id=1&id=2`.
 - **Precedence**: a parameter that matches a `{placeholder}` in the path is
   always a path param — the path value shadows any same-named query key
@@ -398,7 +398,8 @@ async def login(form: Annotated[Login, Form()],
 
 - **`Header(name)`** matches case-insensitively; without a name it is the
   parameter name with `_` read as `-` (`trace_id` → `trace-id`).  A scalar
-  takes the last field, `list[str]` every field in order.
+  takes the last field; `list[str]` takes every comma-separated element of
+  every field, in order.
 - **`Cookie(name)`** reads one cookie; the last of a repeated name wins.
 - Types, required-ness, `400` for a missing or uncoercible value and `422`
   for a constraint are as for [query parameters](#query-parameters).

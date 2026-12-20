@@ -810,9 +810,14 @@ _MARKER_KINDS = {Header: _ParamKind.HEADER, Cookie: _ParamKind.COOKIE,
 
 
 def _markers(fn, params) -> dict:
-    """``{parameter: marker}`` for each parameter whose ``Annotated`` names a source."""
+    """``{parameter: marker}`` for each parameter whose ``Annotated`` names a
+    source; TypeError for ``Annotated`` on a list item, which no binder checks."""
     out = {}
     for name, ann in _annotations(fn, params, include_extras=True).items():
+        base = _unwrap_optional(get_args(ann)[0] if get_origin(ann) is Annotated else ann)
+        if get_origin(base) is list and any(get_origin(a) is Annotated for a in get_args(base)):
+            raise TypeError(f"handler {fn.__name__!r}: parameter {name!r} annotates a list "
+                            f"item; constrain the list itself (MinLen/MaxLen)")
         if get_origin(ann) is not Annotated:
             continue
         found = [m for m in get_args(ann)[1:] if type(m) in _MARKER_KINDS]
@@ -1031,6 +1036,9 @@ def _binder(plan: tuple, has_query: bool, fn):
     query_specs = tuple((name, payload) for name, kind, payload in plan
                         if kind is _QUERY)
     query_names = {spec.name: name for name, spec in query_specs}
+    # A 422 names a parameter as the client sent it.
+    wire = {name: payload.name for name, kind, payload in plan
+            if kind in _CONSTRAINED_KINDS and kind is not _PATH}
     # A non-ASCII parameter name keeps the full parser: its raw spelling is
     # ambiguous between latin-1 and UTF-8, and that is not the hot path.
     fast_query = bool(query_specs) and all(key.isascii() for key in query_names)
@@ -1067,7 +1075,7 @@ def _binder(plan: tuple, has_query: bool, fn):
                 raw = query.get(name, _QUERY_MISSING)
                 if raw is _QUERY_MISSING:
                     if payload.required:
-                        detail = f'missing required query parameter {name!r} for handler {fn_name!r}'
+                        detail = f'missing required query parameter {payload.name!r} for handler {fn_name!r}'
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail))
                     kwargs[name] = payload.default
                 else:
@@ -1076,7 +1084,7 @@ def _binder(plan: tuple, has_query: bool, fn):
                                         if fast_query else payload.coercer(raw))
                     except (ValueError, TypeError) as exc:
                         shown = unquote_plus(raw.decode('latin-1')) if isinstance(raw, bytes) else raw
-                        detail = (f'query parameter {name!r}: cannot coerce {shown!r} '
+                        detail = (f'query parameter {payload.name!r}: cannot coerce {shown!r} '
                                   f'to {payload.type.__name__}')
                         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
             elif kind is _PATH:
@@ -1106,8 +1114,10 @@ def _binder(plan: tuple, has_query: bool, fn):
                 fields = conn.headers.getlist(key)
                 if not fields:
                     kwargs[name] = _absent(spec, where, fn_name)
-                elif spec.many:
-                    kwargs[name] = [_coerced(spec, v.decode('latin-1'), where, False) for _, v in fields]
+                elif spec.many:  # RFC 9110 §5.6.1: one list, however many lines
+                    kwargs[name] = [_coerced(spec, item, where, False) for _, v in fields
+                                    for part in v.decode('latin-1').split(',')
+                                    if (item := part.strip(' \t'))]
                 else:
                     kwargs[name] = _coerced(spec, fields[-1][1].decode('latin-1'), where, False)
             elif kind is _ParamKind.COOKIE:
@@ -1130,7 +1140,7 @@ def _binder(plan: tuple, has_query: bool, fn):
             value = kwargs[name]
             if value is not None and not holds(value, bound):
                 errors = errors or {}
-                errors.setdefault(name, message)
+                errors.setdefault(wire.get(name, name), message)
         if errors:
             exc = ValidationError(errors)
             raise _Unbound(f'parameters: {exc}', exc)
