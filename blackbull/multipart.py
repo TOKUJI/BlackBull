@@ -6,6 +6,7 @@ from http import HTTPStatus
 from typing import BinaryIO
 
 from .errors import HTTPException
+from .protocol.field_grammar import media_type
 
 #: A file part moves from memory to a temporary file past this size.
 _SPOOL_BYTES = 1 << 20
@@ -67,10 +68,10 @@ class _MultipartForm:
         """The declared fields of *conn*'s body: text as ``str`` (the last of a
         repeated name), files as [`UploadFile`][] (a list for a list field)."""
         mp = self._mp
-        media_type, params = mp.parse_options_header(conn.headers.get(b'content-type', b''))
-        if media_type != b'multipart/form-data':
+        content_type = conn.headers.get(b'content-type', b'')
+        if media_type(content_type) != b'multipart/form-data':
             raise HTTPException(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, 'expected a multipart/form-data body')
-        boundary = params.get(b'boundary')
+        boundary = mp.parse_options_header(content_type)[1].get(b'boundary')
         if not boundary:
             raise HTTPException(HTTPStatus.BAD_REQUEST, 'multipart body without a boundary')
         parts = _Parts(self, _OPENED.get())

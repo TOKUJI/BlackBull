@@ -98,6 +98,8 @@ SENT = [
     ('/report', MP, body(part(b'note', b'hi'), part(b'attachment', BIG, b'big.bin', b'application/octet-stream')),
      200, {'note': 'hi', 'pages': 1, 'attachment': {'filename': 'big.bin', 'type': 'application/octet-stream',
                                                     'size': len(BIG), 'sha': sha(BIG)}}),
+    ('/report', [(b'content-type', b'Multipart/Form-Data; boundary=bNd')], body(part(b'note', b'hi'), DATA), 200,
+     {'note': 'hi', 'pages': 1, 'attachment': DATA_SEEN}),
     ('/report', MP, body(part(b'note', b'hi')), 422, {'errors': {'attachment': 'required'}}),
     ('/report', MP, body(part(b'note', b'hi'), DATA, part(b'pages', b'x')), 422, None),
     ('/report', MP, body(part(b'note', b'h'), DATA), 422, {'errors': {'note': 'length must be at least 2'}}),
