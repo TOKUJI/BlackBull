@@ -68,23 +68,24 @@ def _path_to_oas(template: str) -> str:
     return re.sub(r'\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}', r'{\1}', template)
 
 
-def _parameters(handler, param_specs: Mapping[str, str]) -> list[dict]:
+def _handler_plan(handler, param_specs: Mapping[str, str]) -> tuple | None:
+    """The router's registration-time classification, so the spec cannot
+    disagree with what the binder resolves; None for a full handler or one
+    registration refuses."""
+    if not _is_simplified_handler(handler):
+        return None
+    try:
+        return _param_plan(handler, set(param_specs))
+    except (TypeError, ValueError):
+        return None
+
+
+def _parameters(plan: tuple, param_specs: Mapping[str, str]) -> list[dict]:
     """``in: path`` then ``in: query`` entries for a route.
 
-    Reuses the router's registration-time classifier so the spec cannot
-    disagree with what the binder resolves.  A placeholder captured as text
-    takes the scalar type the binder coerces it to.  ``Depends`` params, and
-    every param of a full-ASGI handler or one the classifier rejects, carry
-    no entry.
+    A placeholder captured as text takes the scalar type the binder coerces
+    it to.  ``Depends`` params carry no entry.
     """
-    from .router import _is_simplified_handler, _param_plan, _ParamKind
-
-    plan: tuple = ()
-    if _is_simplified_handler(handler):
-        try:
-            plan = _param_plan(handler, set(param_specs))
-        except (TypeError, ValueError):
-            pass  # registration refuses such a handler
     coerced = {name: _PRIMITIVE_SCHEMAS[payload] for name, kind, payload in plan
                if kind is _ParamKind.PATH and isinstance(payload, type)
                and payload in _PRIMITIVE_SCHEMAS}
@@ -262,17 +263,13 @@ def _resolved_hints(handler) -> dict[str, Any]:
         return {}
 
 
-def _request_body(handler, param_specs: Mapping[str, str]) -> tuple[bool, Any]:
-    """``(may read the body, declared dataclass or None)``, from the signature.
+def _request_body(plan: tuple | None) -> tuple[bool, Any]:
+    """``(may read the body, declared dataclass or None)``.
 
     A ``conn``, a ``Depends`` provider or a full handler may read it by hand.
     """
-    if not _is_simplified_handler(handler):
+    if plan is None:
         return True, None
-    try:
-        plan = _param_plan(handler, set(param_specs))
-    except TypeError:
-        return True, None  # Registration refuses it.
     reads = False
     for _, kind, ann in plan:
         if kind is _ParamKind.BODY or kind is _ParamKind.DATACLASS:
@@ -304,7 +301,8 @@ def _operation(handler, param_specs: Mapping[str, str],
     if description:
         op['description'] = description
 
-    params = _parameters(handler, param_specs)
+    plan = _handler_plan(handler, param_specs)
+    params = _parameters(plan or (), param_specs)
     if params:
         try:
             constraints = _parameter_constraints(handler, [p['name'] for p in params])
@@ -322,7 +320,7 @@ def _operation(handler, param_specs: Mapping[str, str],
     hints = _resolved_hints(handler)
     body_type = None
     if method in _BODY_METHODS:
-        reads, body_type = _request_body(handler, param_specs)
+        reads, body_type = _request_body(plan)
         if reads:
             body_schema = _type_to_schema(body_type, request=True) if body_type is not None else {'type': 'object'}
             op['requestBody'] = {
