@@ -792,6 +792,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#headers-cookies-and-forms-as-parameters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Headers, cookies and forms as parameters
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#responses" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4181,6 +4192,34 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../../api/blackbull/params/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    params
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     
     
     
@@ -4190,10 +4229,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_25" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_26" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_25" id="__nav_5_4_1_25_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_26" id="__nav_5_4_1_26_label" tabindex="0">
             
   
   
@@ -4211,8 +4250,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_25_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_25">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_26_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_26">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -4609,10 +4648,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_29" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_29" id="__nav_5_4_1_29_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
             
   
   
@@ -4630,8 +4669,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_29_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_29">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_30">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -5532,10 +5571,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
             
   
   
@@ -5553,8 +5592,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_30">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_31">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -6440,6 +6479,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#headers-cookies-and-forms-as-parameters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Headers, cookies and forms as parameters
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#responses" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6904,9 +6954,9 @@ string, coerced to its annotation:</p>
   with an optional <code>-</code>, as the <code>{id:int}</code> path converter matches), <code>float</code>
   (a finite JSON number), and <code>bool</code> (<code>1/true/yes/on</code> and <code>0/false/no/off</code>,
   case-insensitive).  Path parameters and form fields read them the same way.
-  <code>T | None</code> of a supported scalar also works.  Anything else — containers,
-  models — is a registration-time <code>TypeError</code>; drop to <code>Connection</code> or the raw
-  scope for those.</li>
+  <code>T | None</code> of a supported scalar also works, and <code>list[T]</code> reads a repeated
+  key.  Anything else — other containers, models — is a registration-time
+  <code>TypeError</code>; drop to <code>Connection</code> or the raw scope for those.</li>
 <li><strong>Required vs optional</strong>: a parameter with a default is optional; without
   one, a request missing the key is answered with <strong>400</strong>.  A value that
   fails coercion (<code>?page=abc</code> for <code>page: int</code>) is also a 400 — client
@@ -6915,8 +6965,10 @@ string, coerced to its annotation:</p>
   <a href="../openapi/#body-deserialization">annotated-types markers</a> as a dataclass
   field; a violation is answered <code>422 {"errors": {"page": "must be greater than 0"}}</code>.
   Invalid marker/type pairs and nonpositive <code>MultipleOf</code> steps raise <code>TypeError</code> at registration.</li>
-<li><strong>Repeated keys</strong> (<code>?tag=a&amp;tag=b</code>): the last occurrence wins.  For
-  list-valued keys, parse the raw query string as shown below.</li>
+<li><strong>Repeated keys</strong> (<code>?tag=a&amp;tag=b</code>): a scalar takes the last occurrence;
+  <code>tag: list[str]</code> takes every one, in order.  A list default is copied per
+  request.  Constraints go on the list (<code>MinLen</code>), not on its items.</li>
+<li><strong>Wire name</strong>: <code>ids: Annotated[list[int], Query('id')]</code> reads <code>?id=1&amp;id=2</code>.</li>
 <li><strong>Precedence</strong>: a parameter that matches a <code>{placeholder}</code> in the path is
   always a path param — the path value shadows any same-named query key
   (declaring a default on a path param draws a registration-time warning,
@@ -6983,6 +7035,34 @@ and unknown fields such as a CSRF token are ignored.  Fields must be <code>str</
 <p>Multipart file uploads (<code>multipart/form-data</code>) are not yet
 supported by a built-in helper.  Use the <code>python-multipart</code>
 package to parse the body manually.</p>
+<h2 id="headers-cookies-and-forms-as-parameters">Headers, cookies and forms as parameters<a class="headerlink" href="#headers-cookies-and-forms-as-parameters" title="Permanent link">&para;</a></h2>
+<p>Name the source in <code>Annotated</code> and the router binds it like a query
+parameter:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Annotated</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">Cookie</span><span class="p">,</span> <span class="n">Form</span><span class="p">,</span> <span class="n">Header</span>
+
+<span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">methods</span><span class="o">=</span><span class="p">[</span><span class="s1">'POST'</span><span class="p">],</span> <span class="n">path</span><span class="o">=</span><span class="s1">'/login'</span><span class="p">)</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">login</span><span class="p">(</span><span class="n">form</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="n">Login</span><span class="p">,</span> <span class="n">Form</span><span class="p">()],</span>
+                <span class="n">tenant</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Header</span><span class="p">(</span><span class="s1">'X-Tenant'</span><span class="p">)],</span>
+                <span class="n">session</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">Cookie</span><span class="p">()]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+<ul>
+<li><strong><code>Header(name)</code></strong> matches case-insensitively; without a name it is the
+  parameter name with <code>_</code> read as <code>-</code> (<code>trace_id</code> → <code>trace-id</code>).  A scalar
+  takes the first field, like <code>headers.get()</code>. Lists preserve field order
+  and split on commas outside quoted strings.</li>
+<li><strong><code>Cookie(name)</code></strong> reads one cookie; the last of a repeated name wins.</li>
+<li>Types, required-ness, <code>400</code> for a missing or uncoercible value and <code>422</code>
+  for a constraint are as for <a href="#query-parameters">query parameters</a>.
+  When wire names collide, constraint errors include the source
+  (e.g. <code>header.key</code> and <code>query.key</code>). WebSocket handlers also accept these sources.</li>
+<li><strong><code>Form()</code></strong> binds the body as <code>await conn.form(Model)</code> does.  Another
+  <code>Content-Type</code> is answered <code>415</code> before the body is read.  It is HTTP only,
+  and a handler has at most one of <code>body</code>, a dataclass body or a form.</li>
+<li>OpenAPI lists each as <code>in: header</code> / <code>in: cookie</code>, and the form as an
+  <code>application/x-www-form-urlencoded</code> request body.</li>
+</ul>
 <h2 id="responses">Responses<a class="headerlink" href="#responses" title="Permanent link">&para;</a></h2>
 <div class="admonition note">
 <p class="admonition-title">Native send path</p>

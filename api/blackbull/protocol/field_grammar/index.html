@@ -3831,6 +3831,34 @@
                 
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../../params/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    params
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
     
   
   
@@ -3844,10 +3872,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_25" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_26" checked>
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_25" id="__nav_5_4_1_25_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_26" id="__nav_5_4_1_26_label" tabindex="0">
             
   
   
@@ -3865,8 +3893,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_25_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_5_4_1_25">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_26_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5_4_1_26">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -4020,6 +4048,17 @@
     <span class="md-ellipsis">
       
         field_line
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.protocol.field_grammar.field_list_items" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        field_list_items
       
     </span>
   </a>
@@ -4459,10 +4498,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_29" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_29" id="__nav_5_4_1_29_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
             
   
   
@@ -4480,8 +4519,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_29_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_29">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_30">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -5382,10 +5421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_30" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_4_1_31" >
         
           
-          <label class="md-nav__link" for="__nav_5_4_1_30" id="__nav_5_4_1_30_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_5_4_1_31" id="__nav_5_4_1_31_label" tabindex="0">
             
   
   
@@ -5403,8 +5442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_30_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5_4_1_30">
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_5_4_1_31_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4_1_31">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -6196,6 +6235,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.protocol.field_grammar.field_list_items" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        field_list_items
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.protocol.field_grammar.field_value" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6434,6 +6484,25 @@ its value without edge SP/HTAB (RFC 9112 §5).</p>
 <p>The value carries no CTL unless <em>check</em> is false because the caller has
 already proved the octets clean.  Raises <a class="autorefs autorefs-internal" href="#blackbull.protocol.field_grammar.FieldError"><code>FieldError</code></a> for obs-fold, a
 missing colon, whitespace before the colon, a name outside tchar, or a CTL.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.protocol.field_grammar.field_list_items" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">field_list_items</span><span class="p">(</span><span class="n">value</span><span class="p">)</span></code>
+
+<a href="#blackbull.protocol.field_grammar.field_list_items" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The non-empty members of a comma-separated field value, OWS stripped
+and quoted strings kept as written.</p>
 
 
     </div>
