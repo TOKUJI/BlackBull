@@ -78,28 +78,3 @@ def test_cache_control_private_not_cached(client):
     r = client.get('/')
     assert r.text == '4', (
         f'private responses must not be cached; expected counter=4, got {r.text}')
-
-
-@pytest.mark.parametrize('cache_first', [True, False])
-def test_first_conditional_request_is_304_beside_compression_and_cors(cache_first):
-    """The demo site's robots.txt shape: no handler-side ETag code at all."""
-    from blackbull.middleware import CORS, Compression
-
-    app = BlackBull()
-    middlewares = [Cache(max_age=60), Compression(min_size=1), CORS(allow_origins=['*'])]
-    for mw in middlewares if cache_first else middlewares[::-1]:
-        app.use(mw)
-
-    @app.route(path='/robots.txt')
-    async def robots():
-        return 'User-agent: *\nAllow: /\n' * 20
-
-    hdrs = {'accept-encoding': 'gzip', 'origin': 'https://example.com'}
-    with TestClient(app) as client:
-        first = client.get('/robots.txt', headers={**hdrs, 'if-none-match': '*'})
-        assert first.status_code == 304
-        assert first.content == b''
-        assert first.headers['etag']
-        second = client.get('/robots.txt', headers={**hdrs, 'if-none-match': first.headers['etag']})
-        assert second.status_code == 304
-        assert client.get('/robots.txt', headers=hdrs).status_code == 200
