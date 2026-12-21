@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- A simplified handler on a compiled-regex route binds the pattern's named
+  groups like `{name}` placeholders. Unmatched groups require nullable or
+  unannotated parameters. OpenAPI omits regex routes and `url_path_for`
+  raises `ValueError` for them (BLA-804).
 ### Deprecated
 
 - `blackbull.CORS` and `blackbull.TrustedProxy`: import them from
