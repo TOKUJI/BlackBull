@@ -110,7 +110,7 @@ def test_the_deprecated_alias_is_not_exported():
 def test_star_import_delivers_exactly_all():
     ns: dict = {}
     exec('from blackbull import *', ns)       # noqa: S102
-    delivered = {n for n in ns if not n.startswith('_')}
+    delivered = {n for n in ns if n != '__builtins__'}
     assert delivered == set(blackbull.__all__)
 
 
@@ -124,3 +124,10 @@ def test_importing_the_package_loads_the_server():
                          timeout=60, check=True).stdout
     assert out.strip() == 'True'
 
+
+
+
+def test_star_import_delivers_the_version():
+    ns: dict = {}
+    exec('from blackbull import *', ns)       # noqa: S102
+    assert ns['__version__'] == blackbull.__version__

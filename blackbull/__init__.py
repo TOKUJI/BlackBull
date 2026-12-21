@@ -51,7 +51,7 @@ from .server.listener import InheritedFd, Listener, Tcp, Unix
 
 __all__ = [
     # application + entry points
-    'BlackBull', 'serve', 'AppConfig', 'ASGIApp',
+    'BlackBull', 'serve', 'AppConfig', 'ASGIApp', '__version__',
     # routing
     'RouteInfo', 'HTTPException', 'UnprocessableQuery', 'ValidationError', 'QUERY',
     # request side
