@@ -147,7 +147,7 @@ If a file `app.js` has a sibling on disk like `app.js.br`,
 `app.js.zst`, or `app.js.gz`, `StaticFiles` will serve the
 sibling (with the right `Content-Encoding` header) when the
 client's `Accept-Encoding` allows it, using the same
-[acceptance rules as dynamic compression](middleware.md#compression-compress).
+[acceptance rules as dynamic compression](middleware.md#compression).
 Preference order is `br > zstd > gzip`.
 
 ```
@@ -273,7 +273,7 @@ To gzip / brotli / zstd static content on the fly, layer the
 `Compression` middleware globally:
 
 ```python
-from blackbull.middleware.compression import Compression
+from blackbull.middleware import Compression
 
 app.use(Compression())
 app.static('/assets', 'public/assets')

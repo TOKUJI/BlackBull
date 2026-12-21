@@ -32,6 +32,12 @@ metadata; reinstall an editable checkout after changing that version.
 - `Cache` answers a matching `If-None-Match` with `304` for GET and HEAD
   on both storage and replay of 2xx responses. Other methods with this
   header go to the handler. ETags may contain commas (BLA-807).
+### Deprecated
+
+- `blackbull.CORS` and `blackbull.TrustedProxy`: import them from
+  `blackbull.middleware`, where every built-in middleware lives. They keep
+  working and do not warn yet; removed no earlier than 2027-12-21 (BBD019,
+  BLA-805).
 
 ## [0.86.0] — 2026-12-20
 
