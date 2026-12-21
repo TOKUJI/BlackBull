@@ -1,9 +1,10 @@
 import pytest
 from hpack import Decoder, Encoder
 
-from blackbull import CORS, BlackBull
+from blackbull import BlackBull
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.env import reset_settings_cache
+from blackbull.middleware import CORS
 from tests.conformance.http2._harness import h2_connect, h2_section, h2_terminal
 from tests.harness import served
 

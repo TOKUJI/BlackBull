@@ -45,6 +45,7 @@ pytest -W error::blackbull.BlackBullDeprecationWarning
 | BBD016 | StepOp, StepOpH1Server, StepOpH2 and StepOpH2Client, the step tags of the v1 scenario JSON | the step classes, which name each step in the JSON | v0.84.0 | no earlier than 2027-12-12 | yes | BLA-584 |
 | BBD017 | the scenario_*_to_json and scenario_*_from_json functions | the scenario class methods to_json() and from_json() | v0.85.0 | no earlier than 2027-12-17 | yes | BLA-403 |
 | BBD018 | blackbull.client.WebSocketH2Session | blackbull.client.WebSocketSession | v0.85.0 | no earlier than 2027-12-17 | yes | BLA-556 |
+| BBD019 | blackbull.CORS and blackbull.TrustedProxy | blackbull.middleware.CORS and blackbull.middleware.TrustedProxy | v0.86.1 | no earlier than 2027-12-21 | no | BLA-805 |
 
 The table is generated from `blackbull/deprecations.py`; a test fails when
 the two differ.

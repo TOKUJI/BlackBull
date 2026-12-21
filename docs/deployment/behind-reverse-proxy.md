@@ -22,7 +22,7 @@ By default `conn.client` is the raw TCP peer — the proxy's address — and
 app = BlackBull(trusted_proxies=['127.0.0.1', '::1'])
 
 # Or register explicitly for more control (e.g. a private subnet):
-from blackbull import TrustedProxy
+from blackbull.middleware import TrustedProxy
 app.use(TrustedProxy(['127.0.0.1', '::1', '10.0.0.0/8']))
 ```
 
