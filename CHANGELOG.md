@@ -27,6 +27,12 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Cache` answers a matching `If-None-Match` with `304` on the request that
+  stores the response too, not only on later hits, and only for a 2xx
+  response: a cached 3xx or 4xx is sent as itself (BLA-807).
+
 ## [0.86.0] — 2026-12-20
 
 ### Added

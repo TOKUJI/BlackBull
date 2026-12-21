@@ -313,6 +313,79 @@ class TestETag:
         assert status == 304
 
 
+@pytest.mark.asyncio
+class TestIfNoneMatchOnMiss:
+    """The first request is answered like every later one: RFC 9110 §13.1.2."""
+
+    @staticmethod
+    def _names(hdrs):
+        return {k.lower() for k, _ in hdrs}
+
+    async def test_star_on_a_miss_is_304_and_the_response_is_still_stored(self):
+        mw = Cache()
+        cn, counter = _make_handler(extra_headers=[(b'cache-control', b'max-age=60')])
+        status, hdrs, body = _split_response(
+            await _run(mw, _scope(headers=[(b'if-none-match', b'*')]), cn))
+        assert (status, body) == (304, b'')
+        assert {b'etag', b'cache-control'} <= self._names(hdrs)
+        assert b'content-type' not in self._names(hdrs)
+        status, _, body = _split_response(await _run(mw, _scope(), cn))
+        assert (status, body, counter['n']) == (200, b'hello', 1)
+
+    async def test_a_listed_weak_match_of_the_handler_etag_is_304(self):
+        mw = Cache()
+        cn, _ = _make_handler(extra_headers=[(b'etag', b'"v1"')])
+        status, hdrs, _ = _split_response(await _run(
+            mw, _scope(headers=[(b'if-none-match', b'"other", W/"v1"')]), cn))
+        assert status == 304
+        assert (b'etag', b'"v1"') in hdrs
+
+    async def test_a_generated_etag_is_compared(self):
+        first = Cache()
+        cn, _ = _make_handler()
+        _, hdrs, _ = _split_response(await _run(first, _scope(), cn))
+        etag = next(v for k, v in hdrs if k == b'etag')
+        status, _, _ = _split_response(await _run(
+            Cache(), _scope(headers=[(b'if-none-match', etag)]), cn))
+        assert status == 304
+
+    async def test_a_mismatch_is_200_and_stored(self):
+        mw = Cache()
+        cn, counter = _make_handler(extra_headers=[(b'etag', b'"v1"')])
+        status, _, body = _split_response(await _run(
+            mw, _scope(headers=[(b'if-none-match', b'"v0"')]), cn))
+        assert (status, body) == (200, b'hello')
+        await _run(mw, _scope(), cn)
+        assert counter['n'] == 1
+
+    async def test_vary_and_cache_control_survive_on_a_miss(self):
+        mw = Cache()
+        cn, _ = _make_handler(extra_headers=[(b'vary', b'Accept-Encoding'),
+                                             (b'cache-control', b'max-age=60')])
+        status, hdrs, _ = _split_response(await _run(mw, _scope(headers=[
+            (b'accept-encoding', b'gzip'), (b'if-none-match', b'*')]), cn))
+        assert status == 304
+        assert (b'vary', b'Accept-Encoding') in hdrs
+        assert (b'cache-control', b'max-age=60') in hdrs
+
+    async def test_head_on_a_miss_is_304(self):
+        mw = Cache()
+        cn, _ = _make_handler()
+        status, _, _ = _split_response(await _run(
+            mw, _scope(method='HEAD', headers=[(b'if-none-match', b'*')]), cn))
+        assert status == 304
+
+    @pytest.mark.parametrize('status', [404, 301])
+    async def test_a_non_2xx_response_ignores_the_precondition(self, status):
+        """RFC 9110 §13.2.1: only a 2xx response is replaced by 304, hit or miss."""
+        mw = Cache()
+        cn, counter = _make_handler(status=status)
+        inm = _scope(headers=[(b'if-none-match', b'*')])
+        assert _split_response(await _run(mw, inm, cn))[0] == status
+        assert _split_response(await _run(mw, _scope(headers=[(b'if-none-match', b'*')]), cn))[0] == status
+        assert counter['n'] == 1
+
+
 # ---------------------------------------------------------------------------
 # TTL / expiry
 # ---------------------------------------------------------------------------
@@ -553,21 +626,30 @@ class TestRequestDirectives:
         assert counter['n'] == 1
         assert spy.call_count == 1
 
-    async def test_request_no_cache_is_not_answered_304_by_the_cache(self):
+    async def test_request_no_cache_is_answered_from_a_fresh_response(self):
         """A conditional request with ``no-cache`` is the origin's to answer:
-        the stored copy must not be turned into a 304 behind its back."""
+        the If-None-Match is compared with what the handler sends now, never
+        with the stored copy."""
         mw = Cache()
-        cn, counter = _make_handler()
-        first = await _run(mw, _scope(), cn)
-        etag = next(v for n, v in _split_response(first)[1]
-                    if n.lower() == b'etag')
+        bodies = iter([b'old', b'new', b'new'])
+        calls = []
 
-        sent = await _run(mw, _scope(headers=[
-            (b'cache-control', b'no-cache'), (b'if-none-match', etag)]), cn)
+        async def cn(scope, receive, send):
+            calls.append(1)
+            await send({'type': 'http.response.start', 'status': 200,
+                        'headers': [(b'content-type', b'text/plain')]})
+            await send({'type': 'http.response.body', 'body': next(bodies)})
 
-        status, _, body = _split_response(sent)
-        assert counter['n'] == 2
-        assert (status, body) == (200, b'hello')
+        def etag_of(sent):
+            return next(v for n, v in _split_response(sent)[1] if n == b'etag')
+
+        old = etag_of(await _run(mw, _scope(), cn))
+        revalidate = [(b'cache-control', b'no-cache'), (b'if-none-match', old)]
+        sent = await _run(mw, _scope(headers=revalidate), cn)
+        assert _split_response(sent)[0::2] == (200, b'new')
+        revalidate[1] = (b'if-none-match', etag_of(sent))
+        assert _split_response(await _run(mw, _scope(headers=revalidate), cn))[0] == 304
+        assert len(calls) == 3
 
     async def test_request_max_age_bounds_the_age_it_accepts(self):
         mw = Cache()

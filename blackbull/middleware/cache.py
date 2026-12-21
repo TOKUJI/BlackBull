@@ -165,7 +165,7 @@ class Cache:
             variants.entries.move_to_end(variant_key)
             age = max(0, int(entry.age()))
             inm = conn.headers.get_combined(b'if-none-match')
-            if inm and if_none_match_hit(inm, entry.etag):
+            if inm and _not_modified(inm, entry):
                 await send(entry.not_modified(age))
                 return
             await send(entry.replay(age))
@@ -189,7 +189,7 @@ class Cache:
                   vary_fields: tuple[bytes, ...], status: int,
                   headers: list[tuple[bytes, bytes]],
                   directives: list[tuple[bytes, bytes | None]], body: bytes,
-                  etag: bytes) -> None:
+                  etag: bytes) -> _StoredResponse:
         """Store one response, evicting whatever makes room for it."""
         stated = _stated_freshness(headers, directives)
         # Only a response that states no usable lifetime takes the default.
@@ -206,7 +206,7 @@ class Cache:
         key = _variant_key(vary_fields, req_headers)
         stored = _owned_response_fields(headers)
         stored.discard(b'age')
-        bucket.entries[key] = _StoredResponse(
+        entry = bucket.entries[key] = _StoredResponse(
             status=status, header=stored,
             not_modified_header=stored.without(_NOT_IN_304),
             body=body, etag=etag,
@@ -217,6 +217,7 @@ class Cache:
             bucket.entries.popitem(last=False)
         while len(self._store) > self._max_entries:
             self._store.popitem(last=False)
+        return entry
 
     def _etag(self, body: bytes) -> bytes:
         # Weak: what is hashed is the body, while a variant served to another
@@ -306,10 +307,19 @@ class _Capture:
                     buffered.header = self._headers
                     break
         if etag is not None:
-            self._cache._remember(self._base_key, self._conn.headers,
-                                  self._vary_fields, self._status,
-                                  self._headers, self._directives, body, etag)
+            entry = self._cache._remember(self._base_key, self._conn.headers,
+                                          self._vary_fields, self._status,
+                                          self._headers, self._directives, body, etag)
+            inm = self._conn.headers.get_combined(b'if-none-match')
+            if inm and _not_modified(inm, entry):
+                self._held.clear()
+                self._held.append(entry.not_modified(max(0, int(entry.age()))))
         await self.release()
+
+
+def _not_modified(inm: bytes, entry: _StoredResponse) -> bool:
+    """RFC 9110 §13.1.2 and §13.2.1: *inm* names a 2xx response's ETag."""
+    return 200 <= entry.status < 300 and if_none_match_hit(inm, entry.etag)
 
 
 # --- header inspection helpers ---------------------------------------------

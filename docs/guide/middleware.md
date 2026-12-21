@@ -358,9 +358,10 @@ async def account(conn):
 ```
 
 A weak ETag (`W/"<sha256-prefix>"`) is generated automatically when
-the handler doesn't supply one.  Subsequent requests with a
-matching `If-None-Match` header receive `304 Not Modified` with no
-body; it carries the stored response's fields except `Content-Type`,
+the handler doesn't supply one.  A request whose `If-None-Match`
+matches the ETag of a stored 2xx response — on the request that stores
+it as on later ones — receives `304 Not Modified` with no body; it
+carries the stored response's fields except `Content-Type`,
 `Content-Encoding`, `Content-Language`, `Content-Length` and
 `Last-Modified` (RFC 9110 §15.4.5).
 
@@ -374,8 +375,8 @@ directives — an unterminated quoted string, say — is never acted
 on: the response is not stored, and a request carrying one goes to
 the handler with its response left unstored.  A
 request's `no-store`, `no-cache`, `max-age` or `Pragma: no-cache`
-goes to the handler instead — a conditional request then gets the
-handler's own `304`, never one the cache made up — and a replayed
+goes to the handler instead — a conditional request is then compared
+with the handler's fresh response, never the stored copy — and a replayed
 response carries its current `Age`.  `min-fresh`, `max-stale` and
 `only-if-cached` are not implemented.
 
