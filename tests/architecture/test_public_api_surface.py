@@ -112,6 +112,7 @@ def test_star_import_delivers_exactly_all():
     exec('from blackbull import *', ns)       # noqa: S102
     delivered = {n for n in ns if n != '__builtins__'}
     assert delivered == set(blackbull.__all__)
+    assert ns['__version__'] == blackbull.__version__
 
 
 def test_importing_the_package_loads_the_server():
@@ -123,9 +124,3 @@ def test_importing_the_package_loads_the_server():
     out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True,
                          timeout=60, check=True).stdout
     assert out.strip() == 'True'
-
-
-def test_star_import_delivers_the_version():
-    ns: dict = {}
-    exec('from blackbull import *', ns)       # noqa: S102
-    assert ns['__version__'] == blackbull.__version__
