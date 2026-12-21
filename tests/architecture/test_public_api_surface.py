@@ -125,8 +125,6 @@ def test_importing_the_package_loads_the_server():
     assert out.strip() == 'True'
 
 
-
-
 def test_star_import_delivers_the_version():
     ns: dict = {}
     exec('from blackbull import *', ns)       # noqa: S102
