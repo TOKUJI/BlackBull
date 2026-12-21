@@ -24,7 +24,7 @@ from .params import (_BODY_KINDS, _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan,
                      _RequestParamSpec, _param_plan)
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int,
-                         _checker, _response_fitter, _tests)
+                         _checker, _response_fitter, _tests, _unwrap_optional)
 from .connection import _is_urlencoded, refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -366,6 +366,8 @@ class _RouteInfo:
     status: HTTPStatus | None = None
     # The parameter plan of a simplified HTTP handler; None for any other.
     plan: _ParamPlan | None = None
+    # A compiled-regex route: its template is the pattern, not an OpenAPI path.
+    regex: bool = False
 
 
 class RouteInfo(NamedTuple):
@@ -679,8 +681,10 @@ def _set_path_params(target, receive, params: dict) -> None:
     _conn_of(target, receive).path_params.update(params)
 
 
-def _path_param_names(path: str) -> set[str]:
-    """The ``{name}`` placeholders declared in a route *path*."""
+def _path_param_names(path: str | re.Pattern) -> set[str]:
+    """The ``{name}`` placeholders, or a compiled pattern's named groups."""
+    if isinstance(path, re.Pattern):
+        return set(path.groupindex)
     return {m.group(1) for m in Router._param_pattern.finditer(path)}
 
 
@@ -774,9 +778,11 @@ def _binder(plan: tuple, constraints, fn):
                 raw = conn.path_params.get(name, '')
                 if payload is not None and not isinstance(raw, payload[0]):
                     try:
+                        if raw is None:
+                            raise ValueError('unmatched group')
                         kwargs[name] = payload[1](raw)
                     except (ValueError, TypeError) as exc:
-                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[0].__name__}'
+                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[2]}'
                         raise _Unbound(detail, HTTPException(HTTPStatus.NOT_FOUND, detail)) from exc
                 else:
                     kwargs[name] = raw
@@ -860,7 +866,11 @@ def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
         elif kind in _BODY_KINDS:
             body = entry
         elif kind is _PATH:
-            spec = (payload, _QUERY_COERCERS.get(payload, payload)) if isinstance(payload, type) else None
+            target = _unwrap_optional(payload)
+            spec = None
+            if isinstance(target, type):
+                accepted = target if target is payload else (target, type(None))
+                spec = (accepted, _QUERY_COERCERS.get(target, target), target.__name__)
             bind.append((name, kind, spec))
         else:
             bind.append(entry)
@@ -897,14 +907,14 @@ def _body_reader(entry, fn_name):
     return None
 
 
-def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
+def _adapt_websocket_handler(fn, path: str | re.Pattern = '', overrides: dict | None = None):
     """Adapt object handlers with one WebSocket and dependency lifetime per connection.
 
     A pooled Depends resource may remain held for the whole session.
     """
     from .websocket import WebSocket as _WS  # noqa: PLC0415 — cycle-safe
 
-    plan = _param_plan(fn, _path_param_names(path), websocket=True)
+    plan = _param_plan(fn, _path_param_names(path), websocket=True, path=path)
     bind_plan, depends_plan, _ = _split_plan(plan)
 
     # The overwhelmingly common shape — a lone ``ws`` — gets a wrapper with no
@@ -954,7 +964,7 @@ async def _ws_reject(ws, detail: str) -> None:
                               content_type='text/plain; charset=utf-8'))
 
 
-def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
+def _adapt_handler(fn, path: str | re.Pattern, converters: dict | None = None, response_model: Any = None,
                    overrides: dict | None = None, status: HTTPStatus | None = None,
                    plan: _ParamPlan | None = None):
     """Only uploads and dependencies need a resource scope around the response."""
@@ -1528,6 +1538,7 @@ class Router:
             response_model=response_model,
             status=status,
             plan=plan,
+            regex=isinstance(path, re.Pattern),
         )
         if name is not None:
             if name in self._named_routes:
@@ -1538,12 +1549,14 @@ class Router:
     def url_path_for(self, name: str, /, **params) -> str:
         """Return the path for the named route with *params* substituted.
 
-        Raises KeyError if the name is unknown, ValueError if required params
-        are missing.
+        Raises KeyError for unknown names and ValueError for regex routes
+        or missing parameters.
         """
         if name not in self._named_routes:
             raise KeyError(f"No route named {name!r}")
         info = self._named_routes[name]
+        if info.regex:
+            raise ValueError(f"url_path_for({name!r}): a regex route has no URL template")
         missing = info.param_specs.keys() - params.keys()
         if missing:
             raise ValueError(f"url_path_for({name!r}): missing params {sorted(missing)}")
