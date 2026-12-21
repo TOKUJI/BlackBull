@@ -6397,7 +6397,7 @@ nginx, HAProxy, or Envoy to its HTTP/1.1 or HTTP/2 listener.</p>
 <span class="n">app</span> <span class="o">=</span> <span class="n">BlackBull</span><span class="p">(</span><span class="n">trusted_proxies</span><span class="o">=</span><span class="p">[</span><span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="s1">'::1'</span><span class="p">])</span>
 
 <span class="c1"># Or register explicitly for more control (e.g. a private subnet):</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">TrustedProxy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">TrustedProxy</span>
 <span class="n">app</span><span class="o">.</span><span class="n">use</span><span class="p">(</span><span class="n">TrustedProxy</span><span class="p">([</span><span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="s1">'::1'</span><span class="p">,</span> <span class="s1">'10.0.0.0/8'</span><span class="p">]))</span>
 </code></pre></div>
 <p>Set <code>trusted_proxies</code> to the proxies' actual source addresses; other peers'

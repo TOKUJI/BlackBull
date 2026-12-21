@@ -692,10 +692,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#compression-compress" class="md-nav__link">
+  <a href="#compression" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Compression / compress
+        Compression
       
     </span>
   </a>
@@ -6396,10 +6396,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#compression-compress" class="md-nav__link">
+  <a href="#compression" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Compression / compress
+        Compression
       
     </span>
   </a>
@@ -6737,7 +6737,7 @@ post → <code>auth_mw</code> post.</p>
 <h2 id="global-middleware">Global middleware<a class="headerlink" href="#global-middleware" title="Permanent link">&para;</a></h2>
 <p><code>app.use(mw)</code> registers a middleware that wraps <strong>every</strong> route:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackBull</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware.compression</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
 
 <span class="n">app</span> <span class="o">=</span> <span class="n">BlackBull</span><span class="p">()</span>
 <span class="n">app</span><span class="o">.</span><span class="n">use</span><span class="p">(</span><span class="n">Compression</span><span class="p">())</span>            <span class="c1"># applies to all routes</span>
@@ -6749,6 +6749,9 @@ effective order at request time is:</p>
 <p>Each layer can short-circuit (return without calling <code>call_next</code>)
 to skip everything below it.</p>
 <h2 id="built-in-middleware">Built-in middleware<a class="headerlink" href="#built-in-middleware" title="Permanent link">&para;</a></h2>
+<p>Import the built-in middleware from <code>blackbull.middleware</code>. The top-level
+<code>blackbull.CORS</code> and <code>blackbull.TrustedProxy</code> are deprecated
+(<a href="../../reference/deprecations/">BBD019</a>).</p>
 <h3 id="websocket"><code>websocket</code><a class="headerlink" href="#websocket" title="Permanent link">&para;</a></h3>
 <p>Accepts the connection before the handler runs and closes it afterwards.
 It records the handshake on the connection, so a <code>WebSocket</code> handler adopts
@@ -6766,15 +6769,14 @@ it:</p>
 <a href="../websockets/#the-websocket-middleware">WebSockets</a> for the exact
 semantics, including what happens if the handler also calls <code>accept()</code> or
 closes the connection itself.</p>
-<h3 id="compression-compress"><code>Compression</code> / <code>compress</code><a class="headerlink" href="#compression-compress" title="Permanent link">&para;</a></h3>
+<h3 id="compression"><code>Compression</code><a class="headerlink" href="#compression" title="Permanent link">&para;</a></h3>
 <p>Compresses HTTP response bodies using an accepted codec in server preference
 order: brotli &gt; zstd &gt; gzip. <code>q=0</code> excludes a codec even when <code>*</code> permits others;
 positive q values do not change this order. A malformed quality or parameter
 refuses its named codec; a refusal in any duplicate also takes precedence.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">compress</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware.compression</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
 
-<span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/data'</span><span class="p">,</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[</span><span class="n">compress</span><span class="p">])</span>
+<span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/data'</span><span class="p">,</span> <span class="n">middlewares</span><span class="o">=</span><span class="p">[</span><span class="n">Compression</span><span class="p">()])</span>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">data_handler</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">receive</span><span class="p">,</span> <span class="n">send</span><span class="p">):</span>
     <span class="k">await</span> <span class="n">send</span><span class="p">(</span><span class="n">Response</span><span class="p">(</span><span class="n">large_payload</span><span class="p">))</span>
 
@@ -6946,7 +6948,8 @@ still share one variant. It does not make a cookie-issuing response private.</p>
 <h3 id="cors"><code>CORS</code><a class="headerlink" href="#cors" title="Permanent link">&para;</a></h3>
 <p>Handles preflight <code>OPTIONS</code> requests and adds the required
 <code>Access-Control-*</code> headers to actual cross-origin responses.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackBull</span><span class="p">,</span> <span class="n">CORS</span>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackBull</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">CORS</span>
 
 <span class="n">app</span> <span class="o">=</span> <span class="n">BlackBull</span><span class="p">()</span>
 <span class="n">app</span><span class="o">.</span><span class="n">use</span><span class="p">(</span><span class="n">CORS</span><span class="p">(</span>

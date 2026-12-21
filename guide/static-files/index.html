@@ -6510,7 +6510,7 @@ regardless of file size.</p>
 <code>app.js.zst</code>, or <code>app.js.gz</code>, <code>StaticFiles</code> will serve the
 sibling (with the right <code>Content-Encoding</code> header) when the
 client's <code>Accept-Encoding</code> allows it, using the same
-<a href="../middleware/#compression-compress">acceptance rules as dynamic compression</a>.
+<a href="../middleware/#compression">acceptance rules as dynamic compression</a>.
 Preference order is <code>br &gt; zstd &gt; gzip</code>.</p>
 <div class="highlight"><pre><span></span><code>public/
   app.js          # 50 KiB original
@@ -6607,7 +6607,7 @@ revalidation of a large asset costs no disk I/O.  Pass
 <p>The <code>StaticFiles</code> middleware does not compress responses itself.
 To gzip / brotli / zstd static content on the fly, layer the
 <code>Compression</code> middleware globally:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware.compression</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">Compression</span>
 
 <span class="n">app</span><span class="o">.</span><span class="n">use</span><span class="p">(</span><span class="n">Compression</span><span class="p">())</span>
 <span class="n">app</span><span class="o">.</span><span class="n">static</span><span class="p">(</span><span class="s1">'/assets'</span><span class="p">,</span> <span class="s1">'public/assets'</span><span class="p">)</span>
