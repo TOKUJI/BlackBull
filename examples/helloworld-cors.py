@@ -64,7 +64,8 @@ import argparse
 import json
 from http import HTTPMethod
 
-from blackbull import CORS, BlackBull, JSONResponse, Response, TrustedProxy
+from blackbull import BlackBull, JSONResponse, Response
+from blackbull.middleware import CORS, TrustedProxy
 from blackbull.request import read_body
 
 # ---------------------------------------------------------------------------

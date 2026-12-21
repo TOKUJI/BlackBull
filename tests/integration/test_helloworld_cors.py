@@ -8,7 +8,8 @@ from http import HTTPMethod
 
 import pytest
 
-from blackbull import CORS, BlackBull, JSONResponse
+from blackbull import BlackBull, JSONResponse
+from blackbull.middleware import CORS
 from blackbull.request import read_body
 from blackbull.testing import TestClient
 

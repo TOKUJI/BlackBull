@@ -197,7 +197,7 @@ For routes that share a middleware prefix, use
 
 ```python
 from blackbull import BlackBull
-from blackbull.middleware.compression import Compression
+from blackbull.middleware import Compression
 
 app = BlackBull()
 app.use(Compression())            # applies to all routes
@@ -214,6 +214,10 @@ Each layer can short-circuit (return without calling `call_next`)
 to skip everything below it.
 
 ## Built-in middleware
+
+Import the built-in middleware from `blackbull.middleware`. The top-level
+`blackbull.CORS` and `blackbull.TrustedProxy` are deprecated
+([BBD019](../reference/deprecations.md)).
 
 ### `websocket`
 
@@ -237,7 +241,7 @@ See
 semantics, including what happens if the handler also calls `accept()` or
 closes the connection itself.
 
-### `Compression` / `compress`
+### `Compression`
 
 Compresses HTTP response bodies using an accepted codec in server preference
 order: brotli > zstd > gzip. `q=0` excludes a codec even when `*` permits others;
@@ -245,10 +249,9 @@ positive q values do not change this order. A malformed quality or parameter
 refuses its named codec; a refusal in any duplicate also takes precedence.
 
 ```python
-from blackbull.middleware import compress
-from blackbull.middleware.compression import Compression
+from blackbull.middleware import Compression
 
-@app.route(path='/data', middlewares=[compress])
+@app.route(path='/data', middlewares=[Compression()])
 async def data_handler(conn, receive, send):
     await send(Response(large_payload))
 
@@ -416,7 +419,8 @@ Handles preflight `OPTIONS` requests and adds the required
 `Access-Control-*` headers to actual cross-origin responses.
 
 ```python
-from blackbull import BlackBull, CORS
+from blackbull import BlackBull
+from blackbull.middleware import CORS
 
 app = BlackBull()
 app.use(CORS(

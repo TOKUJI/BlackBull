@@ -124,3 +124,12 @@ def test_importing_the_package_loads_the_server():
                          timeout=60, check=True).stdout
     assert out.strip() == 'True'
 
+
+
+def test_shipped_middleware_is_published_from_blackbull_middleware():
+    """``blackbull`` exports only the tools for writing middleware; CORS and
+    TrustedProxy stay as deprecated aliases (BBD019) until their removal."""
+    import blackbull.middleware
+
+    shared = set(blackbull.__all__) & set(blackbull.middleware.__all__)
+    assert shared <= {'as_middleware', 'CORS', 'TrustedProxy'}
