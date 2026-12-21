@@ -90,6 +90,10 @@ DEPRECATIONS: dict[str, Deprecation] = {
     'BBD018': Deprecation(
         'blackbull.client.WebSocketH2Session', 'blackbull.client.WebSocketSession',
         'v0.85.0', 'no earlier than 2027-12-17', 'BLA-556'),
+    'BBD019': Deprecation(
+        'blackbull.CORS and blackbull.TrustedProxy',
+        'blackbull.middleware.CORS and blackbull.middleware.TrustedProxy',
+        'v0.86.1', 'no earlier than 2027-12-21', 'BLA-805', warns=False),
 }
 
 
