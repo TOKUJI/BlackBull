@@ -6866,9 +6866,10 @@ it does not infer a host rewrite from <code>Forwarded: host</code> or <code>X-Fo
                     <span class="n">headers</span><span class="o">=</span><span class="p">[(</span><span class="sa">b</span><span class="s1">'cache-control'</span><span class="p">,</span> <span class="sa">b</span><span class="s1">'private, no-store'</span><span class="p">)])</span>
 </code></pre></div>
 <p>A weak ETag (<code>W/"&lt;sha256-prefix&gt;"</code>) is generated automatically when
-the handler doesn't supply one.  Subsequent requests with a
-matching <code>If-None-Match</code> header receive <code>304 Not Modified</code> with no
-body; it carries the stored response's fields except <code>Content-Type</code>,
+the handler doesn't supply one. A GET or HEAD whose <code>If-None-Match</code>
+matches the ETag of a stored 2xx response — on the request that stores
+it as on later ones — receives <code>304 Not Modified</code> with no body; it
+carries the stored response's fields except <code>Content-Type</code>,
 <code>Content-Encoding</code>, <code>Content-Language</code>, <code>Content-Length</code> and
 <code>Last-Modified</code> (RFC 9110 §15.4.5).</p>
 <p>A response's own rules win over the cache's defaults, and every
@@ -6879,11 +6880,12 @@ response that states no usable one of these falls back to
 <code>max_age</code>.  A <code>Cache-Control</code> field that does not parse as
 directives — an unterminated quoted string, say — is never acted
 on: the response is not stored, and a request carrying one goes to
-the handler with its response left unstored.  A
-request's <code>no-store</code>, <code>no-cache</code>, <code>max-age</code> or <code>Pragma: no-cache</code>
-goes to the handler instead — a conditional request then gets the
-handler's own <code>304</code>, never one the cache made up — and a replayed
-response carries its current <code>Age</code>.  <code>min-fresh</code>, <code>max-stale</code> and
+the handler with its response left unstored.  A request's
+<code>no-store</code> goes to the handler and its response passes through
+untouched.  A request's <code>no-cache</code>, <code>max-age</code> or <code>Pragma: no-cache</code>
+goes to the handler instead of the stored copy, and its <code>If-None-Match</code>
+is compared with the handler's fresh response.  A replayed response
+carries its current <code>Age</code>.  <code>min-fresh</code>, <code>max-stale</code> and
 <code>only-if-cached</code> are not implemented.</p>
 <p>The cache is <strong>variant-aware</strong>: when a stored response carries a
 <code>Vary</code> header (e.g. <code>Vary: Accept-Encoding</code> behind the <code>Compression</code>
@@ -6916,7 +6918,7 @@ still share one variant. It does not make a cookie-issuing response private.</p>
 <tr>
 <td><code>cacheable_methods</code></td>
 <td><code>{'GET', 'HEAD'}</code></td>
-<td>Methods eligible for caching.</td>
+<td>Methods eligible for caching. Other methods with <code>If-None-Match</code> always go to the handler for precondition checks before updates.</td>
 </tr>
 <tr>
 <td><code>cacheable_statuses</code></td>
