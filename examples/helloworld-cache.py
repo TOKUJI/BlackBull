@@ -56,8 +56,7 @@ import asyncio
 import time
 
 from blackbull import BlackBull, JSONResponse
-from blackbull.middleware.cache import Cache
-
+from blackbull.middleware import Cache
 
 app = BlackBull()
 state = {'slow_calls': 0, 'nostore_calls': 0}

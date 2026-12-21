@@ -71,7 +71,7 @@ __all__ = [
     'ResponseStart', 'ResponseBody', 'parse_response_event',
     'ASGIReceiveEvent', 'ASGISendEvent',
     'ASGIReceiveCallable', 'ASGISendCallable',
-    # bundled middleware
+    # writing middleware; CORS and TrustedProxy are deprecated here (BBD019)
     'CORS', 'as_middleware', 'TrustedProxy',
     # deprecations
     'BlackBullDeprecationWarning',
