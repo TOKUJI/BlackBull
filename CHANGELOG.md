@@ -29,9 +29,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
-- `Cache` answers a matching `If-None-Match` with `304` on the request that
-  stores the response too, not only on later hits, and only for a 2xx
-  response: a cached 3xx or 4xx is sent as itself (BLA-807).
+- `Cache` answers a matching `If-None-Match` with `304` for GET and HEAD
+  on both storage and replay of 2xx responses. Other methods with this
+  header go to the handler. ETags may contain commas (BLA-807).
 
 ## [0.86.0] — 2026-12-20
 

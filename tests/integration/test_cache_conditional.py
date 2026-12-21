@@ -45,11 +45,13 @@ async def test_star_on_a_miss_is_304_and_the_response_is_still_stored(client_typ
 
 
 async def test_a_listed_weak_match_of_the_handler_etag_is_304(client_type):
-    app, _ = _app(headers=[(b'etag', b'"v1"')])
+    app, calls = _app(headers=[(b'etag', b'"rev,1"')])
     async with served(app) as server, client_type('127.0.0.1', server.server.port) as client:
-        reply = await _get(client, (b'if-none-match', b'"other", W/"v1"'))
-        assert reply.status == 304
-        assert reply.headers.get(b'etag') == b'"v1"'
+        for _ in range(2):
+            reply = await _get(client, (b'if-none-match', b'"other", W/"rev,1"'))
+            assert reply.status == 304
+            assert reply.headers.get(b'etag') == b'"rev,1"'
+        assert len(calls) == 1
 
 
 async def test_a_mismatch_is_200_and_stored(client_type):

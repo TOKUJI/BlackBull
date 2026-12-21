@@ -198,6 +198,14 @@ class TestCacheability:
         await _run(mw, _scope(method='POST'), cn)
         assert counter['n'] == 2
 
+    async def test_conditional_post_reaches_handler_even_with_cached_post(self):
+        mw = Cache(cacheable_methods={'POST'})
+        cn, counter = _make_handler()
+        for headers in ([(b'if-none-match', b'*')], [], [(b'if-none-match', b'*')]):
+            events = await _run(mw, _scope(method='POST', headers=headers), cn)
+            assert _split_response(events)[0] == 200
+        assert counter['n'] == 3
+
     async def test_500_response_not_cached(self):
         mw = Cache()
         cn, counter = _make_handler(status=500)
@@ -973,7 +981,10 @@ class TestHeaderHelpers:
     @pytest.mark.parametrize('candidate,etag', [
         pytest.param(b'"abc"', b'"abc"', id='exact'),
         pytest.param(b'*', b'anything', id='star'),
+        pytest.param(b' \t* ', b'"abc"', id='star-with-whitespace'),
         pytest.param(b'"x", "y", "z"', b'"y"', id='multiple-candidates'),
+        pytest.param(b'"x", W/"rev,1", "z"', b'"rev,1"', id='opaque-comma'),
+        pytest.param(b'"x\\", "y"', b'"y"', id='literal-backslash'),
     ])
     def test_etag_matches_exact(self, candidate, etag):
         assert if_none_match_hit(candidate, etag)

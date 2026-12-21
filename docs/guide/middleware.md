@@ -358,7 +358,7 @@ async def account(conn):
 ```
 
 A weak ETag (`W/"<sha256-prefix>"`) is generated automatically when
-the handler doesn't supply one.  A request whose `If-None-Match`
+the handler doesn't supply one. A GET or HEAD whose `If-None-Match`
 matches the ETag of a stored 2xx response — on the request that stores
 it as on later ones — receives `304 Not Modified` with no body; it
 carries the stored response's fields except `Content-Type`,
@@ -397,7 +397,7 @@ Constructor arguments:
 |------------------------|------------------------|------------------------------------------------------------------------|
 | `max_age`              | `300`                  | TTL in seconds when the response does not specify its own.            |
 | `max_entries`          | `1024`                 | Shared LRU cap on method/origin/path/query buckets across all origins; each bucket separately bounds its Vary variants. |
-| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching.                                          |
+| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. Other methods with `If-None-Match` always go to the handler for precondition checks before updates. |
 | `cacheable_statuses`   | `{200, 203, 300, 301, 308, 404, 410, 414, 451}` | Status codes eligible for caching. |
 | `cache_authenticated`  | `False`                | When `False`, requests with `Authorization` bypass the cache (RFC 9111 §3.5). |
 | `generate_etag`        | `True`                 | Auto-generate `ETag` when the handler omits it.                        |
