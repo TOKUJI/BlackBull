@@ -24,7 +24,7 @@ from .params import (_BODY_KINDS, _REQUEST_PARAM_KINDS, _ParamKind, _ParamPlan,
                      _RequestParamSpec, _param_plan)
 from .errors import HTTPException
 from .validation import (ValidationError, _QUERY_COERCERS, _bind_model, _parse_int,
-                         _checker, _response_fitter, _tests)
+                         _checker, _response_fitter, _tests, _unwrap_optional)
 from .connection import _is_urlencoded, refuse_scope, stashed_connection
 from .native import DictReceive
 from .response import (
@@ -778,9 +778,11 @@ def _binder(plan: tuple, constraints, fn):
                 raw = conn.path_params.get(name, '')
                 if payload is not None and not isinstance(raw, payload[0]):
                     try:
+                        if raw is None:
+                            raise ValueError('unmatched group')
                         kwargs[name] = payload[1](raw)
                     except (ValueError, TypeError) as exc:
-                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[0].__name__}'
+                        detail = f'path param {name!r}: cannot coerce {raw!r} to {payload[2]}'
                         raise _Unbound(detail, HTTPException(HTTPStatus.NOT_FOUND, detail)) from exc
                 else:
                     kwargs[name] = raw
@@ -851,13 +853,9 @@ async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | N
     return kwargs
 
 
-def _split_plan(plan: _ParamPlan, path: str | re.Pattern = '') -> tuple[tuple, tuple, tuple | None]:
+def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
     """``(bind plan, depends plan, body entry)``.  The body entry
-    binds last, so a bad path or query param is refused unread.
-
-    A named group that took no part in a regex route's match binds ``None``.
-    """
-    regex = isinstance(path, re.Pattern)
+    binds last, so a bad path or query param is refused unread."""
     bind = []
     depends = []
     body = None
@@ -868,17 +866,15 @@ def _split_plan(plan: _ParamPlan, path: str | re.Pattern = '') -> tuple[tuple, t
         elif kind in _BODY_KINDS:
             body = entry
         elif kind is _PATH:
-            spec = (payload, _QUERY_COERCERS.get(payload, payload)) if isinstance(payload, type) else None
-            if regex and spec is not None:
-                spec = (spec[0], partial(_absent_group_or, spec[1]))
+            target = _unwrap_optional(payload)
+            spec = None
+            if isinstance(target, type):
+                accepted = target if target is payload else (target, type(None))
+                spec = (accepted, _QUERY_COERCERS.get(target, target), target.__name__)
             bind.append((name, kind, spec))
         else:
             bind.append(entry)
     return tuple(bind), tuple(depends), body
-
-
-def _absent_group_or(coerce, raw):
-    return None if raw is None else coerce(raw)
 
 
 def _body_reader(entry, fn_name):
@@ -918,8 +914,8 @@ def _adapt_websocket_handler(fn, path: str | re.Pattern = '', overrides: dict | 
     """
     from .websocket import WebSocket as _WS  # noqa: PLC0415 — cycle-safe
 
-    plan = _param_plan(fn, _path_param_names(path), websocket=True)
-    bind_plan, depends_plan, _ = _split_plan(plan, path)
+    plan = _param_plan(fn, _path_param_names(path), websocket=True, path=path)
+    bind_plan, depends_plan, _ = _split_plan(plan)
 
     # The overwhelmingly common shape — a lone ``ws`` — gets a wrapper with no
     # per-connection argument assembly at all.
@@ -975,7 +971,7 @@ def _adapt_handler(fn, path: str | re.Pattern, converters: dict | None = None, r
     if plan is None:
         plan = _param_plan(fn, _path_param_names(path), path=path)
 
-    bind_plan, depends_plan, body = _split_plan(plan, path)
+    bind_plan, depends_plan, body = _split_plan(plan)
     bind = _binder(bind_plan, plan.constraints, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
@@ -1553,12 +1549,14 @@ class Router:
     def url_path_for(self, name: str, /, **params) -> str:
         """Return the path for the named route with *params* substituted.
 
-        Raises KeyError if the name is unknown, ValueError if required params
-        are missing.
+        Raises KeyError for unknown names and ValueError for regex routes
+        or missing parameters.
         """
         if name not in self._named_routes:
             raise KeyError(f"No route named {name!r}")
         info = self._named_routes[name]
+        if info.regex:
+            raise ValueError(f"url_path_for({name!r}): a regex route has no URL template")
         missing = info.param_specs.keys() - params.keys()
         if missing:
             raise ValueError(f"url_path_for({name!r}): missing params {sorted(missing)}")

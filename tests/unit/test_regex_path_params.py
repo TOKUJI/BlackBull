@@ -62,6 +62,38 @@ async def test_named_groups_bind_like_placeholders(app, path, status, body):
 
 
 @pytest.mark.asyncio
+async def test_unmatched_groups_respect_the_handler_annotation():
+    app = BlackBull()
+
+    @app.route(path=re.compile(r'^/n(?:/(?P<n>\d+))?$'))
+    async def number(n: Annotated[int, Gt(0)]):
+        return str(n)
+
+    @app.route(path=re.compile(r'^/s(?:/(?P<s>\w+))?$'))
+    async def text(s: str):
+        return repr(s)
+
+    @app.route(path=re.compile(r'^/raw(?:/(?P<tag>\w+))?$'))
+    async def raw(tag):
+        return repr(tag)
+
+    assert (await native.get(app, '/n?n=1')).status == 404
+    assert (await native.get(app, '/s')).status == 404
+    assert (await native.get(app, '/raw')).body == b'None'
+
+
+def test_regex_route_has_no_reverse_template():
+    app = BlackBull()
+
+    @app.route(path=re.compile(r'^/items/(?P<n>\d+)$'), name='item')
+    async def item(n: int):
+        return str(n)
+
+    with pytest.raises(ValueError, match='regex'):
+        app.url_path_for('item', n=1)
+
+
+@pytest.mark.asyncio
 async def test_full_handler_still_reads_conn_path_params():
     app = BlackBull()
 

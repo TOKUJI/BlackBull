@@ -264,8 +264,9 @@ def _param_plan(fn, path_param_names: set = frozenset(), *,
                     f"the path value shadows any '?{name}=' query key. Rename the "
                     f"parameter (or the placeholder) if you meant a query param.",
                     UserWarning, stacklevel=4)
-            plan.append((name, kind, None if bare else
-                         _unwrap_optional(ann) if kind is _ParamKind.PATH else ann))
+            if kind is _ParamKind.PATH and isinstance(path, str):
+                ann = _unwrap_optional(ann)
+            plan.append((name, kind, None if bare else ann))
         elif is_dep:
             plan.append((name, _ParamKind.DEPENDS, default))
         elif not websocket and (ann is _Conn or (name == 'request' and bare)):
