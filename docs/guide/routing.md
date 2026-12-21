@@ -148,6 +148,19 @@ async def get_item(conn, receive, send):
     await send(Response(item_id.encode()))
 ```
 
+A simplified handler takes the groups by name, converted to their
+annotation like `{name}` placeholders. An unmatched group binds `None`
+for nullable or unannotated parameters. A required typed group must
+match or the request returns 404.
+
+```python
+@app.route(path=re.compile(r'^/tags(?:/(?P<tag>\w+))?$'))
+async def tags(tag: str | None):
+    return tag or 'all'
+```
+
+A regex route has no path template. OpenAPI omits it and `url_path_for` raises `ValueError`.
+
 ## Typed routes
 
 Append `:converter` to a path parameter to control both the URL
