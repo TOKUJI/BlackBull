@@ -1,9 +1,10 @@
 """Exercise a BlackBull installation using only its runtime dependencies."""
 
 import asyncio
+from importlib.metadata import version
 from importlib.resources import files
 
-from blackbull import BlackBull, Connection, Headers
+from blackbull import BlackBull, Connection, Headers, __version__
 
 
 async def main():
@@ -28,6 +29,7 @@ async def main():
     assert response.status == 200
     assert response.body == b"Hello, BlackBull"
     assert files("blackbull").joinpath("py.typed").is_file()
+    assert __version__ == version("blackbull")
 
 
 if __name__ == "__main__":
