@@ -366,6 +366,8 @@ class _RouteInfo:
     status: HTTPStatus | None = None
     # The parameter plan of a simplified HTTP handler; None for any other.
     plan: _ParamPlan | None = None
+    # A compiled-regex route: its template is the pattern, not an OpenAPI path.
+    regex: bool = False
 
 
 class RouteInfo(NamedTuple):
@@ -679,8 +681,10 @@ def _set_path_params(target, receive, params: dict) -> None:
     _conn_of(target, receive).path_params.update(params)
 
 
-def _path_param_names(path: str) -> set[str]:
-    """The ``{name}`` placeholders declared in a route *path*."""
+def _path_param_names(path: str | re.Pattern) -> set[str]:
+    """The ``{name}`` placeholders, or a compiled pattern's named groups."""
+    if isinstance(path, re.Pattern):
+        return set(path.groupindex)
     return {m.group(1) for m in Router._param_pattern.finditer(path)}
 
 
@@ -847,9 +851,13 @@ async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | N
     return kwargs
 
 
-def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
+def _split_plan(plan: _ParamPlan, path: str | re.Pattern = '') -> tuple[tuple, tuple, tuple | None]:
     """``(bind plan, depends plan, body entry)``.  The body entry
-    binds last, so a bad path or query param is refused unread."""
+    binds last, so a bad path or query param is refused unread.
+
+    A named group that took no part in a regex route's match binds ``None``.
+    """
+    regex = isinstance(path, re.Pattern)
     bind = []
     depends = []
     body = None
@@ -861,10 +869,16 @@ def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
             body = entry
         elif kind is _PATH:
             spec = (payload, _QUERY_COERCERS.get(payload, payload)) if isinstance(payload, type) else None
+            if regex and spec is not None:
+                spec = (spec[0], partial(_absent_group_or, spec[1]))
             bind.append((name, kind, spec))
         else:
             bind.append(entry)
     return tuple(bind), tuple(depends), body
+
+
+def _absent_group_or(coerce, raw):
+    return None if raw is None else coerce(raw)
 
 
 def _body_reader(entry, fn_name):
@@ -897,7 +911,7 @@ def _body_reader(entry, fn_name):
     return None
 
 
-def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
+def _adapt_websocket_handler(fn, path: str | re.Pattern = '', overrides: dict | None = None):
     """Adapt object handlers with one WebSocket and dependency lifetime per connection.
 
     A pooled Depends resource may remain held for the whole session.
@@ -905,7 +919,7 @@ def _adapt_websocket_handler(fn, path: str = '', overrides: dict | None = None):
     from .websocket import WebSocket as _WS  # noqa: PLC0415 — cycle-safe
 
     plan = _param_plan(fn, _path_param_names(path), websocket=True)
-    bind_plan, depends_plan, _ = _split_plan(plan)
+    bind_plan, depends_plan, _ = _split_plan(plan, path)
 
     # The overwhelmingly common shape — a lone ``ws`` — gets a wrapper with no
     # per-connection argument assembly at all.
@@ -954,14 +968,14 @@ async def _ws_reject(ws, detail: str) -> None:
                               content_type='text/plain; charset=utf-8'))
 
 
-def _adapt_handler(fn, path: str, converters: dict | None = None, response_model: Any = None,
+def _adapt_handler(fn, path: str | re.Pattern, converters: dict | None = None, response_model: Any = None,
                    overrides: dict | None = None, status: HTTPStatus | None = None,
                    plan: _ParamPlan | None = None):
     """Only uploads and dependencies need a resource scope around the response."""
     if plan is None:
         plan = _param_plan(fn, _path_param_names(path), path=path)
 
-    bind_plan, depends_plan, body = _split_plan(plan)
+    bind_plan, depends_plan, body = _split_plan(plan, path)
     bind = _binder(bind_plan, plan.constraints, fn) if bind_plan or body else None
     is_async = inspect.iscoroutinefunction(fn)
     fn_name = fn.__name__
@@ -1528,6 +1542,7 @@ class Router:
             response_model=response_model,
             status=status,
             plan=plan,
+            regex=isinstance(path, re.Pattern),
         )
         if name is not None:
             if name in self._named_routes:

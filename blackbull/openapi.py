@@ -372,6 +372,8 @@ def generate_spec(app, *, title: str = 'BlackBull API',
     seen_paths_at_method: set[tuple[str, str]] = set()
     for route in app._router.http_routes():
         template, handler = route.template, route.handler
+        if route.regex:
+            continue
         if getattr(handler, '__blackbull_openapi_internal__', False):
             # Routes the framework itself published (the spec endpoint and
             # the Swagger UI host) — keep them out of their own documentation.

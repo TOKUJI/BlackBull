@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass
 from enum import Enum
 import inspect
+import re
 import types
 import warnings
 from typing import Annotated, Any, Callable, NamedTuple, get_args, get_origin, get_type_hints
@@ -185,7 +186,7 @@ class _ParamPlan:
 
 
 def _param_plan(fn, path_param_names: set = frozenset(), *,
-                websocket: bool = False, path: str = '') -> _ParamPlan:
+                websocket: bool = False, path: 'str | re.Pattern' = '') -> _ParamPlan:
     """Classify parameters once at registration as ``(name, kind, payload)``;
     reject unresolvable forms with TypeError.
 

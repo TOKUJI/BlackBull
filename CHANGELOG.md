@@ -27,6 +27,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Fixed
+
+- A simplified handler on a compiled-regex route binds the pattern's named
+  groups like `{name}` placeholders (a group outside the match is `None`)
+  instead of failing registration with a `TypeError`; OpenAPI leaves regex
+  routes out, as they have no path template (BLA-804).
+
 ## [0.86.0] — 2026-12-20
 
 ### Added
