@@ -83,8 +83,7 @@ def test_cache_control_private_not_cached(client):
 @pytest.mark.parametrize('cache_first', [True, False])
 def test_first_conditional_request_is_304_beside_compression_and_cors(cache_first):
     """The demo site's robots.txt shape: no handler-side ETag code at all."""
-    from blackbull import CORS
-    from blackbull.middleware import Compression
+    from blackbull.middleware import CORS, Compression
 
     app = BlackBull()
     middlewares = [Cache(max_age=60), Compression(min_size=1), CORS(allow_origins=['*'])]

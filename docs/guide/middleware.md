@@ -373,11 +373,12 @@ response that states no usable one of these falls back to
 `max_age`.  A `Cache-Control` field that does not parse as
 directives — an unterminated quoted string, say — is never acted
 on: the response is not stored, and a request carrying one goes to
-the handler with its response left unstored.  A
-request's `no-store`, `no-cache`, `max-age` or `Pragma: no-cache`
-goes to the handler instead — a conditional request is then compared
-with the handler's fresh response, never the stored copy — and a replayed
-response carries its current `Age`.  `min-fresh`, `max-stale` and
+the handler with its response left unstored.  A request's
+`no-store` goes to the handler and its response passes through
+untouched.  A request's `no-cache`, `max-age` or `Pragma: no-cache`
+goes to the handler instead of the stored copy, and its `If-None-Match`
+is compared with the handler's fresh response.  A replayed response
+carries its current `Age`.  `min-fresh`, `max-stale` and
 `only-if-cached` are not implemented.
 
 The cache is **variant-aware**: when a stored response carries a
