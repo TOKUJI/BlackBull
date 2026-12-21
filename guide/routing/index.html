@@ -6491,6 +6491,15 @@ same place as <code>{name}</code> parameters:</p>
     <span class="n">item_id</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">path_params</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span>
     <span class="k">await</span> <span class="n">send</span><span class="p">(</span><span class="n">Response</span><span class="p">(</span><span class="n">item_id</span><span class="o">.</span><span class="n">encode</span><span class="p">()))</span>
 </code></pre></div>
+<p>A simplified handler takes the groups by name, converted to their
+annotation like <code>{name}</code> placeholders. An unmatched group binds <code>None</code>
+for nullable or unannotated parameters. A required typed group must
+match or the request returns 404.</p>
+<div class="highlight"><pre><span></span><code><span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s1">'^/tags(?:/(?P&lt;tag&gt;\w+))?$'</span><span class="p">))</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">tags</span><span class="p">(</span><span class="n">tag</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">tag</span> <span class="ow">or</span> <span class="s1">'all'</span>
+</code></pre></div>
+<p>A regex route has no path template. OpenAPI omits it and <code>url_path_for</code> raises <code>ValueError</code>.</p>
 <h2 id="typed-routes">Typed routes<a class="headerlink" href="#typed-routes" title="Permanent link">&para;</a></h2>
 <p>Append <code>:converter</code> to a path parameter to control both the URL
 pattern and the Python type injected into the handler:</p>
