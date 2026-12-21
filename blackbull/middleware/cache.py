@@ -66,17 +66,17 @@ class _StoredResponse(NamedTuple):
     expires_at: float
     stored_at: float
 
-    def replay(self, age: int) -> NativeResponse:
-        """A private copy carrying its *current* age (RFC 9111 §4.2.3)."""
-        header = self.header.copy()
-        header.add_valid(b'age', str(age).encode())
-        return NativeResponse.complete(self.status, header, self.body)
-
-    def not_modified(self, age: int) -> NativeResponse:
-        """The 304 answering a matching ``If-None-Match``."""
-        header = self.not_modified_header.copy()
-        header.add_valid(b'age', str(age).encode())
-        return NativeResponse.complete(304, header, b'')
+    def response(self, inm: bytes | None, *, conditional_only: bool = False) -> NativeResponse | None:
+        """On a miss, keep the live response unless a 304 replaces it."""
+        if inm and 200 <= self.status < 300 and if_none_match_hit(inm, self.etag):
+            status, fields, body = 304, self.not_modified_header, b''
+        elif conditional_only:
+            return None
+        else:
+            status, fields, body = self.status, self.header, self.body
+        header = fields.copy()
+        header.add_valid(b'age', str(max(0, int(self.age()))).encode())
+        return NativeResponse.complete(status, header, body)
 
     def expired(self, now: float | None = None) -> bool:
         return (now if now is not None else time.monotonic()) >= self.expires_at
@@ -131,7 +131,8 @@ class Cache:
         # The app converts an external host's scope once, on the way in, so
         # every middleware sees a native Connection: the only requests to
         # decline here are the non-HTTP ones.
-        if conn.type != 'http' or conn.method not in self._cacheable_methods:
+        if (conn.type != 'http' or conn.method not in self._cacheable_methods
+                or (conn.method not in _DEFAULT_CACHEABLE_METHODS and b'if-none-match' in conn.headers)):
             await call_next(conn, receive, send)
             return
         if not self._cache_authenticated and b'authorization' in conn.headers:
@@ -163,12 +164,7 @@ class Cache:
                                else conn.headers.get_combined(b'pragma'))):
             self._store.move_to_end(base_key)
             variants.entries.move_to_end(variant_key)
-            age = max(0, int(entry.age()))
-            inm = conn.headers.get_combined(b'if-none-match')
-            if inm and if_none_match_hit(inm, entry.etag):
-                await send(entry.not_modified(age))
-                return
-            await send(entry.replay(age))
+            await send(entry.response(conn.headers.get_combined(b'if-none-match')))
             return
 
         # --- cache miss: hand the response to a capture, which decides ---
@@ -189,7 +185,7 @@ class Cache:
                   vary_fields: tuple[bytes, ...], status: int,
                   headers: list[tuple[bytes, bytes]],
                   directives: list[tuple[bytes, bytes | None]], body: bytes,
-                  etag: bytes) -> None:
+                  etag: bytes) -> _StoredResponse:
         """Store one response, evicting whatever makes room for it."""
         stated = _stated_freshness(headers, directives)
         # Only a response that states no usable lifetime takes the default.
@@ -206,7 +202,7 @@ class Cache:
         key = _variant_key(vary_fields, req_headers)
         stored = _owned_response_fields(headers)
         stored.discard(b'age')
-        bucket.entries[key] = _StoredResponse(
+        entry = bucket.entries[key] = _StoredResponse(
             status=status, header=stored,
             not_modified_header=stored.without(_NOT_IN_304),
             body=body, etag=etag,
@@ -217,6 +213,7 @@ class Cache:
             bucket.entries.popitem(last=False)
         while len(self._store) > self._max_entries:
             self._store.popitem(last=False)
+        return entry
 
     def _etag(self, body: bytes) -> bytes:
         # Weak: what is hashed is the body, while a variant served to another
@@ -306,9 +303,15 @@ class _Capture:
                     buffered.header = self._headers
                     break
         if etag is not None:
-            self._cache._remember(self._base_key, self._conn.headers,
-                                  self._vary_fields, self._status,
-                                  self._headers, self._directives, body, etag)
+            entry = self._cache._remember(self._base_key, self._conn.headers,
+                                          self._vary_fields, self._status,
+                                          self._headers, self._directives, body, etag)
+            inm = self._conn.headers.get_combined(b'if-none-match')
+            if inm and (reply := entry.response(inm, conditional_only=True)) is not None:
+                self._held.clear()
+                self._released = True
+                await self._send(reply)
+                return
         await self.release()
 
 

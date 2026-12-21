@@ -361,9 +361,10 @@ async def account(conn):
 ```
 
 A weak ETag (`W/"<sha256-prefix>"`) is generated automatically when
-the handler doesn't supply one.  Subsequent requests with a
-matching `If-None-Match` header receive `304 Not Modified` with no
-body; it carries the stored response's fields except `Content-Type`,
+the handler doesn't supply one. A GET or HEAD whose `If-None-Match`
+matches the ETag of a stored 2xx response — on the request that stores
+it as on later ones — receives `304 Not Modified` with no body; it
+carries the stored response's fields except `Content-Type`,
 `Content-Encoding`, `Content-Language`, `Content-Length` and
 `Last-Modified` (RFC 9110 §15.4.5).
 
@@ -375,11 +376,12 @@ response that states no usable one of these falls back to
 `max_age`.  A `Cache-Control` field that does not parse as
 directives — an unterminated quoted string, say — is never acted
 on: the response is not stored, and a request carrying one goes to
-the handler with its response left unstored.  A
-request's `no-store`, `no-cache`, `max-age` or `Pragma: no-cache`
-goes to the handler instead — a conditional request then gets the
-handler's own `304`, never one the cache made up — and a replayed
-response carries its current `Age`.  `min-fresh`, `max-stale` and
+the handler with its response left unstored.  A request's
+`no-store` goes to the handler and its response passes through
+untouched.  A request's `no-cache`, `max-age` or `Pragma: no-cache`
+goes to the handler instead of the stored copy, and its `If-None-Match`
+is compared with the handler's fresh response.  A replayed response
+carries its current `Age`.  `min-fresh`, `max-stale` and
 `only-if-cached` are not implemented.
 
 The cache is **variant-aware**: when a stored response carries a
@@ -398,7 +400,7 @@ Constructor arguments:
 |------------------------|------------------------|------------------------------------------------------------------------|
 | `max_age`              | `300`                  | TTL in seconds when the response does not specify its own.            |
 | `max_entries`          | `1024`                 | Shared LRU cap on method/origin/path/query buckets across all origins; each bucket separately bounds its Vary variants. |
-| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching.                                          |
+| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. Other methods with `If-None-Match` always go to the handler for precondition checks before updates. |
 | `cacheable_statuses`   | `{200, 203, 300, 301, 308, 404, 410, 414, 451}` | Status codes eligible for caching. |
 | `cache_authenticated`  | `False`                | When `False`, requests with `Authorization` bypass the cache (RFC 9111 §3.5). |
 | `generate_etag`        | `True`                 | Auto-generate `ETag` when the handler omits it.                        |

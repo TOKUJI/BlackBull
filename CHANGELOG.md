@@ -34,6 +34,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- `Cache` answers a matching `If-None-Match` with `304` for GET and HEAD
+  on both storage and replay of 2xx responses. Other methods with this
+  header go to the handler. ETags may contain commas (BLA-807).
 - A simplified handler on a compiled-regex route binds the pattern's named
   groups like `{name}` placeholders. Unmatched groups require nullable or
   unannotated parameters. OpenAPI omits regex routes and `url_path_for`

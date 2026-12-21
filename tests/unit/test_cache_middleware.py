@@ -553,22 +553,6 @@ class TestRequestDirectives:
         assert counter['n'] == 1
         assert spy.call_count == 1
 
-    async def test_request_no_cache_is_not_answered_304_by_the_cache(self):
-        """A conditional request with ``no-cache`` is the origin's to answer:
-        the stored copy must not be turned into a 304 behind its back."""
-        mw = Cache()
-        cn, counter = _make_handler()
-        first = await _run(mw, _scope(), cn)
-        etag = next(v for n, v in _split_response(first)[1]
-                    if n.lower() == b'etag')
-
-        sent = await _run(mw, _scope(headers=[
-            (b'cache-control', b'no-cache'), (b'if-none-match', etag)]), cn)
-
-        status, _, body = _split_response(sent)
-        assert counter['n'] == 2
-        assert (status, body) == (200, b'hello')
-
     async def test_request_max_age_bounds_the_age_it_accepts(self):
         mw = Cache()
         cn, counter = _make_handler()
@@ -989,7 +973,10 @@ class TestHeaderHelpers:
     @pytest.mark.parametrize('candidate,etag', [
         pytest.param(b'"abc"', b'"abc"', id='exact'),
         pytest.param(b'*', b'anything', id='star'),
+        pytest.param(b' \t* ', b'"abc"', id='star-with-whitespace'),
         pytest.param(b'"x", "y", "z"', b'"y"', id='multiple-candidates'),
+        pytest.param(b'"x", W/"rev,1", "z"', b'"rev,1"', id='opaque-comma'),
+        pytest.param(b'"x\\", "y"', b'"y"', id='literal-backslash'),
     ])
     def test_etag_matches_exact(self, candidate, etag):
         assert if_none_match_hit(candidate, etag)

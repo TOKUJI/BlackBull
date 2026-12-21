@@ -144,16 +144,24 @@ def list_members(value: bytes) -> list[bytes]:
     return [m for m in (p.strip(b' \t').lower() for p in value.split(b',')) if m]
 
 
+# RFC 9110 §8.8.3: commas and backslashes inside an opaque tag are literal.
+_ENTITY_TAG = re.compile(rb'[ \t,]*(?:W/)?("[\x21\x23-\x7e\x80-\xff]*")[ \t]*(?:,|\Z)')
+
+
 def if_none_match_hit(value: bytes, etag: bytes) -> bool:
     """Whether an If-None-Match *value* matches *etag* by weak comparison:
     ``*``, or any listed entity-tag with ``W/`` ignored (RFC 9110 §13.1.2)."""
-    if value == b'*':
+    value = value.strip(b' \t')
+    if value == b'*' or value == etag:
         return True
-    target = etag[2:] if etag.startswith(b'W/') else etag
-    for tag in value.split(b','):
-        tag = tag.strip(b' \t')
-        if (tag[2:] if tag.startswith(b'W/') else tag) == target:
+    target = etag.removeprefix(b'W/')
+    if value.find(b',') < 0:
+        return value.removeprefix(b'W/') == target
+    pos = 0
+    while match := _ENTITY_TAG.match(value, pos):
+        if match[1] == target:
             return True
+        pos = match.end()
     return False
 
 
