@@ -131,4 +131,6 @@ def test_shipped_middleware_is_published_from_blackbull_middleware():
     import blackbull.middleware
 
     shared = set(blackbull.__all__) & set(blackbull.middleware.__all__)
-    assert shared <= {'as_middleware', 'CORS', 'TrustedProxy'}
+    assert shared == {'as_middleware', 'CORS', 'TrustedProxy'}
+    assert blackbull.CORS is blackbull.middleware.CORS
+    assert blackbull.TrustedProxy is blackbull.middleware.TrustedProxy
