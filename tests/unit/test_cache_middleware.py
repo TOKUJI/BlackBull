@@ -198,14 +198,6 @@ class TestCacheability:
         await _run(mw, _scope(method='POST'), cn)
         assert counter['n'] == 2
 
-    async def test_conditional_post_reaches_handler_even_with_cached_post(self):
-        mw = Cache(cacheable_methods={'POST'})
-        cn, counter = _make_handler()
-        for headers in ([(b'if-none-match', b'*')], [], [(b'if-none-match', b'*')]):
-            events = await _run(mw, _scope(method='POST', headers=headers), cn)
-            assert _split_response(events)[0] == 200
-        assert counter['n'] == 3
-
     async def test_500_response_not_cached(self):
         mw = Cache()
         cn, counter = _make_handler(status=500)

@@ -12,13 +12,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio,
 BODY = 'User-agent: *\nAllow: /\n' * 20
 
 
-def _app(*, status=200, headers=(), bodies=None, middlewares=None):
+def _app(*, status=200, headers=(), bodies=None, middlewares=None, methods=('GET', 'HEAD')):
     app = BlackBull()
     for mw in middlewares if middlewares is not None else [Cache(max_age=60)]:
         app.use(mw)
     calls = []
 
-    @app.route(path='/r', methods=['GET', 'HEAD'])
+    @app.route(path='/r', methods=list(methods))
     async def resource():
         calls.append(1)
         body = next(bodies) if bodies is not None else BODY
@@ -104,3 +104,15 @@ async def test_first_conditional_request_is_304_beside_compression_and_cors(clie
         assert etag
         assert (await _get(client, *common, (b'if-none-match', etag))).status == 304
         assert (await _get(client, *common)).status == 200
+
+
+async def test_conditional_post_reaches_the_handler_beside_a_cached_post(client_type):
+    """If-None-Match on a method other than GET/HEAD is the handler's to answer
+    (RFC 9110 §13.1.2), even when the cache holds a response for it."""
+    app, calls = _app(methods=['POST'],
+                      middlewares=[Cache(max_age=60, cacheable_methods={'POST'})])
+    conditional = (b'if-none-match', b'*')
+    async with served(app) as server, client_type('127.0.0.1', server.server.port) as client:
+        for headers, handled in (([conditional], 1), ([], 2), ([], 2), ([conditional], 3)):
+            reply = await _get(client, *headers, method='POST')
+            assert (reply.status, reply.body, len(calls)) == (200, BODY.encode(), handled)
