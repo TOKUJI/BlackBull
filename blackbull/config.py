@@ -1,5 +1,5 @@
 """Immutable startup configuration. Explicit run() arguments take precedence
-over BLACKBULL_* environment values, .env entries, AppConfig and defaults.
+over environment values, .env entries, AppConfig and defaults.
 See docs/guide/configuration.md for sentinel values and BB_* tuning.
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ import logging
 import os
 from typing import Any
 
-from .env import setting, warn_unless_boolean
+from .env import Settings, parse_setting, setting, warn_unless_boolean
 
 logger = logging.getLogger('blackbull.config')
 
@@ -79,10 +79,15 @@ class AppConfig:
 _DEFAULTS: dict[str, Any] = {
     f.name: f.default for f in dataclasses.fields(AppConfig)}
 
-#: The deploy-time settings a ``BLACKBULL_*`` variable can supply.  Tuning
-#: knobs come from ``BB_*`` in [`blackbull.env`][blackbull.env] instead.
+#: ``run()`` parameters that tune the server: their ``BB_*`` variable is the
+#: ``Settings`` field of the same name.
+_TUNING_VARS: dict[str, dataclasses.Field] = {
+    f.name: f for f in dataclasses.fields(Settings) if f.name in _DEFAULTS}
+
+#: Every ``run()`` parameter an environment variable can supply.
 _ENV_VARS: dict[str, dataclasses.Field] = {
-    f.name: f for f in dataclasses.fields(AppConfig) if 'env' in f.metadata}
+    **{f.name: f for f in dataclasses.fields(AppConfig) if 'env' in f.metadata},
+    **_TUNING_VARS}
 
 
 def _load_dotenv_values() -> dict[str, str]:
@@ -104,15 +109,18 @@ def _load_dotenv_values() -> dict[str, str]:
 
 
 def _from_environment(name: str, dotenv: dict[str, str]) -> tuple[Any, str] | None:
-    """*name*'s ``BLACKBULL_*`` value and its source, from the environment then *dotenv*.
+    """*name*'s variable's value and its source, from the environment then *dotenv*.
 
     An empty value is unset, so ``BLACKBULL_CERT=`` defers to the next source.
     """
-    env_name = _ENV_VARS[name].metadata['env']
+    field = _ENV_VARS[name]
+    env_name = field.metadata['env']
     for raw, source in ((os.environ.get(env_name), f'${env_name}'),
                         (dotenv.get(env_name), '.env')):
         if raw:
-            value = _ENV_VARS[name].metadata['parse'](raw)
+            if name in _TUNING_VARS:
+                return parse_setting(field, raw), source
+            value = field.metadata['parse'](raw)
             warn_unless_boolean(env_name, raw, value)
             return value, source
     return None
@@ -127,9 +135,8 @@ def resolve_run_config(
     Precedence, highest to lowest:
 
     1. an explicit ``run(...)`` keyword argument (anything not ``None``);
-    2. a non-empty ``BLACKBULL_*`` environment variable (for the deploy-time
-       settings in ``_ENV_VARS``);
-    3. a non-empty ``BLACKBULL_*`` entry in a ``.env`` file (``[dotenv]`` extra);
+    2. a non-empty environment variable (for the settings in ``_ENV_VARS``);
+    3. a non-empty entry in a ``.env`` file (``[dotenv]`` extra);
     4. the bound [`AppConfig`][] field, if declared (non-default);
     5. the built-in default.
 
@@ -165,7 +172,7 @@ def resolve_run_config(
 
 
 def log_config_sources(resolved: dict[str, Any], sources: dict[str, str]) -> None:
-    """Log non-default deployment settings from env, .env or AppConfig; omit explicit call arguments.
+    """Log non-default ``run()`` settings from env, .env or AppConfig; omit explicit call arguments.
     """
     if not logger.isEnabledFor(logging.INFO):
         return

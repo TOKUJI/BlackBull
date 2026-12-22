@@ -1113,8 +1113,8 @@ class BlackBull(EventHooks):
             reload_paths: list | None = None) -> None:
         """Run synchronously; do not wrap in asyncio.run.
 
-        Unset options resolve through BLACKBULL_* environment variables, .env,
-        AppConfig and defaults. BB_* controls server tuning. Multiple workers or
+        Unset options resolve through environment variables, .env, AppConfig
+        and defaults. Multiple workers or
         reload use a blocking supervisor. External ASGI hosts can call the app;
         embedded event-loop use requires ASGIServer. See the Configuration guide.
         """

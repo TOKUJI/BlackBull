@@ -33,6 +33,12 @@ metadata; reinstall an editable checkout after changing that version.
   default, an unrecognised boolean, an unknown section or key in `--config`,
   and `BLACKBULL_PORT`, `BLACKBULL_UNIX_PATH` or `BLACKBULL_RELOAD` set for the
   CLI, which does not read them. The values used do not change (BLA-814).
+- `run()` takes `workers`, `max_connections`, `stream_queue_depth` and
+  `ws_queue_depth` from their `BB_*` variable, then `.env`, before
+  `AppConfig`, as it does for the port and the certificate. `AppConfig` won
+  before and `.env` was not read for them. If both are set, unset the variable
+  or pass the value to `run()` to keep the old result. The startup log names
+  the source of these four too (BLA-815).
 
 ## [0.86.1] — 2026-12-22
 

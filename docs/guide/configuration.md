@@ -188,18 +188,19 @@ Resolution order in `run()` is, highest to lowest:
 
 1. an explicit `run(...)` keyword argument — `app.run(port=9000)`
    always wins;
-2. a `BLACKBULL_*` environment variable, for the deploy-time
-   settings (`BLACKBULL_PORT`, `BLACKBULL_CERT`, `BLACKBULL_KEY`,
-   `BLACKBULL_UNIX_PATH`, `BLACKBULL_RELOAD`);
-3. the same `BLACKBULL_*` key in a `.env` file in the working
-   directory (needs the `[dotenv]` extra — see below);
+2. an environment variable: `BLACKBULL_PORT`, `BLACKBULL_CERT`,
+   `BLACKBULL_KEY`, `BLACKBULL_UNIX_PATH`, `BLACKBULL_RELOAD`,
+   `BB_WORKERS`, `BB_MAX_CONNECTIONS`, `BB_STREAM_QUEUE_DEPTH` or
+   `BB_WS_QUEUE_DEPTH`;
+3. the same key in a `.env` file in the working directory (needs the
+   `[dotenv]` extra — see below);
 4. the value declared on the bound `AppConfig`;
 5. `serve()`'s built-in default.
 
 An empty variable, such as `BLACKBULL_CERT=`, counts as unset in both tiers.
 
 !!! warning "The `BLACKBULL_*` names move to `BB_*`"
-    These variables, and `BLACKBULL_ENV`, will be renamed to the `BB_` prefix
+    The `BLACKBULL_*` variables above, and `BLACKBULL_ENV`, will be renamed to the `BB_` prefix
     ([BBD008](../reference/deprecations.md)). Until then only the
     `BLACKBULL_` names are read.
 
@@ -218,10 +219,11 @@ BLACKBULL_PORT=9000 BLACKBULL_CERT=/etc/ssl/c.pem BLACKBULL_KEY=/etc/ssl/k.pem \
 `BLACKBULL_*` is the **deployment** namespace (the handful of
 settings you change per environment); server-tuning knobs
 (`workers`, `max_connections`, queue depths, timeouts) keep their
-`BB_*` variables — they are not duplicated under `BLACKBULL_*`. The
-provenance of each non-default deploy setting is logged once at
-startup on the `blackbull.config` logger, e.g.
-`config: port=9000 (from $BLACKBULL_PORT)`.
+`BB_*` variables — they are not duplicated under `BLACKBULL_*`. Each
+setting above that comes from the environment, `.env` or `AppConfig` is
+logged at INFO on the `blackbull.config` logger at startup, e.g.
+`config: port=9000 (from $BLACKBULL_PORT)`. It shows only if the
+application configures logging before `run()`.
 
 #### The CLI's certificate
 
@@ -244,7 +246,7 @@ interface.  To listen on one interface, pass
 
 #### `.env` files
 
-Install the optional extra to let `app.run()` read `BLACKBULL_*` values
+Install the optional extra to let `app.run()` read the variables listed above
 (and the `blackbull` CLI `BLACKBULL_CERT` / `BLACKBULL_KEY`) from a `.env`
 file in the working directory:
 
@@ -262,7 +264,7 @@ BLACKBULL_KEY=/etc/ssl/key.pem
 The real process environment always wins over `.env` (so a
 `docker run -e BLACKBULL_PORT=9000` overrides the file). Without the
 extra, `.env` files are ignored and only the real environment is
-consulted — `BLACKBULL_*` resolution still works.
+consulted.
 
 ## Serving static files with `blackbull serve`
 

@@ -453,8 +453,12 @@ class Settings:
 
 
 def _read(field: dataclasses.Field) -> Any:
+    return parse_setting(field, os.environ.get(field.metadata['env']))
+
+
+def parse_setting(field: dataclasses.Field, raw: str | None) -> Any:
+    """The value of ``Settings`` *field* when its variable holds *raw*."""
     meta = field.metadata
-    raw = os.environ.get(meta['env'])
     custom = meta['parse']
     empty_is_unset = custom is not None or field.type not in (bool, str)
     if raw is None or (empty_is_unset and not raw.strip()):
