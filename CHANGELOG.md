@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.86.1] — 2026-12-22
+
 ### Added
 
 - `blackbull.__version__`, the installed distribution's version, is public
