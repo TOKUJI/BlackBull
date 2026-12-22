@@ -846,13 +846,6 @@ def _overridden(depends_plan: tuple, overrides: dict) -> tuple:
     return plan, _teardown_scope(plan)
 
 
-async def _resolved(depends_plan: tuple, kwargs: dict, stack: AsyncExitStack | None) -> dict:
-    cache: dict = {}
-    for name, dep in depends_plan:
-        kwargs[name] = await _resolve_depends(dep, stack, cache)
-    return kwargs
-
-
 def _split_plan(plan: _ParamPlan) -> tuple[tuple, tuple, tuple | None]:
     """``(bind plan, depends plan, body entry)``.  The body entry
     binds last, so a bad path or query param is refused unread."""
@@ -948,7 +941,7 @@ def _adapt_websocket_handler(fn, path: str | re.Pattern = '', overrides: dict | 
         else:
             plan, scope = depends_plan, teardown_scope
         async with scope() as stack:
-            await fn(**await _resolved(plan, kwargs, stack))
+            await fn(**await _resolve_depends(plan, kwargs, stack))
 
     return _ws_plan_wrapper
 
@@ -1031,7 +1024,7 @@ def _adapt_handler(fn, path: str | re.Pattern, converters: dict | None = None, r
                 else:
                     kwargs[body_name] = await read_body(conn) if read_body else await conn.body()
             if plan:
-                kwargs = await _resolved(plan, kwargs, stack)
+                kwargs = await _resolve_depends(plan, kwargs, stack)
             result = (await fn(**kwargs)) if is_async else fn(**kwargs)
             # Send inside the stack's scope so provider teardown runs after
             # the client has the response (LIFO on the stack).

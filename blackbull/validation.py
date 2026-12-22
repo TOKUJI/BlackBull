@@ -589,7 +589,6 @@ def _projector(ann: Any, cache: dict) -> Callable[[Any], Any]:
     raise TypeError(f'cannot check {ann!r}')
 
 
-
 def _response_fitter(model: Any) -> Callable[[Any], Any]:
     """``fit(result)``: *result* reduced to *model*'s fields and checked as input.
 

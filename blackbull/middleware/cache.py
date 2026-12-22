@@ -67,7 +67,8 @@ class _StoredResponse(NamedTuple):
     stored_at: float
 
     def response(self, inm: bytes | None, *, conditional_only: bool = False) -> NativeResponse | None:
-        """On a miss, keep the live response unless a 304 replaces it."""
+        """The stored response, or a 304 when *inm* matches it.  With
+        *conditional_only*, None in place of the stored response."""
         if inm and 200 <= self.status < 300 and if_none_match_hit(inm, self.etag):
             status, fields, body = 304, self.not_modified_header, b''
         elif conditional_only:

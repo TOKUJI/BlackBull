@@ -161,21 +161,22 @@ def _replacement(provider: Callable[[], Any], use_cache: bool) -> Depends:
     return Depends(provider, use_cache=use_cache)
 
 
-async def _resolve_depends(dep: Depends, stack, cache: dict) -> Any:
-    """Resolve one ``Depends`` parameter inside the per-request *stack*.
-
-    *cache* maps provider → value for ``use_cache=True`` sharing within a
-    single request; it is created per request by the handler wrapper.
-    """
-    provider = dep.provider
-    if dep.use_cache and provider in cache:
-        return cache[provider]
-    if dep._kind == Depends._ASYNC_GEN:
-        value = await stack.enter_async_context(dep._acm_factory())
-    elif dep._kind == Depends._ASYNC_FN:
-        value = await provider()
-    else:
-        value = provider()
-    if dep.use_cache:
-        cache[provider] = value
-    return value
+async def _resolve_depends(plan: tuple, kwargs: dict, stack) -> dict:
+    """Add each ``(name, Depends)`` of *plan* to *kwargs*, inside the
+    per-request *stack*.  ``use_cache=True`` shares a value within the request."""
+    cache: dict = {}
+    for name, dep in plan:
+        provider = dep.provider
+        if dep.use_cache and provider in cache:
+            kwargs[name] = cache[provider]
+            continue
+        if dep._kind == Depends._ASYNC_GEN:
+            value = await stack.enter_async_context(dep._acm_factory())
+        elif dep._kind == Depends._ASYNC_FN:
+            value = await provider()
+        else:
+            value = provider()
+        if dep.use_cache:
+            cache[provider] = value
+        kwargs[name] = value
+    return kwargs
