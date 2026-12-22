@@ -9,7 +9,7 @@ import logging
 import os
 from typing import Any
 
-from .env import setting
+from .env import setting, warn_unless_boolean
 
 logger = logging.getLogger('blackbull.config')
 
@@ -112,7 +112,9 @@ def _from_environment(name: str, dotenv: dict[str, str]) -> tuple[Any, str] | No
     for raw, source in ((os.environ.get(env_name), f'${env_name}'),
                         (dotenv.get(env_name), '.env')):
         if raw:
-            return _ENV_VARS[name].metadata['parse'](raw), source
+            value = _ENV_VARS[name].metadata['parse'](raw)
+            warn_unless_boolean(env_name, raw, value)
+            return value, source
     return None
 
 

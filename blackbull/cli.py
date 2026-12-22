@@ -31,11 +31,11 @@ _TOML_TO_ENV: dict[tuple[str, str], str] = {
 def _load_config(path: str) -> dict[str, str]:
     """Parse a TOML config file and return a ``{BB_VAR: str_value}`` dict.
 
-    Only recognised ``(section, key)`` pairs are returned.  Unknown sections
-    and keys are silently ignored so future TOML keys don't break old
+    Only recognised ``(section, key)`` pairs are returned.  Any other is
+    ignored with a warning on stderr, so future TOML keys don't break old
     binaries.  Values are converted to their string representation because
-    ``os.environ`` only accepts strings; the existing ``_int_env`` /
-    ``_bool_env`` helpers in [`blackbull.env`][blackbull.env] parse them back.
+    ``os.environ`` only accepts strings; [`blackbull.env`][blackbull.env]
+    parses them back.
 
     *path* errors (missing file, permission denied, invalid TOML) raise
     [`SystemExit`][] via the caller.
@@ -55,20 +55,30 @@ def _load_config(path: str) -> dict[str, str]:
 
     result: dict[str, str] = {}
 
+    def unknown(name: str) -> None:
+        print(f'blackbull: {path}: {name} is not a known setting; ignored', file=sys.stderr)
+
+    sections = {'tls', *(section for section, _key in _TOML_TO_ENV)}
     for section, table in data.items():
         if not isinstance(table, dict):
+            unknown(section)
+            continue
+        if section not in sections:
+            unknown(f'[{section}]')
             continue
 
         if section == 'tls':
-            if 'cert' in table:
-                result['_certfile'] = str(table['cert'])
-            if 'key' in table:
-                result['_keyfile'] = str(table['key'])
+            for key, value in table.items():
+                if key in ('cert', 'key'):
+                    result[f'_{key}file'] = str(value)
+                else:
+                    unknown(f'[tls] {key}')
             continue
 
         for key, value in table.items():
             env_var = _TOML_TO_ENV.get((section, key))
             if env_var is None:
+                unknown(f'[{section}] {key}')
                 continue
             if isinstance(value, bool):
                 result[env_var] = '1' if value else '0'
@@ -138,6 +148,21 @@ def _tls_pair(args, file_pair: dict, config):
         return _http_tls_context(args.certfile, args.keyfile)
     except OSError as exc:  # ssl.SSLError included
         raise ValueError(f'cannot load {args.certfile} and {args.keyfile}: {exc}') from None
+
+
+def _warn_run_only(args) -> None:
+    """Name on stderr each variable only ``run()`` reads that no flag here replaces."""
+    from .config import _ENV_VARS, _load_dotenv_values  # noqa: PLC0415
+    dotenv = _load_dotenv_values()
+    replaced_by = {'reload': '--reload'} if not getattr(args, 'reload', True) else {}
+    if args.bind == _DEFAULT_BIND:
+        replaced_by |= {'port': '--bind', 'unix_path': '--bind'}
+    for name, flag in replaced_by.items():
+        setting = _ENV_VARS[name].metadata
+        raw = os.environ.get(setting['env']) or dotenv.get(setting['env'])
+        if raw and (name != 'reload' or setting['parse'](raw)):
+            print(f"blackbull: {setting['env']} applies to app.run() only; ignored, use {flag}",
+                  file=sys.stderr)
 
 
 def _split_bind(spec: str):
@@ -384,6 +409,7 @@ def _build_static_app(directory: str, *, etag: bool, cache: bool,
 def _serve_static(argv: list[str]) -> int:
     parser = _build_serve_parser()
     args = parser.parse_args(argv)
+    _warn_run_only(args)
 
     try:
         addr = _split_bind(args.bind)
@@ -460,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = _build_parser()
     args = parser.parse_args(argv)
+    _warn_run_only(args)
 
     file_pair: dict[str, str] = {}
     if args.config is not None:

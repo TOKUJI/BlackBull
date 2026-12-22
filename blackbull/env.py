@@ -11,6 +11,7 @@ import functools as _functools
 import logging
 import os
 import resource
+import warnings
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
@@ -50,8 +51,23 @@ class DerivedCap(int):
     operator named; the server may lower it to the descriptors left."""
 
 
+_FALSE_WORDS = ('0', 'false', 'no', 'off')
+_BOOLEAN_WORDS = (*_FALSE_WORDS, '1', 'true', 'yes', 'on')
+
+
+def _warn_replaced(env: str, raw: str, reason: str, used: Any) -> None:
+    """Not a log record: settings are read before any log handler exists."""
+    warnings.warn(f'{env}={raw!r} is {reason}; using {used}', UserWarning, stacklevel=2)
+
+
+def warn_unless_boolean(env: str, raw: str, value: Any) -> None:
+    """Warn when *raw* is no boolean word but was read as the boolean *value*."""
+    if isinstance(value, bool) and raw.strip().lower() not in _BOOLEAN_WORDS:
+        _warn_replaced(env, raw, 'not a boolean', value)
+
+
 def _truthy(raw: str) -> bool:
-    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+    return raw.strip().lower() not in _FALSE_WORDS
 
 
 def resolve_reuseport(raw: str | None) -> bool | None:
@@ -67,7 +83,7 @@ def resolve_max_connections(raw: str | None) -> int:
     ``auto`` (the default) derives the cap from this process's own
     ``RLIMIT_NOFILE``, less a reserve.  An explicit number is honoured as
     given, *not* clamped to that budget: an operator who names a number
-    means it.  ``0`` disables the cap.
+    means it.  ``0`` disables the cap.  Anything else raises ``ValueError``.
 
     Why a derived default is safe to ship, and what it does not bound, is
     argued in ``docs/about/security-model.md`` (qualification 2).
@@ -85,32 +101,21 @@ def resolve_max_connections(raw: str | None) -> int:
         # so an arithmetic slip would turn the tightest host into the least
         # protected one.
         return DerivedCap(max(1, soft - FD_RESERVE))
-    try:
-        value = int(raw)
-    except ValueError:
-        return resolve_max_connections('auto')
+    value = int(raw)
     if value < 0:
-        return resolve_max_connections('auto')
+        raise ValueError(raw)
     return value
 
 
 def _environment(raw: str | None) -> 'Environment':
-    try:
-        return Environment((raw or Environment.PRODUCTION).lower())
-    except ValueError:
-        logger.warning('BLACKBULL_ENV=%r is not production, development or test; '
-                       'running as production', raw)
-        return Environment.PRODUCTION
+    return Environment((raw or Environment.PRODUCTION).lower())
 
 
 def _workers(raw: str | None) -> int:
-    """``0`` is ``os.cpu_count()``; unset, negative or unparsable is 1."""
-    try:
-        value = 1 if raw is None else int(raw)
-    except ValueError:
-        return 1
+    """``0`` is ``os.cpu_count()``; unset is 1."""
+    value = 1 if raw is None else int(raw)
     if value < 0:
-        return 1
+        raise ValueError(raw)
     return value or os.cpu_count() or 1
 
 
@@ -123,10 +128,11 @@ def setting(env: str, default: Any, *, section: str, doc: str,
     """Declare one environment variable as a ``Settings`` field.
 
     A value that does not parse, or is outside *minimum*/*maximum*, falls back to
-    *default*; a ``bool`` is false only for ``0``/``false``/``no``/``off`` and
-    true for anything else.  *parse* replaces that rule and also receives ``None`` when the
-    variable is unset.  *config* is the ``[section] key`` that ``blackbull run
-    --config`` maps onto *env*; *shown* is the default as the reference page
+    *default* with a warning; a ``bool`` is false only for ``0``/``false``/``no``/``off``
+    and true for anything else, which warns unless it is ``1``/``true``/``yes``/``on``.
+    *parse* replaces that rule: it receives ``None`` when the variable is unset
+    or empty, and raises ``ValueError`` to fall back to what ``None`` gives.
+    *config* is the ``[section] key`` that ``blackbull run --config`` maps onto *env*; *shown* is the default as the reference page
     states it, when it is a rule rather than a value.
     """
     return dataclasses.field(default=default, metadata={
@@ -449,22 +455,23 @@ class Settings:
 def _read(field: dataclasses.Field) -> Any:
     meta = field.metadata
     raw = os.environ.get(meta['env'])
-    if meta['parse'] is not None:
-        return meta['parse'](raw)
-    if raw is None:
-        return field.default
-    if field.type is bool:
-        return _truthy(raw)
-    if field.type is str:
-        return raw
+    custom = meta['parse']
+    empty_is_unset = custom is not None or field.type not in (bool, str)
+    if raw is None or (empty_is_unset and not raw.strip()):
+        return custom(None) if custom else field.default
+    parse = custom or (_truthy if field.type is bool else field.type)
+    minimum, maximum = meta['minimum'], meta['maximum']
     try:
-        value = field.type(raw)
+        value = parse(raw)
+        if ((minimum is None or value >= minimum)
+                and (maximum is None or value <= maximum)):
+            warn_unless_boolean(meta['env'], raw, value)
+            return value
     except ValueError:
-        return field.default
-    minimum = meta['minimum']
-    maximum = meta['maximum']
-    return value if ((minimum is None or value >= minimum)
-                     and (maximum is None or value <= maximum)) else field.default
+        pass
+    default = custom(None) if custom else field.default
+    _warn_replaced(meta['env'], raw, 'not a valid value', default)
+    return default
 
 
 _FIELDS = {f.name: f for f in dataclasses.fields(Settings)}

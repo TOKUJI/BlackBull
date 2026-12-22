@@ -75,7 +75,7 @@ key  = "/etc/blackbull/key.pem"
 
 Section + key names mirror the `BB_*` environment-variable
 naming (lower-cased, the `BB_` prefix dropped).  Unknown
-sections and keys are silently ignored, so future TOML keys
+sections and keys are ignored with a warning, so future TOML keys
 don't break older binaries.
 
 `Compression()` resolves omitted arguments from the cached settings
@@ -233,7 +233,8 @@ unset, except as a flag: `--certfile '' --keyfile ''` serves plaintext in
 spite of the others.  Half a pair is refused.
 `BLACKBULL_PORT`, `BLACKBULL_UNIX_PATH`, `BLACKBULL_RELOAD` and the other
 `AppConfig` fields apply to `app.run()` only; the CLI takes `--bind`,
-`--reload`, `--workers` and its other flags instead.
+`--reload`, `--workers` and its other flags instead, and warns when one of
+those three variables is set and its flag is not given.
 
 There is no `host` field / `BLACKBULL_HOST`: `port` binds every
 interface.  To listen on one interface, pass

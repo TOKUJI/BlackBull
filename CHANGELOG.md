@@ -27,6 +27,13 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+### Changed
+
+- A configuration mistake gives a warning: a `BB_*` value replaced by its
+  default, an unrecognised boolean, an unknown section or key in `--config`,
+  and `BLACKBULL_PORT`, `BLACKBULL_UNIX_PATH` or `BLACKBULL_RELOAD` set for the
+  CLI, which does not read them. The values used do not change (BLA-814).
+
 ## [0.86.1] — 2026-12-22
 
 ### Added

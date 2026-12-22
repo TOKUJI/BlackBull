@@ -5,9 +5,10 @@ Defaults and enforcement scope are generated from the `Settings` and
 See [Configuration](../guide/configuration.md) for startup-setting precedence;
 BB_* runtime tuning is a separate namespace. Most settings are cached on first
 use, and import-time settings require a restart. A value that does not parse,
-or is outside a setting's range, falls back to its default. A boolean is false
-only for `0`, `false`, `no` or `off` (any case); every other value, a typo
-included, is true.
+or is outside a setting's range, falls back to its default with a warning. A
+boolean is false only for `0`, `false`, `no` or `off` (any case); every other
+value is true, with a warning unless it is `1`, `true`, `yes` or `on`.
+`BLACKBULL_RELOAD` is the exception: an unrecognised value warns and is false.
 
 ## Deployment
 
