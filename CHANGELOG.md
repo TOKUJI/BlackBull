@@ -41,6 +41,7 @@ metadata; reinstall an editable checkout after changing that version.
   groups like `{name}` placeholders. Unmatched groups require nullable or
   unannotated parameters. OpenAPI omits regex routes and `url_path_for`
   raises `ValueError` for them (BLA-804).
+
 ### Deprecated
 
 - `blackbull.CORS` and `blackbull.TrustedProxy`: import them from
