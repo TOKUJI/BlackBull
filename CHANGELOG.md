@@ -48,6 +48,9 @@ metadata; reinstall an editable checkout after changing that version.
   reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
   minute and needs Linux, so that a client that only closed its sending side
   still gets the whole response (BLA-810).
+- An HTTP/2 client that stops partway through the 24-byte preface string is
+  closed after `BB_HEADER_TIMEOUT`. Once it had sent the first line, nothing
+  ended the connection (BLA-834).
 
 ## [0.86.1] — 2026-12-22
 
