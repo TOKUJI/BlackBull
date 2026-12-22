@@ -4,9 +4,9 @@ import re
 
 import pytest
 
-from blackbull import BlackBull
+from blackbull import BlackBull, StreamingResponse
 from blackbull.env import reset_settings_cache
-from blackbull.native import NativeWSMessage
+from blackbull.native import NativeResponse, NativeWSMessage
 
 from tests.harness import served
 
@@ -190,6 +190,58 @@ async def test_a_failure_after_the_start_is_not_followed_by_an_error_response(fa
 
     raw = await _wire(app)
     assert raw.count(b'HTTP/1.1 ') == 1 and raw.startswith(b'HTTP/1.1 200 OK\r\n')
+
+
+async def _broken_stream():
+    raise RuntimeError('before the first chunk')
+    yield b''
+
+
+UNSENT_HEADS = {
+    'native': (NativeResponse(status=200, header=[(b'x-first', b'1')]), RuntimeError('boom')),
+    'native-with-length': (NativeResponse(status=200, header=[(b'content-length', b'5')]),
+                           RuntimeError('boom')),
+    'dict': (_start(headers=[(b'x-first', b'1')]), RuntimeError('boom')),
+    'trailers-promised': (_start(trailers=True), RuntimeError('boom')),
+    'missing-file': (NativeResponse(status=200, header=[(b'x-first', b'1')],
+                                    file_path='/nonexistent/file'),),
+    'stream-fails-first': (StreamingResponse(_broken_stream()),),
+}
+
+
+@pytest.mark.parametrize('events', UNSENT_HEADS.values(), ids=UNSENT_HEADS.keys())
+async def test_a_failure_before_the_head_leaves_is_answered_once(events):
+    app = BlackBull()
+
+    @app.route(path='/one')
+    async def one(conn, receive, send):
+        for event in events:
+            if isinstance(event, BaseException):
+                raise event
+            await send(event)
+
+    @app.route(path='/two')
+    async def two():
+        return 'two'
+
+    async with served(app) as s:
+        w = await s.wire()
+        await w.send(b'GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\n\r\n')
+        first, second = await w.response(), await w.response()
+    assert first.status == 500 and first.header(b'x-first') is None
+    assert (second.status, second.body) == (200, b'two')
+
+
+async def test_an_interim_head_leaves_before_the_error_response():
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def hints(conn, receive, send):
+        await send(_start(103, [(b'link', b'</a.css>')]))
+        raise RuntimeError('boom')
+
+    raw = await _wire(app)
+    assert re.findall(rb'HTTP/1.1 (\d+) ', raw) == [b'103', b'500']
 
 
 async def test_a_request_timeout_cancels_a_handler_holding_trailers(monkeypatch):
