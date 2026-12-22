@@ -6888,7 +6888,7 @@ worth checking in a loop whose result nobody is waiting for any more:</p>
 <p>The flag goes true when the <em>server</em> notices: a body read or a response
 write that finds the client gone, or an HTTP/2 reset.  That is not the
 instant the peer's FIN arrives, so on HTTP/1.1 a handler that neither reads
-the body nor writes will not see it change.  To be told instead of polling,
+the body, writes nor returns a stream will not see it change.  To be told instead of polling,
 use the <a href="../events/"><code>request_disconnected</code> event</a>.</p>
 <h3 id="read_json-and-read_text"><code>read_json</code> and <code>read_text</code><a class="headerlink" href="#read_json-and-read_text" title="Permanent link">&para;</a></h3>
 <p>For the two most common body shapes, <code>read_json</code> and <code>read_text</code>
@@ -7415,8 +7415,8 @@ Content-Length before sending the head. See <a href="../middleware/">Middleware<
 native and ASGI send shapes.</p>
 <h2 id="detecting-client-disconnection">Detecting client disconnection<a class="headerlink" href="#detecting-client-disconnection" title="Permanent link">&para;</a></h2>
 <p>Once a write finds the client gone, the next <code>send</code> raises
-<code>ClientDisconnected</code>.  A <code>StreamingResponse</code> or <code>EventSourceResponse</code> stops
-there and closes its generator, so its <code>finally</code> runs:</p>
+<code>ClientDisconnected</code>.  A <code>StreamingResponse</code> or <code>EventSourceResponse</code> also
+ends <a href="../streaming/#caveats">while it waits</a>, so its generator's <code>finally</code> runs:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">EventSourceResponse</span>
 
 <span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/events'</span><span class="p">)</span>

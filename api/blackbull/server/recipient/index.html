@@ -5117,6 +5117,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.AbstractReader.watch_eof" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_eof
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.AbstractReader.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5261,6 +5283,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP1Recipient.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5283,6 +5316,17 @@
     <span class="md-ellipsis">
       
         peer_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP2Recipient.connection_lost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        connection_lost
       
     </span>
   </a>
@@ -5349,6 +5393,17 @@
     <span class="md-ellipsis">
       
         take_uncredited
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP2Recipient.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
       
     </span>
   </a>
@@ -6689,6 +6744,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.AbstractReader.watch_eof" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_eof
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.AbstractReader.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6833,6 +6910,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP1Recipient.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6855,6 +6943,17 @@
     <span class="md-ellipsis">
       
         peer_gone
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP2Recipient.connection_lost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        connection_lost
       
     </span>
   </a>
@@ -6921,6 +7020,17 @@
     <span class="md-ellipsis">
       
         take_uncredited
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.HTTP2Recipient.watch_loss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        watch_loss
       
     </span>
   </a>
@@ -7388,6 +7498,44 @@ Concrete transport readers override this.</p>
 
 </div>
 
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.AbstractReader.watch_eof" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch_eof</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.recipient.AbstractReader.watch_eof" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Call <em>callback</em> when the peer stops sending; <code>None</code> stops.
+Default: a reader that cannot tell never calls it.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.AbstractReader.watch_loss" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch_loss</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.recipient.AbstractReader.watch_loss" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Call <em>callback</em> once nothing can reach the peer; <code>None</code> stops.
+Default: a reader that cannot tell never calls it.</p>
+
+
+    </div>
+
+</div>
+
 
 
   </div>
@@ -7602,10 +7750,10 @@ request-smuggling shape — so the answer is to close, not to resynchronise.</p>
 
     <div class="doc doc-contents ">
 
-        <p>The peer left before this request ended: EOF mid-body, or a
-response write that found it gone.  A body this server refused
-(timeout, rate floor, size) or a connection it closed itself (a
-write timeout) is not the peer leaving.</p>
+        <p>The peer left before this request ended: EOF mid-body, a response
+write that found it gone, or a loss <a class="autorefs autorefs-internal" title="watch_loss(callback)" href="#blackbull.server.recipient.HTTP1Recipient.watch_loss"><code>watch_loss</code></a> was told of.  A
+body this server refused (timeout, rate floor, size) or a connection
+it closed itself (a write timeout) is not the peer leaving.</p>
 
     </div>
 
@@ -7767,6 +7915,25 @@ timeout, which is recorded as a cap hit first.</p>
 
 </div>
 
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.HTTP1Recipient.watch_loss" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch_loss</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.recipient.HTTP1Recipient.watch_loss" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Call <em>callback</em> if the connection is lost, with <code>peer_gone</code>
+already set; <code>None</code> stops, before the response ends.</p>
+
+
+    </div>
+
+</div>
+
 
 
   </div>
@@ -7843,6 +8010,24 @@ a lost connection, or a response write that found it gone.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.HTTP2Recipient.connection_lost" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">connection_lost</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.recipient.HTTP2Recipient.connection_lost" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The connection ended under this stream, whichever side ended it.</p>
+
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-function">
 
@@ -7970,6 +8155,25 @@ or was RST — without draining its body).  The actor replays this to
 the CONNECTION window when the stream is released, otherwise the
 shared window leaks shut for every later stream; the stream-level
 window is moot once the stream closes (RFC 9113 §5.1).</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.HTTP2Recipient.watch_loss" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch_loss</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.recipient.HTTP2Recipient.watch_loss" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Call <em>callback</em> if the connection is lost; <code>None</code> stops.  A reset
+stream's task is cancelled instead.</p>
 
 
     </div>

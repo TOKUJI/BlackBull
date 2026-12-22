@@ -6362,10 +6362,10 @@ mcp 2.4.0 (Streamable HTTP).</p>
 </tr>
 </tbody>
 </table>
-<p>On HTTP/1.1 a stream that is waiting without sending is not released when the
-client leaves. One that is sending stops, but with Starlette, FastAPI and
-Django its cleanup waited for garbage collection. Give such streams a deadline
-of their own; see <a href="#http-errors-and-disconnects">HTTP errors and disconnects</a>.</p>
+<p>On HTTP/1.1 a stream that is waiting is released through <code>receive()</code>; see
+<a href="#http-errors-and-disconnects">HTTP errors and disconnects</a>. With Starlette,
+FastAPI and Django, the cleanup of a stream that was sending waited for garbage
+collection.</p>
 <h2 id="lifespan-and-request-state">Lifespan and request state<a class="headerlink" href="#lifespan-and-request-state" title="Permanent link">&para;</a></h2>
 <p>The server runs the app's lifespan once per worker's server lifecycle, before
 accepting requests and during shutdown. <code>ASGIApp(app, lifespan=False)</code> skips it.
@@ -6389,10 +6389,9 @@ See <a href="../listeners/">Listeners</a> for startup and cleanup ownership.</p>
   the connection to close.</li>
 <li>Out-of-order HTTP messages raise <code>RuntimeError</code> in the app. A send after a
   detected disconnect raises an <code>OSError</code> subclass.</li>
-<li>After the request body, H1 <code>receive()</code> does not independently monitor the
-  socket while the app answers. A disconnect may be learned through sending
-  or the request timeout; do not rely on immediate disconnect notification
-  from a receive-only listener. H2 can report a peer stream reset to <code>receive()</code>.</li>
+<li>After the request body, <code>receive()</code> returns <code>http.disconnect</code> once the client
+  has gone or the response is complete. On HTTP/1.1 without TLS it can report
+  a departure <a href="../streaming/#caveats">about a minute late</a>.</li>
 </ul>
 <p>Use application deadlines as well as the server's
 <a href="../configuration/">request and write limits</a>.</p>
