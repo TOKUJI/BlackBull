@@ -1,5 +1,4 @@
 import asyncio
-import socket
 
 import pytest
 
@@ -132,25 +131,16 @@ async def test_an_unanswered_ping_behind_unsent_bytes_gives_the_slot_back(monkey
 async def test_a_reader_slower_than_the_write_timeout_gets_the_rest(monkeypatch, caplog):
     monkeypatch.setenv('BB_WRITE_TIMEOUT', '2')
     reset_settings_cache()
-    size, rate = 16 << 20, 5 << 20
+    size = 16 << 20
     app = BlackBull()
 
     @app.route(path='/')
     async def big():
         return Response(b'x' * size)
 
-    loop = asyncio.get_running_loop()
     async with served(app) as s:
-        with socket.socket() as client:
-            # Small, so that the server still holds data when its write times out.
-            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 131072)
-            client.setblocking(False)
-            await loop.sock_connect(client, ('127.0.0.1', s.server.port))
-            await loop.sock_sendall(
-                client, b'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
-            got, start = 0, loop.time()
-            while chunk := await asyncio.wait_for(loop.sock_recv(client, 1 << 16), 5):
-                got += len(chunk)
-                await asyncio.sleep(max(0, got / rate - (loop.time() - start)))
+        wire = await s.wire()
+        await wire.send(b'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+        got = await wire.recv_paced(5 << 20)
     assert 'write timeout' in caplog.text
     assert got > size

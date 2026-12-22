@@ -72,6 +72,20 @@ class Wire:
         """Everything until the server closes."""
         return await asyncio.wait_for(self.reader.read(), TIMEOUT)
 
+    async def recv_paced(self, rate: int, *, buffer: int = 131072) -> int:
+        """Read at *rate* bytes a second until the server closes; the number read.
+
+        *buffer* bounds what the kernel takes ahead of the reader.
+        """
+        self.writer.get_extra_info('socket').setsockopt(
+            socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+        clock = asyncio.get_running_loop().time
+        got, start = 0, clock()
+        while chunk := await asyncio.wait_for(self.reader.read(1 << 16), TIMEOUT):
+            got += len(chunk)
+            await asyncio.sleep(max(0, got / rate - (clock() - start)))
+        return got
+
     def was_reset(self) -> bool:
         """True if the server reset the connection, even after its FIN was
         read: the reader stops reading at EOF, so a later reset raises nothing."""
