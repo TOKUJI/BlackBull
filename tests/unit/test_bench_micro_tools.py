@@ -13,10 +13,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _run(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+def _run(tmp_path: Path, *argv: str, timeout: float = 120) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k != 'BENCH_RUN_DIR'}
     return subprocess.run([sys.executable, *argv], cwd=ROOT, capture_output=True, text=True,
-                          timeout=120, env={**env, 'BENCH_RESULTS_ROOT': str(tmp_path)})
+                          timeout=timeout, env={**env, 'BENCH_RESULTS_ROOT': str(tmp_path)})
 
 
 def test_the_parser_benchmark_validates_every_parser_before_timing(tmp_path):
@@ -47,7 +47,7 @@ def test_testing_client_instrument_records_control_and_import_proof(tmp_path):
 @pytest.mark.skipif(shutil.which('openssl') is None or len(os.sched_getaffinity(0)) < 2,
                     reason='wire client probe needs openssl and two CPUs')
 @pytest.mark.skipif(sys.version_info < (3, 12), reason='sys.monitoring needs Python 3.12+')
-@pytest.mark.timeout(90)
+@pytest.mark.timeout(300)  # over 100 sequential processes; each has its own shorter limit
 @pytest.mark.no_audit(reason='The benchmark subprocesses use their own instruction monitoring and timing; inherited tracing changes their measurements and deadlines.')
 def test_websocket_client_probe_checks_both_transports_and_source_controls(tmp_path):
     cpus = sorted(os.sched_getaffinity(0))
@@ -55,7 +55,7 @@ def test_websocket_client_probe_checks_both_transports_and_source_controls(tmp_p
                 '--head', str(ROOT), '--rounds', '1', '--control-rounds', '1',
                 '--messages', '2', '--connections', '1', '--gc', 'on',
                 '--cases', 'text,close,http-churn',
-                '--client-cpu', str(cpus[0]), '--peer-cpu', str(cpus[-1]))
+                '--client-cpu', str(cpus[0]), '--peer-cpu', str(cpus[-1]), timeout=290)
     assert done.returncode == 0, done.stderr
     run, = (tmp_path / 'websocket_client').iterdir()
     samples = [json.loads(line) for line in (run / 'samples.jsonl').read_text().splitlines()]
