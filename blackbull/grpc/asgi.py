@@ -15,6 +15,7 @@ from ..connection import Connection
 from ..protocol.field_grammar import list_members, media_type
 from ..native import NativeResponse, raw_receive
 from ..request import stream_body, ClientDisconnected
+from ..response import _WhileConnected
 from ..utils import create_eager_task
 from . import compression
 from .codec import (
@@ -613,13 +614,11 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
     # may continue batching. A parked producer must not withhold yielded messages.
     flush_wanted = asyncio.Event()
     finished = False
-    driver = asyncio.current_task()
-    peer_left = False
+    connected = _WhileConnected(context.conn)
 
     # Unannotated for the per-request-closure reason (see
     # response.py::wrap_native_send); takes nothing, returns nothing.
     async def _idle_flusher():
-        nonlocal peer_left
         try:
             while not finished:
                 await flush_wanted.wait()
@@ -627,9 +626,7 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
                 await _flush()
         except ClientDisconnected:
             # The drive loop may be parked in the generator: end it too.
-            if not finished:
-                peer_left = True
-                driver.cancel()
+            connected.end()
             raise
 
     loop = asyncio.get_running_loop()
@@ -653,7 +650,8 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
             return
         flush_wanted.set()
         try:
-            if asyncio.current_task().cancelling() or context.time_remaining() == 0:
+            if (connected.lost or asyncio.current_task().cancelling()
+                    or context.time_remaining() == 0):
                 idle_flusher.cancel()
                 await asyncio.gather(idle_flusher, return_exceptions=True)
             else:
@@ -665,23 +663,20 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
 
     try:
         it = agen.__aiter__()
-        while True:
-            if context._deadline is not None:
-                _check_deadline(context)
-            try:
-                msg = await it.__anext__()
-            except StopAsyncIteration:
-                break
-            if not buf:
-                flush_wanted.set()
-            buf.extend(frame_response(_validate_response_message(msg)))
-            if len(buf) >= _STREAM_BATCH_BYTES:
-                await _flush()
+        with connected:
+            while True:
+                if context._deadline is not None:
+                    _check_deadline(context)
+                try:
+                    msg = await it.__anext__()
+                except StopAsyncIteration:
+                    break
+                if not buf:
+                    flush_wanted.set()
+                buf.extend(frame_response(_validate_response_message(msg)))
+                if len(buf) >= _STREAM_BATCH_BYTES:
+                    await _flush()
 
-    except asyncio.CancelledError:
-        if peer_left and driver.uncancel() == 0:
-            raise ClientDisconnected() from None
-        raise
     except GrpcError as exc:
         # Deliver messages already committed by the generator, then the status.
         await _flush()

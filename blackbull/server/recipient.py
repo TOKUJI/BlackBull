@@ -431,27 +431,30 @@ class HTTP1Recipient(BaseRecipient):
         self._body_refused = False
         # A chunked-framing violation; see [`must_close`][].
         self.framing_broken = False
-        self._eof_mid_body = False
         self._peer_left = False
         return self
 
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* if the connection is lost, with ``peer_gone``
         already set; ``None`` stops, before the response ends."""
+        if callback is None:
+            self._reader.watch_loss(None)
+            return
+
         def lost():
             self._peer_left = True
             callback()
 
-        self._reader.watch_loss(None if callback is None else lost)
+        self._reader.watch_loss(lost)
 
     @property
     def peer_gone(self) -> bool:
         """The peer left before this request ended: EOF mid-body, a response
-        write that found it gone, or a loss seen while a stream was open.  A body this server refused
-        (timeout, rate floor, size) or a connection it closed itself (a
-        write timeout) is not the peer leaving."""
+        write that found it gone, or a loss [`watch_loss`][] was told of.  A
+        body this server refused (timeout, rate floor, size) or a connection
+        it closed itself (a write timeout) is not the peer leaving."""
         writer = self._peer_writer
-        return (self._eof_mid_body or self._peer_left or writer.peer_gone) and not writer.closed_by_server
+        return (self._peer_left or writer.peer_gone) and not writer.closed_by_server
 
     @property
     def must_close(self) -> bool:
@@ -643,7 +646,7 @@ class HTTP1Recipient(BaseRecipient):
         except EOFError:
             # EOF mid-body — not a cap hit, and no synthetic 408.
             self._done = True
-            self._eof_mid_body = True
+            self._peer_left = True
             raise ClientDisconnected() from None
 
     async def __call__(self) -> dict:
@@ -682,6 +685,8 @@ class HTTP2Recipient(BaseRecipient):
     """
 
     _head_fallback = True
+    _lost = False
+    _on_loss: Callable[[], None] | None = None
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
@@ -696,8 +701,6 @@ class HTTP2Recipient(BaseRecipient):
         # The stream's own sender, which knows whether the response reached
         # the peer; it holds no Connection.
         self._sender = sender
-        self._lost = False
-        self._on_loss: Callable[[], None] | None = None
         self._queue: asyncio.Queue | None = None
         self._queue_depth = queue_depth
         self._credit_cb = credit_callback

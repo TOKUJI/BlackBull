@@ -185,7 +185,7 @@ class _Exchange:
             if self._settled is None:
                 self._settled = asyncio.Event()
                 self._settled.set()
-            else:
+            elif not self._settled.is_set():
                 self._settle()
         if self._gone or self._state in (_DONE, _REFUSED):
             return None

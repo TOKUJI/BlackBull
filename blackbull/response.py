@@ -212,33 +212,32 @@ async def _abandon(iterator) -> None:
 
 
 class _WhileConnected:
-    """Cancel the body once *channel*'s connection is lost, and raise
-    ``ClientDisconnected`` in place of that cancel."""
+    """Cancel the body once *conn*'s connection is lost, or on [`end`][], and
+    raise ``ClientDisconnected`` in place of that cancel."""
 
-    __slots__ = ('_watch', '_task', '_cancels', '_lost')
+    __slots__ = ('_watch', '_task', '_cancels', 'lost')
 
-    def __init__(self, channel):
-        self._watch = getattr(channel, 'watch_loss', None)
+    def __init__(self, conn):
+        self._watch = getattr(getattr(conn, '_receive', None), 'watch_loss', None)
         self._task = None
-        self._lost = False
+        self.lost = False
 
     def __enter__(self):
+        self._task = task = asyncio.current_task()
+        self._cancels = task.cancelling()
         if self._watch is not None:
-            self._task = asyncio.current_task()
-            self._cancels = self._task.cancelling()
-            self._watch(self._end)
+            self._watch(self.end)
 
-    def _end(self):
-        if self._task is not None and not self._lost:
-            self._lost = True
+    def end(self):
+        if self._task is not None and not self.lost:
+            self.lost = True
             self._task.cancel()
 
     def __exit__(self, exc_type, exc, tb):
         task, self._task = self._task, None
-        if task is None:
-            return
-        self._watch(None)
-        if (self._lost and task.uncancel() <= self._cancels
+        if self._watch is not None:
+            self._watch(None)
+        if (self.lost and task.uncancel() <= self._cancels
                 and (exc_type is None or exc_type is asyncio.CancelledError)):
             raise ClientDisconnected() from None
 
@@ -263,7 +262,7 @@ class StreamingResponse:
         h = list(self._headers)
         await send(NativeResponse(status=self._status, header=h))
         try:
-            with _WhileConnected(getattr(conn, '_receive', None)):
+            with _WhileConnected(conn):
                 async for chunk in self._content:
                     if isinstance(chunk, str):
                         chunk = chunk.encode()
@@ -409,12 +408,14 @@ def wrap_native_send(raw_send, conn=None, *, warn_dicts: bool = True):
     # Accepted shape: event is a Response, StreamingResponse, bytes-like, dict
     # or native message; status and headers apply to the bytes form only.
     async def _send(event, status=HTTPStatus.OK, headers=()):
-        if isinstance(event, StreamingResponse):
+        if isinstance(event, Response):
+            await raw_send(event.to_native())
+        elif type(event) is NativeResponse:
+            await raw_send(event)
+        elif isinstance(event, StreamingResponse):
             # The nested adapter closes over raw_send, not itself or stream;
             # request adapters must remain reclaimable by refcounting alone.
             await event(conn, None, wrap_native_send(raw_send, warn_dicts=warn_dicts))
-        elif isinstance(event, Response):
-            await raw_send(event.to_native())
         elif isinstance(event, (bytes, bytearray, memoryview)):
             body = bytes(event) if not isinstance(event, bytes) else event
             await raw_send(NativeResponse(status=int(status),

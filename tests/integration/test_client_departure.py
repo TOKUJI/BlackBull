@@ -13,6 +13,7 @@ import pytest
 from hpack import Encoder
 
 from blackbull import ASGIApp, BlackBull, EventSourceResponse, StreamingResponse
+from blackbull.grpc import GrpcServiceRegistry
 from blackbull.server import connection_protocol
 from blackbull.server.listener import Listener, Unix
 from tests.harness import read_h2_frame, served
@@ -68,6 +69,19 @@ class Silent:
         await asyncio.sleep(0.05)
         assert self.disconnected is True
         assert self.events == ['request_disconnected']
+
+
+PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
+
+
+def frame(kind: int, flags: int, stream: int, payload: bytes = b'') -> bytes:
+    return (len(payload).to_bytes(3, 'big') + bytes((kind, flags))
+            + stream.to_bytes(4, 'big') + payload)
+
+
+def headers(flags: int, *fields: tuple[str, str], path: str = '/') -> bytes:
+    return frame(1, flags, 1, Encoder().encode(
+        [*fields[:1], (':scheme', 'http'), (':path', path), (':authority', 'x'), *fields[1:]]))
 
 
 def _linger(wire, *option) -> None:
@@ -149,18 +163,44 @@ async def test_a_silent_http2_stream_ends_with_its_connection(tls, goaway):
     silent = Silent()
     async with served(silent.app, tls=tls) as server:
         wire = await server.wire(alpn=['h2'])
-        block = Encoder().encode([(':method', 'GET'), (':scheme', 'http'),
-                                  (':path', '/'), (':authority', 'x')])
-        await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + bytes((0, 0, 0, 4, 0, 0, 0, 0, 0))
-                        + len(block).to_bytes(3, 'big') + bytes((1, 5, 0, 0, 0, 1)) + block)
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(5, (':method', 'GET')))
         while (await read_h2_frame(wire.reader))[3] != b'first':
             pass
         if goaway:
-            await wire.send(bytes((0, 0, 8, 7)) + bytes(13))
+            await wire.send(frame(7, 0, 0, bytes(8)))
             await asyncio.sleep(0.1)
             assert not silent.released.is_set()
         await wire.aclose()
         await silent.ends()
+
+
+@pytest.mark.parametrize('window', [65535, 0], ids=['waiting', 'send-blocked'])
+@pytest.mark.parametrize('tls', [False, True])
+async def test_a_silent_grpc_stream_ends_with_its_connection(tls, window):
+    yielded, released = asyncio.Event(), asyncio.Event()
+    registry = GrpcServiceRegistry()
+
+    @registry.method('/t.S/Watch')
+    async def watch(request, context):
+        try:
+            yield b'first'
+            yielded.set()
+            await asyncio.Event().wait()
+        finally:
+            released.set()
+
+    app = BlackBull()
+    app.enable_grpc(registry)
+    async with served(app, tls=tls) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0, b'\0\4' + window.to_bytes(4, 'big'))
+                        + headers(4, (':method', 'POST'), ('content-type', 'application/grpc'),
+                                  ('te', 'trailers'), path='/t.S/Watch')
+                        + frame(0, 1, 1, bytes(5)))
+        await asyncio.wait_for(yielded.wait(), 2)
+        await asyncio.sleep(0.1)
+        await wire.aclose()
+        await asyncio.wait_for(released.wait(), 2)
 
 
 # --- through ASGIApp ---------------------------------------------------------

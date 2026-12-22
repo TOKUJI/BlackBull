@@ -339,6 +339,12 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     BufferReader decides pause/resume policy; this object applies it.
     """
 
+    # On the class: most connections never set them.
+    _transport_lost = False
+    _on_eof: Callable[[], None] | None = None
+    _on_loss: Callable[[], None] | None = None
+    _half_close_check: Deadline | None = None
+
     def __init__(self, served=None) -> None:
         #: What a subclass needs to serve this connection; opaque here.
         self.served = served
@@ -358,10 +364,6 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         self.reading_paused = False
         self._drain_waiter: asyncio.Future[None] | None = None
         self._ends_seen = 0
-        self._transport_lost = False
-        self._on_eof: Callable[[], None] | None = None
-        self._on_loss: Callable[[], None] | None = None
-        self._half_close_check: Deadline | None = None
 
     def _end(self) -> None:
         """Call once when serving ends and once when the transport is lost.
@@ -428,9 +430,10 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         self._eof = self._transport_lost = True
         self._exc = exc
         self._wake()
-        for callback in (self._on_eof, self._on_loss):
-            if callback is not None:
-                callback()
+        if self._on_eof is not None:
+            self._on_eof()
+        if self._on_loss is not None:
+            self._on_loss()
         # A sender parked in ``drain`` waiting for the peer to read must not
         # wait for a peer that is gone: resolve it so the write path raises or
         # unwinds instead of hanging for the connection's lifetime.
@@ -458,9 +461,9 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         peer; ``None`` stops."""
         self._on_loss = callback
         if callback is None:
-            check, self._half_close_check = self._half_close_check, None
-            if check is not None:
-                check.disarm()
+            if self._half_close_check is not None:
+                self._half_close_check.disarm()
+                self._half_close_check = None
         elif self._transport_lost:
             asyncio.get_running_loop().call_soon(callback)
         elif self._eof:
