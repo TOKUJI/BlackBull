@@ -92,6 +92,11 @@ _PR_APPROVALS = {
         'blackbull.client.WebSocketSession: blackbull.client.websocket.WebSocketSession.send_text(data): Parameter was added as required':
         '0.85.0 (BLA-556): the server WebSocket.send_text parameter name, data',
     },
+    760: {
+        'blackbull.client.ClientConnection: blackbull.client._connect.ClientConnection.watch_eof: '
+        'Public object was removed':
+        '0.87.0 (BLA-810): added after 0.86.1 and never released',
+    },
 }
 
 
