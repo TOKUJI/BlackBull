@@ -25,7 +25,7 @@ def _declares_asgi_scope(fn, *, is_method: bool) -> bool:
     return bool(params) and params[0] == 'scope'
 
 
-def _to_asgi_send(inner_send):
+def _to_asgi_send(inner_send, conn):
     """Expand native emissions to ASGI event dicts for a scope-declared
     middleware's own ``send`` wrapper.
 
@@ -43,7 +43,7 @@ def _scope_edge(conn, send):
     """The scope dict and outward send a scope-declared middleware is given."""
     from ..connection import Connection  # noqa: PLC0415
     arg = conn.to_asgi_scope() if isinstance(conn, Connection) else conn
-    return arg, wrap_native_send(send, warn_dicts=False)
+    return arg, wrap_native_send(send, conn, warn_dicts=False)
 
 
 #: A native middleware's inner normalizer: downstream HTTP sends become
@@ -77,7 +77,7 @@ def as_middleware(target):
                 # The native Connection always goes down, whatever the
                 # middleware handed back — a scope dict must not outlive the
                 # middleware that asked for it.
-                return await call_next(conn, receive, inner(inner_send))
+                return await call_next(conn, receive, inner(inner_send, conn))
 
             return await original_call(self, arg, receive, send,
                                        normalizing_call_next)
@@ -99,7 +99,7 @@ def as_middleware(target):
             arg, send = _scope_edge(conn, send)
 
         async def normalizing_call_next(_arg, receive, inner_send):
-            return await call_next(conn, receive, inner(inner_send))
+            return await call_next(conn, receive, inner(inner_send, conn))
 
         return await target(arg, receive, send, normalizing_call_next)
 

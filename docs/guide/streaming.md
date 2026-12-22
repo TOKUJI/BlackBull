@@ -153,7 +153,10 @@ and **plain `StreamingResponse`** for non-browser HTTP clients
   `content-length`; the transport advertises chunked encoding
   (HTTP/1.1) or stream framing (HTTP/2).  Clients that require a
   known length should buffer client-side.
-- **Cancellation**: once a write finds the client gone, the
-  handler's next `await send(...)` raises `ClientDisconnected`
-  (HTTP/1.1 and HTTP/2) and the generator's `finally` blocks run.  Use a `try / finally` around any resource that
-  outlives a single yield (DB cursors, subscriptions, …).
+- **Cancellation**: when the client leaves, the generator is cancelled
+  where it waits, even between events, and its `finally` blocks run.  Use
+  `try / finally` around any resource that outlives a single yield (DB
+  cursors, subscriptions, …).  On HTTP/1.1 without TLS a silent stream can
+  end about a minute late: a client that closed cannot at first be told from
+  one that only stopped sending.  Outside Linux it ends at its next write;
+  send a periodic event there.

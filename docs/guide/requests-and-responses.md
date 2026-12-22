@@ -148,7 +148,7 @@ async def report(conn):
 The flag goes true when the *server* notices: a body read or a response
 write that finds the client gone, or an HTTP/2 reset.  That is not the
 instant the peer's FIN arrives, so on HTTP/1.1 a handler that neither reads
-the body nor writes will not see it change.  To be told instead of polling,
+the body, writes nor returns a stream will not see it change.  To be told instead of polling,
 use the [`request_disconnected` event](events.md).
 
 ### `read_json` and `read_text`
@@ -739,8 +739,8 @@ native and ASGI send shapes.
 ## Detecting client disconnection
 
 Once a write finds the client gone, the next `send` raises
-`ClientDisconnected`.  A `StreamingResponse` or `EventSourceResponse` stops
-there and closes its generator, so its `finally` runs:
+`ClientDisconnected`.  A `StreamingResponse` or `EventSourceResponse` also
+ends [while it waits](streaming.md#caveats), so its generator's `finally` runs:
 
 ```python
 from blackbull import EventSourceResponse

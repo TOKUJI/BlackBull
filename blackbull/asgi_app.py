@@ -8,7 +8,7 @@ import logging
 from http import HTTPStatus
 
 from .asgi import _ASGIAppAdapter
-from .connection import Connection, disconnected
+from .connection import Connection, disconnected, mark_disconnected
 from .event import EventDispatcher, EventHooks
 from .event_aggregator import emit_scope_end, handler_event, request_received_event
 from .headers import _as_response_fields
@@ -42,7 +42,7 @@ class _Exchange:
     """One HTTP request's ASGI channels; ``send`` supervises a foreign app."""
 
     __slots__ = ('conn', 'scope', '_receive', '_send', '_state', '_trailers', '_gone',
-                 '_body_done', '_settled')
+                 '_left', '_body_done', '_settled')
 
     def __init__(self, conn, receive, send) -> None:
         self.conn = conn
@@ -55,6 +55,8 @@ class _Exchange:
         self._state = _START
         self._trailers = False
         self._gone = False
+        # The client stopped sending while the app listened; it may still read.
+        self._left = False
         self._body_done = False
         self._settled: asyncio.Event | None = None
 
@@ -63,14 +65,15 @@ class _Exchange:
         return getattr(raw_receive(self._receive), '_head_fallback', False) is True
 
     async def receive(self):
-        """After the body, ``http.disconnect`` only once the client is gone or
-        the response is complete: HTTP/1.1 answers such a read at once and
-        sees the peer leave only through a failed send."""
+        """After the body, ``http.disconnect`` once the client stops sending
+        or the response is complete."""
         if self._body_done and self.conn.http_version != '2':
             if self._settled is None:
                 self._settled = asyncio.Event()
                 if self._gone or self._state == _DONE:
                     self._settled.set()
+                else:
+                    self._watch_eof(self._client_left)
             await self._settled.wait()
             return {'type': 'http.disconnect'}
         event = await self()
@@ -90,6 +93,19 @@ class _Exchange:
         """The transport saw the peer leave; a BlackBull app given this
         channel reads it as ``conn.disconnected``."""
         return getattr(self._receive, 'peer_gone', False) is True
+
+    @property
+    def watch_loss(self):
+        return getattr(self._receive, 'watch_loss', None)
+
+    def _watch_eof(self, callback):
+        watch = getattr(self.conn._receive, 'watch_eof', None)
+        if watch is not None:
+            watch(callback)
+
+    def _client_left(self):
+        self._left = True
+        self._settle()
 
     async def relay(self, event):
         """Convert only: a BlackBull app answers for itself, as when served natively."""
@@ -168,8 +184,16 @@ class _Exchange:
             # Even unwaited: a receive() outliving the app must not hang.
             if self._settled is None:
                 self._settled = asyncio.Event()
+            else:
+                self._watch_eof(None)
             self._settled.set()
         if self._gone or self._state in (_DONE, _REFUSED):
+            return None
+        if self._left:
+            mark_disconnected(self.conn)
+            if self._state == _START:
+                # A half-closed client may still read, a pipelined answer included.
+                await self._error_response(HTTPStatus.INTERNAL_SERVER_ERROR)
             return None
         if self._state == _START:
             logger.error('ASGI application returned without starting a response')

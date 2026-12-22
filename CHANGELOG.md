@@ -40,6 +40,15 @@ metadata; reinstall an editable checkout after changing that version.
   or pass the value to `run()` to keep the old result. The startup log names
   the source of these four too (BLA-815).
 
+### Fixed
+
+- A `StreamingResponse` or `EventSourceResponse` that is waiting ends when its
+  client leaves; before, only a write noticed. On HTTP/1.1 without TLS this
+  can take about a minute and needs Linux, so that a client that only closed
+  its sending side still gets the whole stream. For an app under `ASGIApp`,
+  HTTP/1.1 `receive()` reports `http.disconnect` as soon as the client stops
+  sending (BLA-810).
+
 ## [0.86.1] — 2026-12-22
 
 ### Added
