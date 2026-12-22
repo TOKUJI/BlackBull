@@ -27,6 +27,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
+## [0.86.1] — 2026-12-22
+
 ### Added
 
 - `blackbull.__version__`, the installed distribution's version, is public
@@ -41,6 +43,7 @@ metadata; reinstall an editable checkout after changing that version.
   groups like `{name}` placeholders. Unmatched groups require nullable or
   unannotated parameters. OpenAPI omits regex routes and `url_path_for`
   raises `ValueError` for them (BLA-804).
+
 ### Deprecated
 
 - `blackbull.CORS` and `blackbull.TrustedProxy`: import them from
