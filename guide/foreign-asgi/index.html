@@ -1151,6 +1151,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applications-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applications checked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#lifespan-and-request-state" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6140,6 +6151,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applications-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applications checked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#lifespan-and-request-state" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6301,6 +6323,49 @@ returns HTTP 403. To choose the rejection status, headers and body, use the
 <a href="https://asgi.readthedocs.io/en/latest/extensions.html#websocket-denial-response"><code>websocket.http.response</code> extension</a>
 before accepting. An HTTP denial closes the HTTP/1.1 connection or ends the
 HTTP/2 stream. Mounts serve HTTP only.</p>
+<h2 id="applications-checked">Applications checked<a class="headerlink" href="#applications-checked" title="Permanent link">&para;</a></h2>
+<p>BlackBull's own behaviour as an ASGI server is what this page describes. It
+does not guarantee how a framework behaves on it. This is a record of one
+check with the versions named; other versions were not tried.</p>
+<p>Checked on 2026-12-22 with BlackBull 0.86.1 and Python 3.13, over TLS on
+HTTP/1.1 and HTTP/2, with one small unmodified application each: Starlette
+1.11.2, FastAPI 0.168.4, Quart 0.23.1, Django 6.1.4, connectrpc 0.14.0 and
+mcp 2.4.0 (Streamable HTTP).</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>HTTP/1.1</th>
+<th>HTTP/2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Startup, requests, streamed responses</td>
+<td>All six</td>
+<td>All six</td>
+</tr>
+<tr>
+<td>Lifespan</td>
+<td>All but Django, which does not implement it</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>Full-duplex streaming</td>
+<td>Not applicable</td>
+<td>connectrpc</td>
+</tr>
+<tr>
+<td>A stream is released when the client leaves</td>
+<td>See below</td>
+<td>All but mcp, not measured</td>
+</tr>
+</tbody>
+</table>
+<p>On HTTP/1.1 a stream that is waiting without sending is not released when the
+client leaves. One that is sending stops, but with Starlette, FastAPI and
+Django its cleanup waited for garbage collection. Give such streams a deadline
+of their own; see <a href="#http-errors-and-disconnects">HTTP errors and disconnects</a>.</p>
 <h2 id="lifespan-and-request-state">Lifespan and request state<a class="headerlink" href="#lifespan-and-request-state" title="Permanent link">&para;</a></h2>
 <p>The server runs the app's lifespan once per worker's server lifecycle, before
 accepting requests and during shutdown. <code>ASGIApp(app, lifespan=False)</code> skips it.

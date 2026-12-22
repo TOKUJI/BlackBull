@@ -6251,7 +6251,7 @@ so callers write <code>app.run(port=8000)</code> rather than
 both trigger the master-process path (long-lived supervisor
 around the worker pool).</p>
 <p>See <a href="../../api/blackbull/app/">BlackBull.run</a> for its signature.
-Unset arguments resolve through BLACKBULL_* environment values, <code>.env</code>,
+Unset arguments resolve through environment variables, <code>.env</code>,
 AppConfig and built-in defaults; see <a href="../../guide/configuration/">Configuration</a>.
 Declaring the
 settings once keeps <code>__main__</code> to a single line:</p>

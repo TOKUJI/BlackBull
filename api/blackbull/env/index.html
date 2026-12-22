@@ -2370,6 +2370,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.env.parse_setting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        parse_setting
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.env.read_setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2418,6 +2429,17 @@
     <span class="md-ellipsis">
       
         setting
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.env.warn_unless_boolean" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        warn_unless_boolean
       
     </span>
   </a>
@@ -6295,6 +6317,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.env.parse_setting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        parse_setting
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.env.read_setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6343,6 +6376,17 @@
     <span class="md-ellipsis">
       
         setting
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.env.warn_unless_boolean" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        warn_unless_boolean
       
     </span>
   </a>
@@ -6653,6 +6697,24 @@ reset_settings_cache(); tests changing them must reset in teardown.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="blackbull.env.parse_setting" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">parse_setting</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">raw</span><span class="p">)</span></code>
+
+<a href="#blackbull.env.parse_setting" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The value of <code>Settings</code> <em>field</em> when its variable holds <em>raw</em>.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="blackbull.env.read_setting" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">read_setting</span><span class="p">(</span><span class="n">name</span><span class="p">)</span></code>
 
@@ -6720,7 +6782,7 @@ in the process.</p>
 <p><code>auto</code> (the default) derives the cap from this process's own
 <code>RLIMIT_NOFILE</code>, less a reserve.  An explicit number is honoured as
 given, <em>not</em> clamped to that budget: an operator who names a number
-means it.  <code>0</code> disables the cap.</p>
+means it.  <code>0</code> disables the cap.  Anything else raises <code>ValueError</code>.</p>
 <p>Why a derived default is safe to ship, and what it does not bound, is
 argued in <code>docs/about/security-model.md</code> (qualification 2).</p>
 
@@ -6760,11 +6822,30 @@ argued in <code>docs/about/security-model.md</code> (qualification 2).</p>
 
         <p>Declare one environment variable as a <code>Settings</code> field.</p>
 <p>A value that does not parse, or is outside <em>minimum</em>/<em>maximum</em>, falls back to
-<em>default</em>; a <code>bool</code> is false only for <code>0</code>/<code>false</code>/<code>no</code>/<code>off</code> and
-true for anything else.  <em>parse</em> replaces that rule and also receives <code>None</code> when the
-variable is unset.  <em>config</em> is the <code>[section] key</code> that <code>blackbull run
---config</code> maps onto <em>env</em>; <em>shown</em> is the default as the reference page
+<em>default</em> with a warning; a <code>bool</code> is false only for <code>0</code>/<code>false</code>/<code>no</code>/<code>off</code>
+and true for anything else, which warns unless it is <code>1</code>/<code>true</code>/<code>yes</code>/<code>on</code>.
+<em>parse</em> replaces that rule: it receives <code>None</code> when the variable is unset
+or empty, and raises <code>ValueError</code> to fall back to what <code>None</code> gives.
+<em>config</em> is the <code>[section] key</code> that <code>blackbull run --config</code> maps onto <em>env</em>; <em>shown</em> is the default as the reference page
 states it, when it is a rule rather than a value.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.env.warn_unless_boolean" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">warn_unless_boolean</span><span class="p">(</span><span class="n">env</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span></code>
+
+<a href="#blackbull.env.warn_unless_boolean" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Warn when <em>raw</em> is no boolean word but was read as the boolean <em>value</em>.</p>
 
 
     </div>

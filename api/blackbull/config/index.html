@@ -6180,7 +6180,7 @@
     <div class="doc doc-contents first">
 
         <p>Immutable startup configuration. Explicit run() arguments take precedence
-over BLACKBULL_* environment values, .env entries, AppConfig and defaults.
+over environment values, .env entries, AppConfig and defaults.
 See docs/guide/configuration.md for sentinel values and BB_* tuning.</p>
 
 
@@ -6269,7 +6269,7 @@ explicit <code>run(...)</code> argument overrides them.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Log non-default deployment settings from env, .env or AppConfig; omit explicit call arguments.</p>
+        <p>Log non-default <code>run()</code> settings from env, .env or AppConfig; omit explicit call arguments.</p>
 
 
     </div>
@@ -6291,9 +6291,8 @@ explicit <code>run(...)</code> argument overrides them.</p>
 <p>Precedence, highest to lowest:</p>
 <ol>
 <li>an explicit <code>run(...)</code> keyword argument (anything not <code>None</code>);</li>
-<li>a non-empty <code>BLACKBULL_*</code> environment variable (for the deploy-time
-   settings in <code>_ENV_VARS</code>);</li>
-<li>a non-empty <code>BLACKBULL_*</code> entry in a <code>.env</code> file (<code>[dotenv]</code> extra);</li>
+<li>a non-empty environment variable (for the settings in <code>_ENV_VARS</code>);</li>
+<li>a non-empty entry in a <code>.env</code> file (<code>[dotenv]</code> extra);</li>
 <li>the bound <a class="autorefs autorefs-internal" title="AppConfig
 
 
