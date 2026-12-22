@@ -194,10 +194,6 @@ class AbstractReader(ABC):
         """Buffer *n* bytes for [`peek`][]; return False on early EOF."""
         raise NotImplementedError(f'{type(self).__name__} cannot peek')
 
-    def watch_eof(self, callback: Callable[[], None] | None) -> None:
-        """Call *callback* when the peer stops sending; ``None`` stops.
-        Default: a reader that cannot tell never calls it."""
-
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* once nothing can reach the peer; ``None`` stops.
         Default: a reader that cannot tell never calls it."""

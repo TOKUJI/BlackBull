@@ -738,13 +738,15 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     self._check_liveness()
                 try:
                     await self._frame_loop(tg)
+                    if self._stream_tasks and self._reader is not None:
+                        self._reader.watch_loss(self._on_connection_lost)
                 finally:
                     liveness.disarm()
         finally:
             # Each refers back to this actor.
             self._task_group = self._liveness = None
             if self._reader is not None:
-                self._reader.watch_eof(None)
+                self._reader.watch_loss(None)
 
     def _check_liveness(self) -> None:
         """Enforce header, idle and PING deadlines by closing the writer.
@@ -822,7 +824,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
             if self._goaway_sent:
                 # A stream task blocked in receive() needs http.disconnect, or
                 # the TaskGroup waits on it forever.
-                self._stop_reading()
+                _signal_recipients(self._recipients)
                 return
             if self._oversize_frame_len:
                 # The unread payload is discarded on close.
@@ -832,7 +834,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     ErrorCodes.FRAME_SIZE_ERROR,
                     f'frame length {n} exceeds SETTINGS_MAX_FRAME_SIZE '
                     f'{DEFAULT_MAX_FRAME_SIZE}')
-                self._stop_reading()
+                _signal_recipients(self._recipients)
                 return
             if self._open_block is not None and data[3] != CONTINUATION_OCTET:
                 await self._interrupted_block(data[3])
@@ -1249,13 +1251,6 @@ class HTTP2Actor(Actor, HTTP2Connection):
     def _settings_acknowledged(self) -> None:
         self._peer_has_our_settings = True
 
-    def _stop_reading(self) -> None:
-        """No further frame is read: tell every stream now, and release those
-        still open when the peer closes."""
-        _signal_recipients(self._recipients)
-        if self._reader is not None:
-            self._reader.watch_eof(self._signal_peer_lost)
-
     def _signal_peer_lost(self) -> None:
         """The connection ended under every live stream: the peer left those
         still answering, unless this server closed the connection itself."""
@@ -1263,13 +1258,19 @@ class HTTP2Actor(Actor, HTTP2Connection):
         for stream_id, recipient in self._recipients.items():
             answered = getattr(self._senders.get(stream_id), 'answered', False) is True
             recipient.put_disconnect(peer=lost and not answered)
+
+    def _on_connection_lost(self) -> None:
+        """Nothing more can reach the peer: end the streams still open.  EOF
+        alone does not say so without TLS, where the peer may still read."""
+        self._signal_peer_lost()
+        for recipient in self._recipients.values():
             recipient.connection_lost()
 
     async def _on_goaway_frame(self, last_stream_id: int) -> None:
         """Send GOAWAY with the supplied peer-stream id and signal all recipients.
         """
         await self.send_frame(self.factory.goaway(last_stream_id))
-        self._stop_reading()
+        _signal_recipients(self._recipients)
 
     async def _handle_h2_websocket(
         self,

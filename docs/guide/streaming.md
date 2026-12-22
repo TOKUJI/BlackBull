@@ -156,7 +156,7 @@ and **plain `StreamingResponse`** for non-browser HTTP clients
 - **Cancellation**: when the client leaves, the generator is cancelled
   where it waits, even between events, and its `finally` blocks run.  Use
   `try / finally` around any resource that outlives a single yield (DB
-  cursors, subscriptions, …).  On HTTP/1.1 without TLS a silent stream can
+  cursors, subscriptions, …).  Without TLS a silent stream can
   end about a minute late: a client that closed cannot at first be told from
   one that only stopped sending.  Outside Linux it ends at its next write;
   send a periodic event there.

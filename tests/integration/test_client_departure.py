@@ -22,6 +22,7 @@ pytestmark = pytest.mark.asyncio
 
 GET = b'GET / HTTP/1.1\r\nhost: x\r\n\r\n'
 linux = pytest.mark.skipif(sys.platform != 'linux', reason='asks the Linux TCP state')
+PLAINTEXT_AND_TLS = [pytest.param(False, marks=linux), True]
 
 
 @pytest.fixture(autouse=True)
@@ -88,6 +89,13 @@ def _linger(wire, *option) -> None:
     wire.writer.get_extra_info('socket').setsockopt(*option)
 
 
+async def leave(wire, tls: bool) -> None:
+    if not tls:
+        # The client's kernel forgets the closed connection after 1 s, not 60.
+        _linger(wire, socket.IPPROTO_TCP, socket.TCP_LINGER2, 1)
+    await wire.aclose()
+
+
 @pytest.mark.parametrize('how', ['return', 'sse', 'send'])
 async def test_a_silent_tls_stream_ends_with_its_client(how, caplog):
     silent = Silent(how)
@@ -108,9 +116,7 @@ async def test_a_silent_plaintext_stream_ends_once_the_client_is_known_gone():
         wire = await server.wire()
         await wire.send(GET)
         await wire.recv_until(b'first')
-        # The client's kernel forgets the closed connection after 1 s, not 60.
-        _linger(wire, socket.IPPROTO_TCP, socket.TCP_LINGER2, 1)
-        await wire.aclose()
+        await leave(wire, tls=False)
         await silent.ends(8)
 
 
@@ -158,7 +164,7 @@ async def test_a_half_closed_client_reads_a_quiet_stream_to_its_end():
 
 
 @pytest.mark.parametrize('goaway', [False, True])
-@pytest.mark.parametrize('tls', [False, True])
+@pytest.mark.parametrize('tls', PLAINTEXT_AND_TLS)
 async def test_a_silent_http2_stream_ends_with_its_connection(tls, goaway):
     silent = Silent()
     async with served(silent.app, tls=tls) as server:
@@ -170,12 +176,48 @@ async def test_a_silent_http2_stream_ends_with_its_connection(tls, goaway):
             await wire.send(frame(7, 0, 0, bytes(8)))
             await asyncio.sleep(0.1)
             assert not silent.released.is_set()
-        await wire.aclose()
-        await silent.ends()
+        await leave(wire, tls)
+        await silent.ends(8)
+
+
+@pytest.mark.parametrize('goaway', [False, True])
+@pytest.mark.parametrize('path', ['/', '/t.S/Watch'], ids=['http', 'grpc'])
+async def test_a_half_closed_http2_client_reads_a_quiet_stream_to_its_end(path, goaway):
+    app, registry = BlackBull(), GrpcServiceRegistry()
+
+    async def parts(*_):
+        yield b'a'
+        await asyncio.sleep(3.5)        # past the first keepalive probes
+        yield b'b'
+
+    registry.method('/t.S/Watch')(parts)
+    app.enable_grpc(registry)
+
+    @app.route(path='/')
+    async def stream():
+        return StreamingResponse(parts())
+
+    fields = [(':method', 'GET')] if path == '/' else [
+        (':method', 'POST'), ('content-type', 'application/grpc'), ('te', 'trailers')]
+    async with served(app) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(4, *fields, path=path)
+                        + frame(0, 1, 1, b'' if path == '/' else bytes(5)))
+        body, flags = b'', 0
+        while not flags & 1:
+            kind, flags, stream_id, payload = await read_h2_frame(wire.reader)
+            if stream_id != 1:
+                flags = 0
+            elif kind == 0:
+                body += payload
+                if payload[-1:] == b'a':
+                    await wire.send(frame(7, 0, 0, bytes(8)) if goaway else b'')
+                    wire.half_close()
+        assert body.endswith(b'b')
 
 
 @pytest.mark.parametrize('window', [65535, 0], ids=['waiting', 'send-blocked'])
-@pytest.mark.parametrize('tls', [False, True])
+@pytest.mark.parametrize('tls', PLAINTEXT_AND_TLS)
 async def test_a_silent_grpc_stream_ends_with_its_connection(tls, window):
     yielded, released = asyncio.Event(), asyncio.Event()
     registry = GrpcServiceRegistry()
@@ -199,8 +241,8 @@ async def test_a_silent_grpc_stream_ends_with_its_connection(tls, window):
                         + frame(0, 1, 1, bytes(5)))
         await asyncio.wait_for(yielded.wait(), 2)
         await asyncio.sleep(0.1)
-        await wire.aclose()
-        await asyncio.wait_for(released.wait(), 2)
+        await leave(wire, tls)
+        await asyncio.wait_for(released.wait(), 8)
 
 
 # --- through ASGIApp ---------------------------------------------------------
@@ -216,7 +258,7 @@ def _hosted(app, shape):
 
 
 @pytest.mark.parametrize('shape', ['direct', 'mounted', 'wrapped'])
-@pytest.mark.parametrize('tls', [pytest.param(False, marks=linux), True])
+@pytest.mark.parametrize('tls', PLAINTEXT_AND_TLS)
 async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, caplog):
     heard, left, events = [], asyncio.Event(), []
 
@@ -238,9 +280,7 @@ async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, 
             wire = await server.wire()
             await wire.send(GET)
             await wire.recv_until(b'first')
-            if not tls:
-                _linger(wire, socket.IPPROTO_TCP, socket.TCP_LINGER2, 1)
-            await wire.aclose()
+            await leave(wire, tls)
             await asyncio.wait_for(left.wait(), 2 if tls else 8)
             await asyncio.sleep(0.05)
     assert heard == ['http.disconnect']
