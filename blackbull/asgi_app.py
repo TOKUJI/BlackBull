@@ -63,14 +63,15 @@ class _Exchange:
         return getattr(raw_receive(self._receive), '_head_fallback', False) is True
 
     async def receive(self):
-        """After the body, ``http.disconnect`` only once the client is gone or
-        the response is complete: HTTP/1.1 answers such a read at once and
-        sees the peer leave only through a failed send."""
+        """After the body, ``http.disconnect`` once the client is gone or
+        the response is complete."""
         if self._body_done and self.conn.http_version != '2':
             if self._settled is None:
                 self._settled = asyncio.Event()
                 if self._gone or self._state == _DONE:
                     self._settled.set()
+                else:
+                    self._watch_client(self._client_gone)
             await self._settled.wait()
             return {'type': 'http.disconnect'}
         event = await self()
@@ -90,6 +91,19 @@ class _Exchange:
         """The transport saw the peer leave; a BlackBull app given this
         channel reads it as ``conn.disconnected``."""
         return getattr(self._receive, 'peer_gone', False) is True
+
+    @property
+    def watch_loss(self):
+        return getattr(self._receive, 'watch_loss', None)
+
+    def _watch_client(self, callback):
+        watch = getattr(self.conn._receive, 'watch_loss', None)
+        if watch is not None:
+            watch(callback)
+
+    def _client_gone(self):
+        self._gone = True
+        self._settle()
 
     async def relay(self, event):
         """Convert only: a BlackBull app answers for itself, as when served natively."""
@@ -114,6 +128,8 @@ class _Exchange:
 
     def _settle(self):
         if self._settled is not None:
+            # A client leaving after its whole response has not disconnected.
+            self._watch_client(None)
             self._settled.set()
 
     def _next_state(self, event):
@@ -168,7 +184,9 @@ class _Exchange:
             # Even unwaited: a receive() outliving the app must not hang.
             if self._settled is None:
                 self._settled = asyncio.Event()
-            self._settled.set()
+                self._settled.set()
+            elif not self._settled.is_set():
+                self._settle()
         if self._gone or self._state in (_DONE, _REFUSED):
             return None
         if self._state == _START:

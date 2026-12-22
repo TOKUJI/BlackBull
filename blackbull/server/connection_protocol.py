@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import select
+import socket
+import sys
 from collections.abc import Awaitable, Callable
 
+from .deadline import Deadline
 from .read_buffer import ReadBuffer
 from ..protocol.http1 import IncompleteReadError, ReadLimitExceeded
 from .recipient import AbstractReader
@@ -29,6 +33,13 @@ _LOW_WATER = 32 * 1024
 #: what lets a connection repeating a large message reuse its allocation
 #: instead of churning grow+shrink per message (F6 follow-up).
 _RELEASE_HYSTERESIS = 4
+
+#: Seconds between keepalive probes to a peer that sent FIN, and between looks
+#: at what they found.  A client that closed answers them until its kernel
+#: forgets the connection (Linux: 60 s), then with a reset.
+KEEPALIVE_S = 10
+_KEEPALIVE_PROBES = 3
+_LOOK_S = 1.0
 
 
 class BufferReader(AbstractReader):
@@ -131,6 +142,12 @@ class BufferReader(AbstractReader):
         return self._proto._wake, unwatch
 
     # -- AbstractReader ----------------------------------------------------
+
+    def watch_eof(self, callback: Callable[[], None] | None) -> None:
+        self._proto.watch_eof(callback)
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        self._proto.watch_loss(callback)
 
     async def read(self, n: int = -1) -> bytes:
         if not self._buf.available:
@@ -322,6 +339,12 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     BufferReader decides pause/resume policy; this object applies it.
     """
 
+    # On the class: most connections never set them.
+    _transport_lost = False
+    _on_eof: Callable[[], None] | None = None
+    _on_loss: Callable[[], None] | None = None
+    _half_close_check: Deadline | None = None
+
     def __init__(self, served=None) -> None:
         #: What a subclass needs to serve this connection; opaque here.
         self.served = served
@@ -395,14 +418,22 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     def eof_received(self) -> bool:
         self._eof = True
         self._wake()
+        if self._on_eof is not None:
+            self._on_eof()
+        if self._on_loss is not None and not self.tls:
+            self._check_half_close()
         # Cleartext half-close keeps output open until the response is sent.
         # TLS transports close on EOF regardless of this return value.
         return not self.tls
 
     def connection_lost(self, exc: BaseException | None) -> None:
-        self._eof = True
+        self._eof = self._transport_lost = True
         self._exc = exc
         self._wake()
+        if self._on_eof is not None:
+            self._on_eof()
+        if self._on_loss is not None:
+            self._on_loss()
         # A sender parked in ``drain`` waiting for the peer to read must not
         # wait for a peer that is gone: resolve it so the write path raises or
         # unwinds instead of hanging for the connection's lifetime.
@@ -415,6 +446,60 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
                 waiter.exception()
             else:
                 waiter.set_result(None)
+
+    # -- a peer leaving while its request is answered ----------------------
+
+    def watch_eof(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* when the peer stops sending, which a plaintext
+        client that still reads may do; ``None`` stops."""
+        self._on_eof = callback
+        if callback is not None and self._eof:
+            callback()
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback*, from the loop, once nothing more can reach the
+        peer; ``None`` stops."""
+        self._on_loss = callback
+        if callback is None:
+            if self._half_close_check is not None:
+                self._half_close_check.disarm()
+                self._half_close_check = None
+        elif self._transport_lost:
+            asyncio.get_running_loop().call_soon(callback)
+        elif self._eof:
+            self._check_half_close()
+
+    def _check_half_close(self) -> None:
+        """Find out whether a peer that sent FIN left or still reads.
+
+        The transport stops polling its socket at EOF, so a reset is seen only
+        by looking.  Linux only: elsewhere a write still finds the peer gone.
+        """
+        if (self._half_close_check is not None or sys.platform != 'linux'
+                or self.is_closing()):
+            return
+        assert self.transport is not None
+        sock = self.transport.get_extra_info('socket')
+        if sock.family != socket.AF_UNIX:
+            for level, option, value in (
+                    (socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, KEEPALIVE_S),
+                    (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, KEEPALIVE_S),
+                    (socket.IPPROTO_TCP, socket.TCP_KEEPCNT, _KEEPALIVE_PROBES),
+                    (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)):
+                sock.setsockopt(level, option, value)
+        poller = select.poll()
+        poller.register(sock.fileno(), 0)     # reports only POLLHUP and POLLERR
+
+        def look():
+            if self.is_closing():
+                return
+            if poller.poll(0):
+                self.transport.abort()
+            else:
+                self._half_close_check.arm(_LOOK_S)
+
+        self._half_close_check = Deadline(look)
+        self._half_close_check.arm(_LOOK_S)
 
     # -- write side -------------------------------------------------------
     #

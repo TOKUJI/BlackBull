@@ -127,6 +127,9 @@ class _FakeRecipient:
     def put_disconnect(self, *, peer=False):
         self.disconnected = True
 
+    def connection_lost(self):
+        pass
+
     def put_DATAFrame(self, frame):
         return None
 

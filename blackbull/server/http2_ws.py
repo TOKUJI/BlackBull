@@ -52,6 +52,9 @@ class HTTP2StreamReader(AbstractReader):
         self._eof = True
         self._arrival.set()
 
+    def connection_lost(self) -> None:
+        """Nothing to add: the disconnect ends the session."""
+
     def take_uncredited(self) -> int:
         """Return and clear the credit never returned; the stream is being released."""
         n = self._uncredited

@@ -115,6 +115,10 @@ class _HostBody:
         return self._left or getattr(self._receive, 'peer_gone', False) is True
 
     @property
+    def watch_loss(self):
+        return getattr(self._receive, 'watch_loss', None)
+
+    @property
     def _head_fallback(self) -> bool:
         return getattr(self._receive, '_head_fallback', False) is True
 
@@ -576,7 +580,7 @@ class BlackBull(EventHooks):
         # ``raw_send`` is retained so a route with declared response headers can
         # re-wrap with the injector *below* the adapter (see the hook block).
         raw_send = send
-        send = _wrap_send_native(send)
+        send = _wrap_send_native(send, conn)
 
         # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
         method = _METHOD_BY_VALUE.get(conn.method, conn.method)
@@ -598,7 +602,7 @@ class BlackBull(EventHooks):
         if resp_headers is not None:
             # Wrapped around raw_send, so the header also lands on the
             # centrally-rendered error response (e.g. a guard's 415).
-            send = _wrap_send_native(_inject_response_headers(raw_send, resp_headers))
+            send = _wrap_send_native(_inject_response_headers(raw_send, resp_headers), conn)
         guard = getattr(function, '_bb_request_guard', None)
         if guard is not None:
             try:

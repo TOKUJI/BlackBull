@@ -194,6 +194,14 @@ class AbstractReader(ABC):
         """Buffer *n* bytes for [`peek`][]; return False on early EOF."""
         raise NotImplementedError(f'{type(self).__name__} cannot peek')
 
+    def watch_eof(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* when the peer stops sending; ``None`` stops.
+        Default: a reader that cannot tell never calls it."""
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* once nothing can reach the peer; ``None`` stops.
+        Default: a reader that cannot tell never calls it."""
+
     def at_eof(self) -> bool:
         """Return True once the peer has closed and the buffer is drained.
 
@@ -423,17 +431,30 @@ class HTTP1Recipient(BaseRecipient):
         self._body_refused = False
         # A chunked-framing violation; see [`must_close`][].
         self.framing_broken = False
-        self._eof_mid_body = False
+        self._peer_left = False
         return self
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* if the connection is lost, with ``peer_gone``
+        already set; ``None`` stops, before the response ends."""
+        if callback is None:
+            self._reader.watch_loss(None)
+            return
+
+        def lost():
+            self._peer_left = True
+            callback()
+
+        self._reader.watch_loss(lost)
 
     @property
     def peer_gone(self) -> bool:
-        """The peer left before this request ended: EOF mid-body, or a
-        response write that found it gone.  A body this server refused
-        (timeout, rate floor, size) or a connection it closed itself (a
-        write timeout) is not the peer leaving."""
+        """The peer left before this request ended: EOF mid-body, a response
+        write that found it gone, or a loss [`watch_loss`][] was told of.  A
+        body this server refused (timeout, rate floor, size) or a connection
+        it closed itself (a write timeout) is not the peer leaving."""
         writer = self._peer_writer
-        return (self._eof_mid_body or writer.peer_gone) and not writer.closed_by_server
+        return (self._peer_left or writer.peer_gone) and not writer.closed_by_server
 
     @property
     def must_close(self) -> bool:
@@ -625,7 +646,7 @@ class HTTP1Recipient(BaseRecipient):
         except EOFError:
             # EOF mid-body — not a cap hit, and no synthetic 408.
             self._done = True
-            self._eof_mid_body = True
+            self._peer_left = True
             raise ClientDisconnected() from None
 
     async def __call__(self) -> dict:
@@ -664,6 +685,8 @@ class HTTP2Recipient(BaseRecipient):
     """
 
     _head_fallback = True
+    _lost = False
+    _on_loss: Callable[[], None] | None = None
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
@@ -872,6 +895,19 @@ class HTTP2Recipient(BaseRecipient):
             # The app task is hopelessly behind; TaskGroup cancellation cleans up
             # the stream regardless.  Unreachable in consume-crediting mode.
             logger.warning('HTTP2Recipient: could not deliver http.disconnect — queue full')
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* if the connection is lost; ``None`` stops.  A reset
+        stream's task is cancelled instead."""
+        self._on_loss = callback
+        if callback is not None and self._lost:
+            asyncio.get_running_loop().call_soon(callback)
+
+    def connection_lost(self) -> None:
+        """The connection ended under this stream, whichever side ended it."""
+        self._lost = True
+        if self._on_loss is not None:
+            self._on_loss()
 
     def take_uncredited(self) -> int:
         """Return and clear the un-consumed credit balance.

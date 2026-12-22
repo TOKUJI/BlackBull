@@ -1,6 +1,7 @@
 """HTTP and WebSocket response objects. See docs/guide/requests-and-responses.md
 for send and streaming contracts.
 """
+import asyncio
 import inspect
 import json
 import logging
@@ -11,6 +12,7 @@ from .headers import _as_response_fields
 from .protocol.field_grammar import COOKIE_OCTETS, COOKIE_PATH_OCTETS, TCHAR_OCTETS
 from .deprecations import _warn_deprecated
 from .native import NativeResponse, WarnedDict, _native_from_asgi
+from .request import ClientDisconnected
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +211,37 @@ async def _abandon(iterator) -> None:
             logger.exception('streamed response generator cleanup raised')
 
 
+class _WhileConnected:
+    """Cancel the body once *conn*'s connection is lost, or on [`end`][], and
+    raise ``ClientDisconnected`` in place of that cancel."""
+
+    __slots__ = ('_watch', '_task', '_cancels', 'lost')
+
+    def __init__(self, conn):
+        self._watch = getattr(getattr(conn, '_receive', None), 'watch_loss', None)
+        self._task = None
+        self.lost = False
+
+    def __enter__(self):
+        self._task = task = asyncio.current_task()
+        self._cancels = task.cancelling()
+        if self._watch is not None:
+            self._watch(self.end)
+
+    def end(self):
+        if self._task is not None and not self.lost:
+            self.lost = True
+            self._task.cancel()
+
+    def __exit__(self, exc_type, exc, tb):
+        task, self._task = self._task, None
+        if self._watch is not None:
+            self._watch(None)
+        if (self.lost and task.uncancel() <= self._cancels
+                and (exc_type is None or exc_type is asyncio.CancelledError)):
+            raise ClientDisconnected() from None
+
+
 class StreamingResponse:
     """Stream from an async iterator; finalize the generator on completion, cancellation or a failed send.
 
@@ -229,11 +262,12 @@ class StreamingResponse:
         h = list(self._headers)
         await send(NativeResponse(status=self._status, header=h))
         try:
-            async for chunk in self._content:
-                if isinstance(chunk, str):
-                    chunk = chunk.encode()
-                if chunk:
-                    await send(NativeResponse(body=chunk, more_body=True))
+            with _WhileConnected(conn):
+                async for chunk in self._content:
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode()
+                    if chunk:
+                        await send(NativeResponse(body=chunk, more_body=True))
         except BaseException:
             await _abandon(self._content)
             raise
@@ -360,25 +394,28 @@ def WebSocketResponse(content) -> dict:
     return WarnedDict({'type': 'websocket.send', 'text': json.dumps(content)})
 
 
-def wrap_native_send(raw_send, *, warn_dicts: bool = True):
+def wrap_native_send(raw_send, conn=None, *, warn_dicts: bool = True):
     """Normalize handler and middleware emissions to native HTTP messages.
 
     Response objects and the ``(bytes, status, headers)`` form become a
     ``NativeResponse``. HTTP event dicts are converted too; with *warn_dicts*,
     every plain dict warns (BBD010). Unknown events, WebSocket dicts and
-    native messages pass through.
+    native messages pass through.  A silent stream sent here ends with its
+    client only if *conn* is given.
     """
     # Rebuilt per request, so unannotated: an annotation costs ~90 ns per
     # creation (tests/architecture/test_per_request_closure_annotations.py).
     # Accepted shape: event is a Response, StreamingResponse, bytes-like, dict
     # or native message; status and headers apply to the bytes form only.
     async def _send(event, status=HTTPStatus.OK, headers=()):
-        if isinstance(event, StreamingResponse):
+        if isinstance(event, Response):
+            await raw_send(event.to_native())
+        elif type(event) is NativeResponse:
+            await raw_send(event)
+        elif isinstance(event, StreamingResponse):
             # The nested adapter closes over raw_send, not itself or stream;
             # request adapters must remain reclaimable by refcounting alone.
-            await event(None, None, wrap_native_send(raw_send, warn_dicts=warn_dicts))
-        elif isinstance(event, Response):
-            await raw_send(event.to_native())
+            await event(conn, None, wrap_native_send(raw_send, warn_dicts=warn_dicts))
         elif isinstance(event, (bytes, bytearray, memoryview)):
             body = bytes(event) if not isinstance(event, bytes) else event
             await raw_send(NativeResponse(status=int(status),

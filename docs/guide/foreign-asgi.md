@@ -106,10 +106,10 @@ mcp 2.4.0 (Streamable HTTP).
 | Full-duplex streaming | Not applicable | connectrpc |
 | A stream is released when the client leaves | See below | All but mcp, not measured |
 
-On HTTP/1.1 a stream that is waiting without sending is not released when the
-client leaves. One that is sending stops, but with Starlette, FastAPI and
-Django its cleanup waited for garbage collection. Give such streams a deadline
-of their own; see [HTTP errors and disconnects](#http-errors-and-disconnects).
+On HTTP/1.1 a stream that is waiting is released through `receive()`; see
+[HTTP errors and disconnects](#http-errors-and-disconnects). With Starlette,
+FastAPI and Django, the cleanup of a stream that was sending waited for garbage
+collection.
 
 ## Lifespan and request state
 
@@ -137,10 +137,9 @@ See [Listeners](listeners.md) for startup and cleanup ownership.
   the connection to close.
 - Out-of-order HTTP messages raise `RuntimeError` in the app. A send after a
   detected disconnect raises an `OSError` subclass.
-- After the request body, H1 `receive()` does not independently monitor the
-  socket while the app answers. A disconnect may be learned through sending
-  or the request timeout; do not rely on immediate disconnect notification
-  from a receive-only listener. H2 can report a peer stream reset to `receive()`.
+- After the request body, `receive()` returns `http.disconnect` once the client
+  has gone or the response is complete. On HTTP/1.1 without TLS it can report
+  a departure [about a minute late](streaming.md#caveats).
 
 Use application deadlines as well as the server's
 [request and write limits](configuration.md).
