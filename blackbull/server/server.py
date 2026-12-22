@@ -734,7 +734,7 @@ def _max_connections_report(resolved: int) -> tuple[str, str]:
         return 'uncapped', 'no cap in force — relying on the OS descriptor limit'
     if isinstance(resolved, DerivedCap):
         return str(resolved), 'derived from RLIMIT_NOFILE (BB_MAX_CONNECTIONS=auto)'
-    return str(resolved), 'set explicitly via BB_MAX_CONNECTIONS'
+    return str(resolved), 'set explicitly'
 
 
 def _fit_to_open_descriptors(cap: int) -> int:

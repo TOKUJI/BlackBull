@@ -15,6 +15,8 @@ import pytest
 import blackbull.app as app_module
 from blackbull import AppConfig, BlackBull
 from blackbull.config import resolve_run_config
+from blackbull.env import resolve_max_connections
+from blackbull.server import Server
 
 
 @pytest.fixture()
@@ -156,6 +158,35 @@ def test_tuning_knob_not_resolved_from_blackbull_namespace(captured_serve, monke
     assert captured_serve['workers'] is None        # serve() applies BB_WORKERS
 
 
+_TUNING = [('BB_WORKERS', 'workers'), ('BB_MAX_CONNECTIONS', 'max_connections'),
+           ('BB_STREAM_QUEUE_DEPTH', 'stream_queue_depth'), ('BB_WS_QUEUE_DEPTH', 'ws_queue_depth')]
+
+
+@pytest.mark.parametrize('var, field', _TUNING)
+def test_a_tuning_setting_follows_the_one_order(captured_serve, monkeypatch, tmp_path, var, field):
+    """argument > environment > .env > AppConfig."""
+    pytest.importorskip('dotenv')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(var, raising=False)
+    app = BlackBull(config=AppConfig(**{field: 3}))
+    app.run()
+    assert captured_serve[field] == 3
+    (tmp_path / '.env').write_text(f'{var}=5\n')
+    app.run()
+    assert captured_serve[field] == 5
+    monkeypatch.setenv(var, '7')
+    app.run()
+    assert captured_serve[field] == 7
+    app.run(**{field: 9})
+    assert captured_serve[field] == 9
+
+
+def test_max_connections_auto_in_the_environment_overrides_appconfig(captured_serve, monkeypatch):
+    monkeypatch.setenv('BB_MAX_CONNECTIONS', 'auto')
+    BlackBull(config=AppConfig(max_connections=500)).run()
+    assert captured_serve['max_connections'] == resolve_max_connections('auto')
+
+
 # ---------------------------------------------------------------------------
 # .env file resolution (lowest of the env tiers)
 # ---------------------------------------------------------------------------
@@ -182,6 +213,8 @@ def test_real_env_beats_dotenv(captured_serve, monkeypatch, tmp_path):
     ('BLACKBULL_KEY', 'keyfile', 'k.pem'),
     ('BLACKBULL_UNIX_PATH', 'unix_path', '/run/bb.sock'),
     ('BLACKBULL_RELOAD', 'reload', True),
+    ('BB_WORKERS', 'workers', 4),
+    ('BB_MAX_CONNECTIONS', 'max_connections', 500),
 ])
 @pytest.mark.parametrize('where', ['environment', '.env'])
 def test_an_empty_variable_counts_as_unset(captured_serve, monkeypatch, tmp_path,
@@ -224,6 +257,21 @@ def test_sources_label_argument_env_config_default(monkeypatch):
     assert sources['reload'] == 'default'
     assert resolved['port'] == 8443
     assert resolved['certfile'] == '/c.pem'
+
+
+def test_startup_logging_names_the_source_of_a_tuning_setting(captured_serve, monkeypatch, caplog):
+    monkeypatch.setenv('BB_WORKERS', '2')
+    with caplog.at_level('INFO', logger='blackbull.config'):
+        BlackBull(config=AppConfig(max_connections=500)).run()
+    assert 'config: workers=2 (from $BB_WORKERS)' in caplog.messages
+    assert 'config: max_connections=500 (from AppConfig)' in caplog.messages
+
+
+def test_the_server_does_not_guess_where_its_cap_came_from(caplog):
+    with caplog.at_level('INFO', logger='blackbull.server.server'):
+        Server(BlackBull(), max_connections=500)
+    [message] = [m for m in caplog.messages if m.startswith('max_connections=500')]
+    assert 'BB_MAX_CONNECTIONS' not in message
 
 
 def test_startup_logging_reports_non_default_sources(monkeypatch, caplog):

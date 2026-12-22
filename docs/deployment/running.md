@@ -29,7 +29,7 @@ both trigger the master-process path (long-lived supervisor
 around the worker pool).
 
 See [BlackBull.run](../api/blackbull/app.md) for its signature.
-Unset arguments resolve through BLACKBULL_* environment values, `.env`,
+Unset arguments resolve through environment variables, `.env`,
 AppConfig and built-in defaults; see [Configuration](../guide/configuration.md).
 Declaring the
 settings once keeps `__main__` to a single line:
