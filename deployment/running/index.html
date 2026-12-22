@@ -6253,8 +6253,7 @@ around the worker pool).</p>
 <p>See <a href="../../api/blackbull/app/">BlackBull.run</a> for its signature.
 Unset arguments resolve through environment variables, <code>.env</code>,
 AppConfig and built-in defaults; see <a href="../../guide/configuration/">Configuration</a>.
-Declaring the
-settings once keeps <code>__main__</code> to a single line:</p>
+Declaring the settings once keeps <code>__main__</code> to a single line:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackBull</span><span class="p">,</span> <span class="n">AppConfig</span>
 
 <span class="n">app</span> <span class="o">=</span> <span class="n">BlackBull</span><span class="p">(</span><span class="n">config</span><span class="o">=</span><span class="n">AppConfig</span><span class="p">(</span><span class="n">port</span><span class="o">=</span><span class="mi">8443</span><span class="p">,</span> <span class="n">certfile</span><span class="o">=</span><span class="s1">'cert.pem'</span><span class="p">,</span>
