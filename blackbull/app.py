@@ -1114,8 +1114,7 @@ class BlackBull(EventHooks):
         """Run synchronously; do not wrap in asyncio.run.
 
         Unset options resolve through environment variables, .env, AppConfig
-        and defaults. Multiple workers or
-        reload use a blocking supervisor. External ASGI hosts can call the app;
+        and defaults. Multiple workers or reload use a blocking supervisor. External ASGI hosts can call the app;
         embedded event-loop use requires ASGIServer. See the Configuration guide.
         """
         from .config import resolve_run_config, log_config_sources  # noqa: PLC0415
