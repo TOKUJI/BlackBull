@@ -48,6 +48,9 @@ metadata; reinstall an editable checkout after changing that version.
   reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
   minute and needs Linux, so that a client that only closed its sending side
   still gets the whole response (BLA-810).
+- A list `Header()` parameter reads a value with an unclosed quoted string in
+  linear time. The string runs to the end of the value; before, commas inside it
+  split it (BLA-822).
 
 ## [0.86.1] — 2026-12-22
 
