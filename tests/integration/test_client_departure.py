@@ -165,21 +165,29 @@ async def test_a_silent_http2_stream_ends_with_its_connection(tls, goaway):
 
 # --- through ASGIApp ---------------------------------------------------------
 
-def listener(heard: list, left: asyncio.Event):
+def _hosted(app, shape):
+    """*app* served directly, mounted in a BlackBull host, or with that host
+    itself inside an ASGIApp."""
+    if shape == 'direct':
+        return ASGIApp(app, lifespan=False)
+    host = BlackBull()
+    host.mount('/', ASGIApp(app, mounted=True, lifespan=False))
+    return host if shape == 'mounted' else ASGIApp(host, lifespan=False)
+
+
+@pytest.mark.parametrize('shape', ['direct', 'mounted', 'wrapped'])
+@pytest.mark.parametrize('tls', [pytest.param(False, marks=linux), True])
+async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, caplog):
+    heard, left, events = [], asyncio.Event(), []
+
     async def foreign(scope, receive, send):
-        while (await receive()).get('more_body'):
-            pass
+        await receive()
         await send({'type': 'http.response.start', 'status': 200, 'headers': []})
         await send({'type': 'http.response.body', 'body': b'first', 'more_body': True})
         heard.append((await receive())['type'])
         left.set()
-    return foreign
 
-
-@pytest.mark.parametrize('tls', [False, True])
-async def test_receive_reports_the_client_leaving_a_silent_response(tls, caplog):
-    heard, left, events = [], asyncio.Event(), []
-    app = ASGIApp(listener(heard, left), lifespan=False)
+    app = _hosted(foreign, shape)
     for name in ('request_completed', 'request_disconnected'):
         @app.on(name, blocking=True)
         async def record(event, name=name):
@@ -190,29 +198,40 @@ async def test_receive_reports_the_client_leaving_a_silent_response(tls, caplog)
             wire = await server.wire()
             await wire.send(GET)
             await wire.recv_until(b'first')
+            if not tls:
+                _linger(wire, socket.IPPROTO_TCP, socket.TCP_LINGER2, 1)
             await wire.aclose()
-            await asyncio.wait_for(left.wait(), 2)
+            await asyncio.wait_for(left.wait(), 2 if tls else 8)
             await asyncio.sleep(0.05)
     assert heard == ['http.disconnect']
     assert events == ['request_disconnected']
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-async def test_an_asgi_app_may_still_answer_a_client_that_half_closed():
-    heard = []
-
+@pytest.mark.parametrize('shape', ['direct', 'mounted', 'wrapped'])
+async def test_a_half_closed_client_reads_a_stream_that_stops_on_disconnect(shape):
+    """What Starlette does: the first of the stream and the listener to end
+    cancels the other."""
     async def foreign(scope, receive, send):
         await receive()
-        heard.append((await receive())['type'])
-        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
-        await send({'type': 'http.response.body', 'body': b'late'})
 
-    async with served(ASGIApp(foreign, lifespan=False)) as server:
+        async def stream():
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            await send({'type': 'http.response.body', 'body': b'a', 'more_body': True})
+            await asyncio.sleep(0.3)
+            await send({'type': 'http.response.body', 'body': b'b', 'more_body': True})
+            await send({'type': 'http.response.body', 'body': b''})
+
+        tasks = [asyncio.ensure_future(stream()), asyncio.ensure_future(receive())]
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+
+    async with served(_hosted(foreign, shape)) as server:
         wire = await server.wire()
         await wire.send(GET)
         wire.half_close()
-        reply = await wire.response()
-    assert (reply.status, reply.body, heard) == (200, b'late', ['http.disconnect'])
+        assert (await wire.response()).body == b'ab'
 
 
 async def test_a_blackbull_app_inside_asgiapp_ends_its_silent_stream():
@@ -241,20 +260,3 @@ async def test_a_pipelined_request_waits_out_a_listening_app():
         bodies = [(await wire.response()).body for _ in range(3)]
         assert not any(task.done() and task.exception() for task in listeners)
     assert bodies == [b'/0', b'/1', b'/2']
-
-
-async def test_giving_up_on_a_half_closed_client_keeps_pipelined_answers_in_step():
-    async def foreign(scope, receive, send):
-        await receive()
-        if scope['path'] == '/first':
-            assert (await receive())['type'] == 'http.disconnect'
-            return
-        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
-        await send({'type': 'http.response.body', 'body': b'second'})
-
-    async with served(ASGIApp(foreign, lifespan=False)) as server:
-        wire = await server.wire()
-        await wire.send(b'GET /first HTTP/1.1\r\nhost: x\r\n\r\nGET /second HTTP/1.1\r\nhost: x\r\n\r\n')
-        wire.half_close()
-        assert (await wire.response()).status == 500
-        assert (await wire.response()).body == b'second'

@@ -435,9 +435,6 @@ class HTTP1Recipient(BaseRecipient):
         self._peer_left = False
         return self
 
-    def watch_eof(self, callback: Callable[[], None] | None) -> None:
-        self._reader.watch_eof(callback)
-
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* if the connection is lost, with ``peer_gone``
         already set; ``None`` stops, before the response ends."""

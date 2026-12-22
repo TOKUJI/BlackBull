@@ -316,8 +316,7 @@ place of `request_completed`: the two are **mutually exclusive**.
 
 The client has left when a body read finds the connection closed,
 however the handler reads it; when a response write or an open stream finds
-it gone; when an ASGI app stops unfinished after `http.disconnect`; or, on
-HTTP/2, when it resets the stream or drops the connection.  A request
+it gone; or, on HTTP/2, when it resets the stream or drops the connection.  A request
 the server abandons itself (a body or write timeout, the minimum body rate,
 its own GOAWAY) is not a disconnect, and neither is a stream still answered
 after the client's GOAWAY.  Under an external ASGI host, the host's

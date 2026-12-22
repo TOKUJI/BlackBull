@@ -43,11 +43,10 @@ metadata; reinstall an editable checkout after changing that version.
 ### Fixed
 
 - A `StreamingResponse` or `EventSourceResponse` that is waiting ends when its
-  client leaves; before, only a write noticed. On HTTP/1.1 without TLS this
-  can take about a minute and needs Linux, so that a client that only closed
-  its sending side still gets the whole stream. For an app under `ASGIApp`,
-  HTTP/1.1 `receive()` reports `http.disconnect` as soon as the client stops
-  sending (BLA-810).
+  client leaves; before, only a write noticed. Under `ASGIApp`, `receive()`
+  reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
+  minute and needs Linux, so that a client that only closed its sending side
+  still gets the whole response (BLA-810).
 
 ## [0.86.1] — 2026-12-22
 

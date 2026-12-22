@@ -106,8 +106,7 @@ mcp 2.4.0 (Streamable HTTP).
 | Full-duplex streaming | Not applicable | connectrpc |
 | A stream is released when the client leaves | See below | All but mcp, not measured |
 
-On HTTP/1.1, BlackBull 0.86.1 did not release a stream that was waiting without
-sending. Since 0.87.0 `receive()` reports the client leaving; see
+On HTTP/1.1 a stream that is waiting is released through `receive()`; see
 [HTTP errors and disconnects](#http-errors-and-disconnects). With Starlette,
 FastAPI and Django, the cleanup of a stream that was sending waited for garbage
 collection.
@@ -138,10 +137,9 @@ See [Listeners](listeners.md) for startup and cleanup ownership.
   the connection to close.
 - Out-of-order HTTP messages raise `RuntimeError` in the app. A send after a
   detected disconnect raises an `OSError` subclass.
-- After the request body, `receive()` returns `http.disconnect` when the client
-  closes the connection, resets the HTTP/2 stream, or has the whole response.
-  An HTTP/1.1 client without TLS that closes only its sending side looks the
-  same: the app may still answer it, and BlackBull delivers that answer.
+- After the request body, `receive()` returns `http.disconnect` once the client
+  has gone or the response is complete. On HTTP/1.1 without TLS it can report
+  a departure [about a minute late](streaming.md#caveats).
 
 Use application deadlines as well as the server's
 [request and write limits](configuration.md).
