@@ -234,6 +234,36 @@ async def test_a_half_closed_client_reads_a_stream_that_stops_on_disconnect(shap
         assert (await wire.response()).body == b'ab'
 
 
+async def test_leaving_after_the_whole_response_is_not_a_disconnect():
+    """Starlette runs background tasks inside the app call, after the body."""
+    events, finished = [], asyncio.Event()
+
+    async def foreign(scope, receive, send):
+        await receive()
+        listener = asyncio.ensure_future(receive())
+        await asyncio.sleep(0)
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b'ok'})
+        await listener
+        await asyncio.sleep(0.3)
+        finished.set()
+
+    app = ASGIApp(foreign, lifespan=False)
+    for name in ('request_completed', 'request_disconnected'):
+        @app.on(name, blocking=True)
+        async def record(event, name=name):
+            events.append(name)
+
+    async with served(app, tls=True) as server:
+        wire = await server.wire()
+        await wire.send(GET)
+        assert (await wire.response()).body == b'ok'
+        await wire.aclose()
+        await asyncio.wait_for(finished.wait(), 2)
+        await asyncio.sleep(0.05)
+    assert events == ['request_completed']
+
+
 async def test_a_blackbull_app_inside_asgiapp_ends_its_silent_stream():
     silent = Silent()
     async with served(ASGIApp(silent.app, lifespan=False), tls=True) as server:

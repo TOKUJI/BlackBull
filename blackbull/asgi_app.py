@@ -128,6 +128,8 @@ class _Exchange:
 
     def _settle(self):
         if self._settled is not None:
+            # A client leaving after its whole response has not disconnected.
+            self._watch_client(None)
             self._settled.set()
 
     def _next_state(self, event):
@@ -182,9 +184,9 @@ class _Exchange:
             # Even unwaited: a receive() outliving the app must not hang.
             if self._settled is None:
                 self._settled = asyncio.Event()
+                self._settled.set()
             else:
-                self._watch_client(None)
-            self._settled.set()
+                self._settle()
         if self._gone or self._state in (_DONE, _REFUSED):
             return None
         if self._state == _START:
