@@ -460,19 +460,39 @@ def test_load_config_maps_logging_sink_knobs(tmp_path):
     assert result['BB_LOG_FILE'] == '/var/log/bb.log'
 
 
-def test_load_config_ignores_unknown_sections(tmp_path):
+@pytest.mark.parametrize('content,named', [
+    ('[unknown_section]\nfoo = 42\n', '[unknown_section]'),
+    ('[server]\nwokers = 9\n', '[server] wokers'),
+    ('[tls]\ncertfile = "c.pem"\n', '[tls] certfile'),
+    ('workers = 9\n', 'workers'),
+])
+def test_load_config_ignores_what_it_does_not_know_and_says_so(tmp_path, capsys, content, named):
     cfg_file = tmp_path / 'bb.toml'
-    cfg_file.write_text('[unknown_section]\nfoo = 42\n')
-    result = _load_config(str(cfg_file))
-    assert result == {}
+    cfg_file.write_text(content + '[logging]\naccess_log = true\n')
+    assert _load_config(str(cfg_file)) == {'BB_ACCESS_LOG': '1'}
+    [line] = capsys.readouterr().err.splitlines()
+    assert f'{named} is not a known setting' in line
 
 
-def test_load_config_ignores_unknown_keys(tmp_path):
-    cfg_file = tmp_path / 'bb.toml'
-    cfg_file.write_text('[server]\nworkers = 2\nunknown_key = 99\n')
-    result = _load_config(str(cfg_file))
-    assert 'BB_WORKERS' in result
-    assert len([k for k in result if not k.startswith('_')]) == 1
+@pytest.mark.parametrize('env,argv,warned', [
+    ({'BLACKBULL_PORT': '9000'}, [], '--bind'),
+    ({'BLACKBULL_UNIX_PATH': '/tmp/x.sock'}, [], '--bind'),
+    ({'BLACKBULL_RELOAD': '1'}, [], '--reload'),
+    ({'BLACKBULL_PORT': '9000'}, ['--bind', '127.0.0.1:9000'], None),
+    ({'BLACKBULL_RELOAD': '1'}, ['--reload'], None),
+    ({'BLACKBULL_RELOAD': '0', 'BLACKBULL_PORT': ''}, [], None),
+])
+def test_main_says_which_run_only_variables_it_ignores(monkeypatch, capsys, env, argv, warned):
+    from blackbull.cli import main
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert main(['no_such_module:app', *argv]) == 1
+    *lines, _import_failure = capsys.readouterr().err.splitlines()
+    if warned is None:
+        assert lines == []
+    else:
+        [line] = lines
+        assert next(iter(env)) in line and warned in line
 
 
 def test_load_config_missing_file_raises(tmp_path):

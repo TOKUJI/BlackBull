@@ -1,10 +1,17 @@
 """One parsing rule for every environment setting.
 
 A value that parses and is within range is used; anything else falls back to
-the setting's default.  Booleans are false only for 0, false, no and off.
+the setting's default, with one warning.  Booleans are false only for 0, false,
+no and off, and warn unless the value is one of those or 1, true, yes or on.
 """
+import os
+import subprocess
+import sys
+import warnings
+
 import pytest
 
+from blackbull.config import resolve_run_config
 from blackbull.env import (DerivedCap, Environment, Settings, get_settings,
                            read_setting, reset_settings_cache)
 
@@ -68,12 +75,65 @@ def test_an_unset_environment_is_production(monkeypatch):
     assert get_settings().env == Environment.PRODUCTION
 
 
-def test_an_unknown_environment_is_production_and_says_so(monkeypatch, caplog):
+def test_an_unknown_environment_is_production_and_says_so(monkeypatch):
     monkeypatch.setenv('BLACKBULL_ENV', 'prodution')
     reset_settings_cache()
-    with caplog.at_level('WARNING', logger='blackbull.env'):
+    with pytest.warns(UserWarning, match="'prodution'"):
         assert get_settings().env == Environment.PRODUCTION
-    assert "'prodution'" in caplog.text
+
+
+@pytest.mark.parametrize('env,raw,used', [
+    ('BB_WORKERS', 'many', '1'),
+    ('BB_WORKERS', '-1', '1'),
+    ('BB_HEADER_TIMEOUT', 'soon', str(DEFAULTS.header_timeout)),
+    ('BB_KEEP_ALIVE_TIMEOUT', '-3', str(DEFAULTS.keep_alive_timeout)),
+    ('BB_BROTLI_QUALITY', '12', str(DEFAULTS.brotli_quality)),
+    ('BB_MAX_CONNECTIONS', 'lots', ''),
+    ('BB_ACCESS_LOG', 'flase', 'True'),
+    ('BB_ACCESS_LOG', '', 'True'),
+    ('BB_SOCKET_REUSEPORT', 'maybe', 'True'),
+    ('BLACKBULL_ENV', 'prod', 'production'),
+])
+def test_a_replaced_value_is_warned_about(monkeypatch, env, raw, used):
+    monkeypatch.setenv(env, raw)
+    reset_settings_cache()
+    with pytest.warns(UserWarning, match=env) as caught:
+        get_settings()
+    [message] = [str(w.message) for w in caught]
+    assert repr(raw) in message
+    assert f'using {used}' in message
+
+
+@pytest.mark.parametrize('env,raw', [
+    ('BB_WORKERS', '0'), ('BB_WORKERS', ''), ('BB_HEADER_TIMEOUT', ''),
+    ('BB_MAX_CONNECTIONS', 'auto'), ('BB_MAX_CONNECTIONS', ''),
+    ('BB_SOCKET_REUSEPORT', 'auto'), ('BB_SOCKET_REUSEPORT', 'no'),
+    ('BB_ACCESS_LOG', ' ON '), ('BB_ACCESS_LOG', 'off'),
+    ('BLACKBULL_ENV', ''), ('BLACKBULL_ENV', 'TEST'),
+])
+def test_a_valid_or_empty_value_is_not_warned_about(monkeypatch, env, raw):
+    monkeypatch.setenv(env, raw)
+    reset_settings_cache()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        get_settings()
+
+
+def test_the_warning_reaches_stderr_once_without_logging_configured():
+    script = ('from blackbull.env import get_settings, read_setting\n'
+              "get_settings(); read_setting('workers'); read_setting('workers')\n")
+    done = subprocess.run([sys.executable, '-c', script], check=True, timeout=60, text=True,
+                          capture_output=True, env={**os.environ, 'BB_WORKERS': 'many'})
+    assert done.stderr.count("BB_WORKERS='many'") == 1
+
+
+@pytest.mark.parametrize('raw,enabled,warned', [
+    ('ture', False, True), ('yes', True, False), ('off', False, False)])
+def test_a_mistyped_reload_is_off_and_says_so(monkeypatch, recwarn, raw, enabled, warned):
+    monkeypatch.setenv('BLACKBULL_RELOAD', raw)
+    resolved, _ = resolve_run_config({}, None)
+    assert resolved['reload'] is enabled
+    assert [str(w.message).startswith('BLACKBULL_RELOAD=') for w in recwarn] == [True] * warned
 
 
 def test_an_unset_setting_is_its_default(monkeypatch):
