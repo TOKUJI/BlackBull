@@ -88,6 +88,29 @@ returns HTTP 403. To choose the rejection status, headers and body, use the
 before accepting. An HTTP denial closes the HTTP/1.1 connection or ends the
 HTTP/2 stream. Mounts serve HTTP only.
 
+## Applications checked
+
+BlackBull's own behaviour as an ASGI server is what this page describes. It
+does not guarantee how a framework behaves on it. This is a record of one
+check with the versions named; other versions were not tried.
+
+Checked on 2026-12-22 with BlackBull 0.86.1 and Python 3.13, over TLS on
+HTTP/1.1 and HTTP/2, with one small unmodified application each: Starlette
+1.11.2, FastAPI 0.168.4, Quart 0.23.1, Django 6.1.4, connectrpc 0.14.0 and
+mcp 2.4.0 (Streamable HTTP).
+
+| Check | HTTP/1.1 | HTTP/2 |
+|---|---|---|
+| Startup, requests, streamed responses | All six | All six |
+| Lifespan | All but Django, which does not implement it | Same |
+| Full-duplex streaming | Not applicable | connectrpc |
+| A stream is released when the client leaves | See below | All but mcp, not measured |
+
+On HTTP/1.1 a stream that is waiting without sending is not released when the
+client leaves. One that is sending stops, but with Starlette, FastAPI and
+Django its cleanup waited for garbage collection. Give such streams a deadline
+of their own; see [HTTP errors and disconnects](#http-errors-and-disconnects).
+
 ## Lifespan and request state
 
 The server runs the app's lifespan once per worker's server lifecycle, before
