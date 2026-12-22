@@ -48,6 +48,11 @@ metadata; reinstall an editable checkout after changing that version.
   reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
   minute and needs Linux, so that a client that only closed its sending side
   still gets the whole response (BLA-810).
+- A connection without TLS that the server closes with data still unsent is
+  dropped `BB_WRITE_TIMEOUT` later, even if the client is still reading. An
+  HTTP/2 client that stopped reading held its slot in `BB_MAX_CONNECTIONS` for
+  as long as it stayed, and an HTTP/1.1 keep-alive client had
+  `BB_KEEP_ALIVE_TIMEOUT` longer (BLA-836).
 
 ## [0.86.1] — 2026-12-22
 

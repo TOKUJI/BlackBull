@@ -26,7 +26,7 @@ effective limits; `Server.active_connections` and `Server.held_connections`
 are read-only gauges. Active work can outlive its FD while its actor unwinds.
 
 TLS preparation is bounded by `BB_HEADER_TIMEOUT`, or the event loop's TLS
-handshake timeout when zero. Closing after service is bounded by
+handshake timeout when zero. Closing is bounded by
 `BB_WRITE_TIMEOUT`, with an 8-second closing budget when zero. The transport
 is aborted at that deadline; its held slot remains until connection loss.
 
