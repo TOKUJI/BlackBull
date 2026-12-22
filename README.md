@@ -405,6 +405,8 @@ for the full tutorial.
 ## Documentation
 
 - **Guide**: [`docs/guide/index.md`](https://github.com/TOKUJI/BlackBull/blob/master/docs/guide/index.md)
+- **Other ASGI applications**: [`docs/guide/foreign-asgi.md`](https://github.com/TOKUJI/BlackBull/blob/master/docs/guide/foreign-asgi.md)
+  — serving Starlette, FastAPI, Django and others, and the versions checked
 - **Architecture & design rationale**: [`docs/about/architecture.md`](https://github.com/TOKUJI/BlackBull/blob/master/docs/about/architecture.md)
 - **Implementation internals**: [`docs/about/internals.md`](https://github.com/TOKUJI/BlackBull/blob/master/docs/about/internals.md)
 - **Changelog**: [`CHANGELOG.md`](https://github.com/TOKUJI/BlackBull/blob/master/CHANGELOG.md)
