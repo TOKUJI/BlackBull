@@ -44,6 +44,14 @@ metadata; reinstall an editable checkout after changing that version.
 
 - A `StreamingResponse`, `EventSourceResponse` or gRPC server stream that is
   waiting ends when its client leaves; before, only a write or an HTTP/2
+  reset noticed. Under `ASGIApp`, `receive()`
+  reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
+  minute and needs Linux, so that a client that only closed its sending side
+  still gets the whole response (BLA-810).
+- A handler that fails after starting a response, before any of it is sent, is
+  answered with the error response alone. On HTTP/1.1 the client got both and
+  took the second for the answer to its next request; on HTTP/2 the stream was
+  reset (BLA-821).
   reset noticed. Under `ASGIApp`, `receive()` reports it on HTTP/1.1 too.
   Without TLS this can take about a minute and needs Linux, so that a client
   that only closed its sending side still gets the whole stream (BLA-810).
