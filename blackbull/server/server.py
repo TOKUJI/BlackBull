@@ -776,12 +776,13 @@ class _ServedConnection(ConnectionProtocol):
             finally:
                 self._end()
 
-    def close(self):
-        super().close()
-        # Unsent bytes keep a closing cleartext transport open, and its reader
-        # parked, until the peer takes them.  TLS bounds its own shutdown.
-        if (self.transport is not None and not self.tls
-                and self.transport.get_write_buffer_size()):
+    def close(self) -> None:
+        transport = self.transport
+        if transport is None:
+            return
+        transport.close()
+        # TLS bounds its own shutdown. A stalled cleartext flush can outlive service.
+        if not self.tls and transport.get_write_buffer_size():
             self.admission.watch_close(self)
 
     def connection_lost(self, exc):
