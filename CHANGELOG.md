@@ -51,6 +51,10 @@ metadata; reinstall an editable checkout after changing that version.
 - A list `Header()` parameter reads a value with an unclosed quoted string in
   linear time. The string runs to the end of the value; before, commas inside it
   split it (BLA-822).
+- A handler that fails after starting a response, before any of it is sent, is
+  answered with the error response alone. On HTTP/1.1 the client got both and
+  took the second for the answer to its next request; on HTTP/2 the stream was
+  reset (BLA-821).
   reset noticed. Under `ASGIApp`, `receive()` reports it on HTTP/1.1 too.
   Without TLS this can take about a minute and needs Linux, so that a client
   that only closed its sending side still gets the whole stream (BLA-810).
