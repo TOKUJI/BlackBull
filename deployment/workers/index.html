@@ -6757,10 +6757,10 @@ python<span class="w"> </span>app.py
 <span class="c1"># Disable (only safe on a trusted local socket)</span>
 <span class="nv">BB_HEADER_TIMEOUT</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>app.py
 </code></pre></div>
-<p>HTTP/2 uses the same BB_HEADER_TIMEOUT for an unfinished HEADERS/CONTINUATION
-block. A breach closes the connection with GOAWAY(ENHANCE_YOUR_CALM), because
-HPACK state is shared across streams. Frame lengths do not prevent a peer
-from stalling mid-frame or mid-block.</p>
+<p>After detection, HTTP/2 allows another <code>BB_HEADER_TIMEOUT</code> to finish the
+24-byte preface, then closes on timeout. Each HEADERS/CONTINUATION block
+has the same limit. A timeout sends GOAWAY(ENHANCE_YOUR_CALM) because
+streams share HPACK state.</p>
 <h3 id="oversized-headers-memory-exhaustion">Oversized headers — memory exhaustion<a class="headerlink" href="#oversized-headers-memory-exhaustion" title="Permanent link">&para;</a></h3>
 <p>Two limits stop a 1 GB <code>X-Foo: &lt;random bytes&gt;</code> header from
 accumulating in the connection's read buffer while the server

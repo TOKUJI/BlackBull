@@ -6589,7 +6589,7 @@ first-hit-then-summary rate-limit model.</p>
 <tr>
 <td><code>BB_HEADER_TIMEOUT</code></td>
 <td><code>10.0</code></td>
-<td>Seconds to complete an HTTP/1.1 request head (408 and close), an HTTP/2 field block (GOAWAY ENHANCE_YOUR_CALM), or a TLS handshake. TLS connections count from accept, including port-bound protocols. <code>0</code> disables this deadline; TLS then uses the event loop's own handshake timeout.</td>
+<td>Seconds per HTTP/1.1 request head (408 and close), HTTP/2 preface after detection (close), HTTP/2 field block (GOAWAY ENHANCE_YOUR_CALM) or TLS handshake from accept (including port-bound protocols). <code>0</code> disables these deadlines. TLS then uses the event loop's handshake timeout.</td>
 </tr>
 <tr>
 <td><code>BB_BODY_TIMEOUT</code></td>
