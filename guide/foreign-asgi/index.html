@@ -6390,8 +6390,8 @@ See <a href="../listeners/">Listeners</a> for startup and cleanup ownership.</p>
 <li>Out-of-order HTTP messages raise <code>RuntimeError</code> in the app. A send after a
   detected disconnect raises an <code>OSError</code> subclass.</li>
 <li>After the request body, <code>receive()</code> returns <code>http.disconnect</code> once the client
-  has gone or the response is complete. On HTTP/1.1 without TLS it can report
-  a departure <a href="../streaming/#caveats">about a minute late</a>.</li>
+  has gone or the response is complete. Without TLS,
+  <a href="../streaming/#caveats">detection can be delayed</a>.</li>
 </ul>
 <p>Use application deadlines as well as the server's
 <a href="../configuration/">request and write limits</a>.</p>

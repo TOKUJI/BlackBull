@@ -2095,17 +2095,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.ClientConnection.watch_eof" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        watch_eof
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.watch_loss" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7237,17 +7226,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.ClientConnection.watch_eof" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        watch_eof
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.watch_loss" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -8542,25 +8520,6 @@ that goes with it, are <a class="autorefs autorefs-internal" title="wait_for_dat
   " href="../server/connection_protocol/#blackbull.server.connection_protocol.BufferReader.wait_for_data"><code>BufferReader.wait_for_data</code></a>'s.</p>
 <p>One waiter only: a connection is driven by a single actor coroutine, so
 a second concurrent reader is a bug rather than a case to support.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.client.ClientConnection.watch_eof" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">watch_eof</span><span class="p">(</span><span class="n">callback</span><span class="p">)</span></code>
-
-<a href="#blackbull.client.ClientConnection.watch_eof" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Call <em>callback</em> when the peer stops sending, which a plaintext
-client that still reads may do; <code>None</code> stops.</p>
 
 
     </div>
