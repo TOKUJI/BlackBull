@@ -523,7 +523,6 @@ class _ConnectionAdmission:
     def watch_close(self, protocol: asyncio.BaseProtocol) -> None:
         if (not self._watch_closures
                 or protocol not in self._held
-                or protocol.service_state == 'serving'
                 or protocol in self._closing):
             return
         self._closing[protocol] = self._loop.time() + self._closing_timeout
@@ -775,11 +774,16 @@ class _ServedConnection(ConnectionProtocol):
                 if not self._linger_decided:
                     await self.linger_close()
             finally:
-                try:
-                    if not self.tls and self.transport.get_write_buffer_size():
-                        admission.watch_close(self)
-                finally:
-                    self._end()
+                self._end()
+
+    def close(self) -> None:
+        transport = self.transport
+        if transport is None:
+            return
+        transport.close()
+        # TLS bounds its own shutdown. A stalled cleartext flush can outlive service.
+        if not self.tls and transport.get_write_buffer_size():
+            self.admission.watch_close(self)
 
     def connection_lost(self, exc):
         try:

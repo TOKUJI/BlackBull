@@ -2,6 +2,9 @@ import asyncio
 
 import pytest
 
+from blackbull import BlackBull, Response
+from blackbull.env import reset_settings_cache
+from blackbull.native import NativeResponse
 from blackbull.server.connection_protocol import ConnectionProtocol
 from blackbull.server.connection_actor import ConnectionActor
 from tests.caps._drive import make_app
@@ -56,3 +59,88 @@ async def test_accepting_resumes_while_a_finished_connection_is_still_closing():
         await next_.send(b'GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n')
         assert (await asyncio.wait_for(next_.response(), 5)).status == 200
         assert s.server.held_connections == 2
+
+
+_H2_OPEN = (b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
+            + b'\x00\x00\x06\x04\x00\x00\x00\x00\x00' + b'\x00\x04' + (1 << 30).to_bytes(4, 'big')
+            + b'\x00\x00\x04\x08\x00\x00\x00\x00\x00' + (1 << 30).to_bytes(4, 'big'))
+# HEADERS, END_STREAM | END_HEADERS: GET http / with authority "x".
+_H2_GET = b'\x00\x00\x06\x01\x05\x00\x00\x00\x01' + b'\x82\x86\x84\x41\x01x'
+
+
+async def _released(s):
+    async with asyncio.timeout(5):
+        while not s.server.active_connections:
+            await asyncio.sleep(0.001)
+        while s.server.active_connections or s.server.held_connections:
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
+async def test_an_unread_http2_response_gives_its_slot_back(monkeypatch, tls):
+    monkeypatch.setenv('BB_WRITE_TIMEOUT', '0.2')
+    reset_settings_cache()
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def big():
+        return Response(b'x' * (16 << 20))
+
+    async with served(app, tls=tls) as s:
+        if tls:
+            wire = await s.lazy_tls_wire(alpn=['h2'])
+        else:
+            wire = await s.wire()
+            wire.writer.transport.pause_reading()
+        await wire.send(_H2_OPEN + _H2_GET)
+        await _released(s)
+
+
+async def test_an_unanswered_ping_behind_unsent_bytes_gives_the_slot_back(monkeypatch):
+    for name in 'BB_WRITE_TIMEOUT', 'BB_H2_IDLE_TIMEOUT', 'BB_H2_PING_TIMEOUT':
+        monkeypatch.setenv(name, '0.2')
+    reset_settings_cache()
+    connection_made = ConnectionProtocol.connection_made
+    accepted = []
+
+    def record(conn, transport):
+        accepted.append(transport)
+        connection_made(conn, transport)
+
+    monkeypatch.setattr(ConnectionProtocol, 'connection_made', record)
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def stalls(conn, receive, send):
+        # Unsent bytes, yet too few to pause a write and start its deadline.
+        [transport] = accepted
+        await send(NativeResponse(status=200, header=[]))
+        while not transport.get_write_buffer_size():
+            await send(NativeResponse(body=b'x' * 8192, more_body=True))
+            if transport.get_write_buffer_size():
+                await asyncio.sleep(0.05)   # the kernel may still take them
+        await receive()
+
+    async with served(app) as s:
+        wire = await s.wire()
+        wire.writer.transport.pause_reading()
+        await wire.send(_H2_OPEN + _H2_GET)
+        await _released(s)
+
+
+async def test_a_reader_slower_than_the_write_timeout_gets_the_rest(monkeypatch, caplog):
+    monkeypatch.setenv('BB_WRITE_TIMEOUT', '2')
+    reset_settings_cache()
+    size = 16 << 20
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def big():
+        return Response(b'x' * size)
+
+    async with served(app) as s:
+        wire = await s.wire()
+        await wire.send(b'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+        got = await wire.recv_paced(5 << 20)
+    assert 'write timeout' in caplog.text
+    assert got > size
