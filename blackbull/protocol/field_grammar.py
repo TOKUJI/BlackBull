@@ -249,10 +249,8 @@ def _long_port(digits: bytes, default_port: int | None) -> int | None:
         return default_port
 
 
-# A list member runs to the next comma outside a quoted string (RFC 9110 §5.6.1, §5.6.4);
-# a quoted string left open runs to the end.  Every quote must match where it
-# stands: rescanning after a failed one is quadratic in the value.
-_LIST_MEMBER = re.compile(r'(?:"(?:[^"\\]|\\.)*+"?|[^,"])+', re.DOTALL)
+# An unmatched quote consumes the rest of the field without rescanning it.
+_LIST_MEMBER = re.compile(r'(?:"(?:[^"\\]++|\\.)*+"?|[^,"]++)+', re.DOTALL)
 
 
 def field_list_items(value: str) -> list[str]:
