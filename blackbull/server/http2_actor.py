@@ -663,7 +663,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
             # A lost transport (reset, timeout, TLS failure) reaches the reader
             # as the error it died with, not EOF: record it before the TaskGroup
             # cancels the streams.
-            self._signal_peer_lost()
+            self._on_connection_lost(cancel=False)
             raise
         return data
 
@@ -878,7 +878,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 await self._on_goaway_frame(self._goaway_last_stream_id())
                 return
 
-        self._signal_peer_lost()
+        self._end_incomplete_requests(
+            peer=getattr(self._writer, 'closed_by_server', False) is not True)
 
     def _spawn_stream_task(
         self,
@@ -1251,26 +1252,28 @@ class HTTP2Actor(Actor, HTTP2Connection):
     def _settings_acknowledged(self) -> None:
         self._peer_has_our_settings = True
 
-    def _signal_peer_lost(self) -> None:
+    def _end_incomplete_requests(self, *, peer: bool = False) -> None:
+        # FIN and GOAWAY leave completed requests free to receive a response.
+        for sid, recipient in self._recipients.items():
+            stream = self.root_stream.children.get(sid)
+            if stream is None or stream.state not in (StreamState.HALF_CLOSED_REMOTE,
+                                                       StreamState.CLOSED):
+                answered = getattr(self._senders.get(sid), 'answered', False) is True
+                recipient.put_disconnect(peer=peer and not answered)
+
+    def _on_connection_lost(self, *, cancel: bool = True) -> None:
         """The connection ended under every live stream: the peer left those
         still answering, unless this server closed the connection itself."""
         lost = getattr(self._writer, 'closed_by_server', False) is not True
         for stream_id, recipient in self._recipients.items():
             answered = getattr(self._senders.get(stream_id), 'answered', False) is True
             recipient.put_disconnect(peer=lost and not answered)
-
-    def _on_connection_lost(self) -> None:
-        """Nothing more can reach the peer: end the streams still open.  EOF
-        alone does not say so without TLS, where the peer may still read."""
-        self._signal_peer_lost()
-        for recipient in self._recipients.values():
-            recipient.connection_lost()
+            if cancel:
+                recipient.connection_lost()
 
     async def _on_goaway_frame(self, last_stream_id: int) -> None:
-        """Send GOAWAY with the supplied peer-stream id and signal all recipients.
-        """
         await self.send_frame(self.factory.goaway(last_stream_id))
-        _signal_recipients(self._recipients)
+        self._end_incomplete_requests()
 
     async def _handle_h2_websocket(
         self,

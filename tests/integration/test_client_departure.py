@@ -180,6 +180,50 @@ async def test_a_silent_http2_stream_ends_with_its_connection(tls, goaway):
         await silent.ends(8)
 
 
+async def test_http2_eof_after_an_early_response_keeps_it_completed():
+    app = BlackBull()
+    result = asyncio.get_running_loop().create_future()
+
+    @app.route(path='/', methods=['POST'])
+    async def early(conn, receive, send):
+        await send(b'ok')
+        await receive()
+        result.set_result(conn.disconnected)
+
+    async with served(app) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(4, (':method', 'POST')))
+        while (await read_h2_frame(wire.reader))[3] != b'ok':
+            pass
+        wire.half_close()
+        assert await asyncio.wait_for(result, 2) is False
+
+
+@pytest.mark.parametrize('goaway', [False, True])
+async def test_http2_half_close_keeps_an_asgi_listener_waiting(goaway):
+    async def foreign(scope, receive, send):
+        await receive()
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b'a', 'more_body': True})
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(receive(), 0.3)
+        await send({'type': 'http.response.body', 'body': b'b'})
+
+    async with served(ASGIApp(foreign, lifespan=False)) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(5, (':method', 'GET')))
+        while (await read_h2_frame(wire.reader))[3] != b'a':
+            pass
+        if goaway:
+            await wire.send(frame(7, 0, 0, bytes(8)))
+        wire.half_close()
+        while True:
+            kind, flags, sid, data = await read_h2_frame(wire.reader)
+            if sid == 1:
+                assert (kind, flags, data) == (0, 1, b'b')
+                break
+
+
 @pytest.mark.parametrize('goaway', [False, True])
 @pytest.mark.parametrize('path', ['/', '/t.S/Watch'], ids=['http', 'grpc'])
 async def test_a_half_closed_http2_client_reads_a_quiet_stream_to_its_end(path, goaway):

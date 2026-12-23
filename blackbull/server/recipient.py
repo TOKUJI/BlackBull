@@ -882,8 +882,7 @@ class HTTP2Recipient(BaseRecipient):
         if peer:
             self._peer_left = True
         if self._queue is None and self._end_of_stream_on_headers:
-            if not self._initial_consumed:
-                self._disconnect_pending = True
+            self._disconnect_pending = True
             return
         try:
             self._ensure_queue().put_nowait((_H2_DISCONNECT, 0))
