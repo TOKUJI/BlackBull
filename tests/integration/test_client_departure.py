@@ -199,6 +199,30 @@ async def test_http2_eof_after_an_early_response_keeps_it_completed():
         assert await asyncio.wait_for(result, 2) is False
 
 
+@pytest.mark.parametrize('late', [False, True])
+async def test_http2_reset_releases_an_asgi_listener_during_cleanup(late):
+    heard = asyncio.get_running_loop().create_future()
+
+    async def foreign(scope, receive, send):
+        await receive()
+        listener = None if late else asyncio.create_task(receive())
+        try:
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            await send({'type': 'http.response.body', 'body': b'a', 'more_body': True})
+            await asyncio.Event().wait()
+        finally:
+            event = await asyncio.wait_for(listener or receive(), 1)
+            heard.set_result(event['type'])
+
+    async with served(ASGIApp(foreign, lifespan=False)) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(5, (':method', 'GET')))
+        while (await read_h2_frame(wire.reader))[3] != b'a':
+            pass
+        await wire.send(frame(3, 0, 1, (8).to_bytes(4, 'big')))
+        assert await asyncio.wait_for(heard, 2) == 'http.disconnect'
+
+
 @pytest.mark.parametrize('goaway', [False, True])
 async def test_http2_half_close_keeps_an_asgi_listener_waiting(goaway):
     async def foreign(scope, receive, send):
@@ -303,7 +327,8 @@ def _hosted(app, shape):
 
 @pytest.mark.parametrize('shape', ['direct', 'mounted', 'wrapped'])
 @pytest.mark.parametrize('tls', PLAINTEXT_AND_TLS)
-async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, caplog):
+@pytest.mark.parametrize('h2', [False, True], ids=['h1', 'h2'])
+async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, h2, caplog):
     heard, left, events = [], asyncio.Event(), []
 
     async def foreign(scope, receive, send):
@@ -321,8 +346,11 @@ async def test_receive_reports_the_client_leaving_a_silent_response(shape, tls, 
 
     with caplog.at_level(logging.WARNING):
         async with served(app, tls=tls) as server:
-            wire = await server.wire()
-            await wire.send(GET)
+            wire = await server.wire(alpn=['h2'] if h2 else None)
+            if h2:
+                await wire.send(PREFACE + frame(4, 0, 0) + headers(5, (':method', 'GET')))
+            else:
+                await wire.send(GET)
             await wire.recv_until(b'first')
             await leave(wire, tls)
             await asyncio.wait_for(left.wait(), 2 if tls else 8)
