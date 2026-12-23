@@ -7111,7 +7111,8 @@ parameter:</p>
 <li><strong><code>Header(name)</code></strong> matches case-insensitively; without a name it is the
   parameter name with <code>_</code> read as <code>-</code> (<code>trace_id</code> → <code>trace-id</code>).  A scalar
   takes the first field, like <code>headers.get()</code>. Lists preserve field order
-  and split on commas outside quoted strings.</li>
+  and split on commas outside quoted strings; a quoted string left open runs to
+  the end of the field.</li>
 <li><strong><code>Cookie(name)</code></strong> reads one cookie; the last of a repeated name wins.</li>
 <li>Types, required-ness, <code>400</code> for a missing or uncoercible value and <code>422</code>
   for a constraint are as for <a href="#query-parameters">query parameters</a>.
