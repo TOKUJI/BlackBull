@@ -53,6 +53,9 @@ metadata; reinstall an editable checkout after changing that version.
   HTTP/2 client that stopped reading held its slot in `BB_MAX_CONNECTIONS` for
   as long as it stayed, and an HTTP/1.1 keep-alive client had
   `BB_KEEP_ALIVE_TIMEOUT` longer (BLA-836).
+  reset noticed. Under `ASGIApp`, `receive()` reports it on HTTP/1.1 too.
+  Without TLS this can take about a minute and needs Linux, so that a client
+  that only closed its sending side still gets the whole stream (BLA-810).
 
 ## [0.86.1] — 2026-12-22
 

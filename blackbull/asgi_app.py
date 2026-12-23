@@ -65,7 +65,7 @@ class _Exchange:
     async def receive(self):
         """After the body, ``http.disconnect`` once the client is gone or
         the response is complete."""
-        if self._body_done and self.conn.http_version != '2':
+        if self._body_done:
             if self._settled is None:
                 self._settled = asyncio.Event()
                 if self._gone or self._state == _DONE:
@@ -96,8 +96,13 @@ class _Exchange:
     def watch_loss(self):
         return getattr(self._receive, 'watch_loss', None)
 
+    @property
+    def _watch_disconnect(self):
+        return getattr(self._receive, '_watch_disconnect', None)
+
     def _watch_client(self, callback):
-        watch = getattr(self.conn._receive, 'watch_loss', None)
+        channel = self.conn._receive
+        watch = getattr(channel, '_watch_disconnect', None) or getattr(channel, 'watch_loss', None)
         if watch is not None:
             watch(callback)
 

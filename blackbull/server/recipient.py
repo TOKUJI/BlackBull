@@ -194,10 +194,6 @@ class AbstractReader(ABC):
         """Buffer *n* bytes for [`peek`][]; return False on early EOF."""
         raise NotImplementedError(f'{type(self).__name__} cannot peek')
 
-    def watch_eof(self, callback: Callable[[], None] | None) -> None:
-        """Call *callback* when the peer stops sending; ``None`` stops.
-        Default: a reader that cannot tell never calls it."""
-
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* once nothing can reach the peer; ``None`` stops.
         Default: a reader that cannot tell never calls it."""
@@ -687,6 +683,7 @@ class HTTP2Recipient(BaseRecipient):
     _head_fallback = True
     _lost = False
     _on_loss: Callable[[], None] | None = None
+    _on_disconnect: Callable[[], None] | None = None
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
@@ -711,8 +708,7 @@ class HTTP2Recipient(BaseRecipient):
         self._uncredited: int = 0
         self._end_of_stream_on_headers: bool = False
         self._initial_consumed: bool = False
-        #: A disconnect for a stream whose queue was never needed; delivered
-        #: by ``__call__`` after the empty body, as the queue would have.
+        #: Remember a disconnect even if the ASGI listener starts later.
         self._disconnect_pending: bool = False
         self._done: bool = False
         #: The peer reset the stream or left the connection; see put_disconnect.
@@ -885,9 +881,10 @@ class HTTP2Recipient(BaseRecipient):
         """
         if peer:
             self._peer_left = True
+        self._disconnect_pending = True
+        if self._on_disconnect is not None:
+            self._on_disconnect()
         if self._queue is None and self._end_of_stream_on_headers:
-            if not self._initial_consumed:
-                self._disconnect_pending = True
             return
         try:
             self._ensure_queue().put_nowait((_H2_DISCONNECT, 0))
@@ -895,6 +892,12 @@ class HTTP2Recipient(BaseRecipient):
             # The app task is hopelessly behind; TaskGroup cancellation cleans up
             # the stream regardless.  Unreachable in consume-crediting mode.
             logger.warning('HTTP2Recipient: could not deliver http.disconnect — queue full')
+
+    def _watch_disconnect(self, callback: Callable[[], None] | None) -> None:
+        # A reset cancels the handler, but its ASGI listener can outlive it.
+        self._on_disconnect = callback
+        if callback is not None and self._disconnect_pending:
+            callback()
 
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* if the connection is lost; ``None`` stops.  A reset
@@ -932,7 +935,7 @@ class HTTP2Recipient(BaseRecipient):
             self._initial_consumed = True
             self._done = True
             return {'type': ASGIEvent.HTTP_REQUEST, 'body': b'', 'more_body': False}
-        item = _H2_DISCONNECT if self._disconnect_pending else await self._take()
+        item = _H2_DISCONNECT if self._disconnect_pending and self._queue is None else await self._take()
         if item is _H2_DISCONNECT:
             self._done = True
             return {'type': ASGIEvent.HTTP_DISCONNECT}
