@@ -14,7 +14,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..env import get_settings
 from ..event_aggregator import EventAggregator
+from .cap_log import log_cap_hit
 from .deadline import Guard
 from .http1_actor import HTTP1Actor
 from .recipient import AbstractReader, IncompleteReadError, _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE
@@ -179,13 +181,20 @@ class Http2Binding(ProtocolBinding):
         return _HTTP2_PREFACE_FIRST_LINE.startswith(prefix)
 
     async def serve(self, conn: ConnectionView) -> None:
-        # One read path for both routes: detection consumed nothing, so the
-        # full 24-byte preface (RFC 9113 §3.4) is still there to read whether
-        # the peer arrived via ALPN ``h2`` or the cleartext preface.
-        # ``readexactly`` (not ``read``) so a byte-by-byte peer still yields
-        # the whole remainder.
+        # Detection peeks at the first line. Only a partial preface needs a timer.
+        reader, size = conn.reader, len(_HTTP2_PREFACE)
         try:
-            preface = await conn.reader.readexactly(len(_HTTP2_PREFACE))
+            if reader.buffered_len() >= size:
+                preface = await reader.readexactly(size)
+            else:
+                timeout = get_settings().header_timeout
+                try:
+                    with conn.deadline.within(timeout):
+                        preface = await reader.readexactly(size)
+                except TimeoutError:
+                    log_cap_hit('header_timeout', requested=timeout, limit=timeout,
+                                peer=conn.peername, protocol='http2')
+                    return
         except (IncompleteReadError, asyncio.IncompleteReadError):
             return  # the peer left before finishing the preface
         if preface != _HTTP2_PREFACE:
