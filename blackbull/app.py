@@ -119,6 +119,10 @@ class _HostBody:
         return getattr(self._receive, 'watch_loss', None)
 
     @property
+    def _watch_disconnect(self):
+        return getattr(self._receive, '_watch_disconnect', None)
+
+    @property
     def _head_fallback(self) -> bool:
         return getattr(self._receive, '_head_fallback', False) is True
 

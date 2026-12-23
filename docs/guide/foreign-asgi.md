@@ -138,8 +138,8 @@ See [Listeners](listeners.md) for startup and cleanup ownership.
 - Out-of-order HTTP messages raise `RuntimeError` in the app. A send after a
   detected disconnect raises an `OSError` subclass.
 - After the request body, `receive()` returns `http.disconnect` once the client
-  has gone or the response is complete. On HTTP/1.1 without TLS it can report
-  a departure [about a minute late](streaming.md#caveats).
+  has gone or the response is complete. Without TLS,
+  [detection can be delayed](streaming.md#caveats).
 
 Use application deadlines as well as the server's
 [request and write limits](configuration.md).
