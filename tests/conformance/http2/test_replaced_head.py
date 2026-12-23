@@ -1,5 +1,6 @@
 """One final head per stream (RFC 9113 §8.1): one still unsent is replaced by the next."""
 import asyncio
+import logging
 from http import HTTPStatus
 
 import hpack
@@ -62,16 +63,26 @@ async def _broken_stream():
     (NativeResponse(status=200, header=[*FIRST, (b'content-length', b'5')]), RuntimeError('boom')),
     ({'type': 'http.response.start', 'status': 200, 'headers': FIRST}, RuntimeError('boom')),
     (StreamingResponse(_broken_stream()),),
-    (NativeResponse(status=200, header=FIRST, body=CHUNK, more_body=True, expects_trailers=True),
-     ERROR),
-    (NativeResponse(status=200, header=FIRST, body=CHUNK, more_body=True, expects_trailers=True),
-     b'boom'),
-], ids=['native', 'native-with-length', 'dict', 'stream-fails-first', 'held-body', 'held-body-then-bytes'])
+], ids=['native', 'native-with-length', 'dict', 'stream-fails-first'])
 async def test_an_unsent_head_is_replaced(events):
     fields, body = await _answer(*events)
     assert _statuses(fields) == [b'500']
     assert not dict(fields).keys() & {b'x-first'}
     assert CHUNK not in body
+
+
+@pytest.mark.parametrize('replacement', [ERROR, b'boom'])
+async def test_access_log_only_counts_the_replacement(caplog, replacement):
+    with caplog.at_level(logging.INFO, logger='blackbull.access'):
+        fields, body = await _answer(
+            NativeResponse(header=[*FIRST, (b'content-type', b'text/plain'), (b'content-encoding', b'gzip')],
+                           body=CHUNK, more_body=True, expects_trailers=True),
+            replacement)
+    [record] = [r.msg for r in caplog.records if r.name == 'blackbull.access']
+    assert _statuses(fields) == [b'500'] and b'x-first' not in dict(fields)
+    assert body == b'boom'
+    assert (record.status, record.response_bytes) == (500, len(body))
+    assert (record.resp_content_type, record.resp_content_encoding) == (b'', b'')
 
 
 async def test_nothing_held_behind_a_replaced_head_is_sent():

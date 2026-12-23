@@ -232,6 +232,16 @@ async def test_a_failure_before_the_head_leaves_is_answered_once(events):
     assert (second.status, second.body) == (200, b'two')
 
 
+@pytest.mark.parametrize('head, statuses', [
+    (_start(103), [b'103', b'500']),
+    (_start(trailers=True), [b'500']),
+])
+async def test_bytes_settle_a_pending_head(head, statuses):
+    raw = await _wire(_replay(head, (b'boom', 500)))
+    assert re.findall(rb'HTTP/1.1 (\d+) ', raw) == statuses
+    assert raw.endswith(b'\r\n\r\nboom')
+
+
 async def test_an_interim_head_leaves_before_the_error_response():
     app = BlackBull()
 

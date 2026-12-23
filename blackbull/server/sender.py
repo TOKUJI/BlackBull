@@ -474,15 +474,16 @@ class BaseSender(ABC):
         self._peer_lost = False
 
     async def _settle_buffered_head(self) -> None:
-        """Make room for the next head: a buffered interim one is complete and
-        is written, an unsent final one is replaced."""
+        """Flush an interim head or replace an unsent final head."""
         status, headers = self._buffered_status, self._buffered_headers
         self._discard_unsent()
+        if (record := self._log_record) is not None:
+            record.response_bytes = 0
+            record.resp_content_type = record.resp_content_encoding = b''
         if is_informational(status):
             await self._send_interim(status, headers)
 
     def _discard_unsent(self) -> None:
-        """Forget the buffered head."""
         self._buffered_status = None
         self._buffered_headers = None
 
@@ -642,10 +643,8 @@ class HTTP1Sender(BaseSender):
             logger.warning('HTTP1Sender: push sent on HTTP/1; dropped')
             return
 
-        begins_response = (isinstance(body, bytes)
-                           or (isinstance(body, NativeResponse)
-                               and body._header is not None))
-        if self._started and begins_response:
+        if self._started and (isinstance(body, bytes)
+                              or isinstance(body, NativeResponse) and body._header is not None):
             # Once final headers are on the wire, another response head would
             # splice a second status line into the unfinished message.
             self._poisoned = True
@@ -655,11 +654,14 @@ class HTTP1Sender(BaseSender):
             case bytes():
                 self._response_started = True
                 h = _as_response_fields(headers)
+                if self._buffered_status is not None:
+                    await self._settle_buffered_head()
+                    self._expect_trailers = False
                 if self._log_record is not None:
                     self._log_record.status = int(status)
                     self._log_record.response_bytes += len(body)
                 await self._flush(status, h, body)
-                if not is_informational(status):
+                if not self._informational:
                     self._completed = True
 
             case NativeResponse():
@@ -986,7 +988,7 @@ class HTTP1Sender(BaseSender):
 
         if self._suppress_body:
             await self._write(head)
-            return not is_informational(status)
+            return not self._informational
 
         await self._write(head)
 
@@ -1234,7 +1236,8 @@ class HTTP2Sender(BaseSender):
         already parked inside this sender.
         """
         self._closed = True
-        self._discard_unsent()
+        if not self._end_stream_sent or self._auto_flush_task is not None:
+            self._discard_unsent()
         self.wake_window()
 
     def _discard_unsent(self) -> None:
@@ -1270,14 +1273,14 @@ class HTTP2Sender(BaseSender):
         """
         if self._closed:
             return
-        informational = is_informational(status)
+        forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
+        informational = forbidden and is_informational(status)
         if (self._final_head is not None and not informational
                 and await self._refuse_second_head()):
             return
         headers = headers or []
         # END_STREAM rides the DATA frame below, never HEADERS — unless the
         # head was promised no content, when there is no DATA to ride on.
-        forbidden = self._head_mode or int(status) in NO_CONTENT_GENERATED_STATUSES
         self._suppress_body = forbidden
         h_bytes = build_response_headers(
             self._factory.encoder, self._stream_id, status, headers,
@@ -1606,23 +1609,22 @@ class HTTP2Sender(BaseSender):
             return
 
         if status is not None:
-            informational = is_informational(status)
+            forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
+            informational = forbidden and is_informational(status)
             if (self._final_head is not None and not informational
                     and await self._refuse_second_head()):
                 return
-            self._suppress_body = (
-                self._head_mode or status in NO_CONTENT_GENERATED_STATUSES)
-            # Taken before the write, which can be cancelled: the head is sent
-            # from then on.
+            self._suppress_body = forbidden
+            # Consume before the cancellable write. Auto-flush checks the body identity.
             buffered_body, fields = self._buffered_body, self._buffered_headers or []
-            self._discard_unsent()
+            self._buffered_body = self._buffered_status = self._buffered_headers = None
             h_bytes = build_response_headers(
                 self._factory.encoder, self._stream_id, status, fields,
-                end_stream=self._suppress_body and not informational,
+                end_stream=forbidden and not informational,
                 max_frame_size=self.max_frame_size)
             if not informational:
                 self._final_head = True
-            if self._suppress_body:
+            if forbidden:
                 # RFC 9112 §6.3 rule 1: such a response "cannot contain a
                 # message body or trailer section". The head terminates it.
                 await self._write(h_bytes)
@@ -1633,10 +1635,9 @@ class HTTP2Sender(BaseSender):
                 # Buffering reserves no credit: another stream can spend it
                 # before these trailers arrive. Recheck at handoff so the
                 # combined DATA cannot exceed either peer window.
-                if (len(buffered_body) <= self._conn_window.size
-                        and len(buffered_body) <= self.stream_window_size
-                        and len(buffered_body) <= self.max_frame_size):
-                    total = len(buffered_body)
+                total = len(buffered_body)
+                if (total <= self._conn_window.size and total <= self.stream_window_size
+                        and total <= self.max_frame_size):
                     trailer_bytes = build_trailers(
                         self._factory.encoder, self._stream_id, headers,
                         max_frame_size=self.max_frame_size)
@@ -1702,11 +1703,11 @@ class HTTP2Sender(BaseSender):
             if self._remaining is not None and self._remaining != len(body):
                 self._remaining = None
                 raise ValueError('Content-Length does not match the response body')
+            if self._buffered_status is not None:
+                await self._settle_buffered_head()
             if self._log_record is not None:
                 self._log_record.status = int(status)
                 self._log_record.response_bytes += len(body)
-            if self._buffered_status is not None:
-                await self._settle_buffered_head()
             await self._write_response_start_and_body(body, True, status, headers, False)
 
         elif isinstance(body, NativeResponse):
