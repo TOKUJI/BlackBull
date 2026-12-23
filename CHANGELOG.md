@@ -53,6 +53,9 @@ metadata; reinstall an editable checkout after changing that version.
   HTTP/2 client that stopped reading held its slot in `BB_MAX_CONNECTIONS` for
   as long as it stayed, and an HTTP/1.1 keep-alive client had
   `BB_KEEP_ALIVE_TIMEOUT` longer (BLA-836).
+- A list `Header()` parameter reads a value with an unclosed quoted string in
+  linear time. The string runs to the end of the value; before, commas inside it
+  split it (BLA-822).
 - A handler that fails after starting a response, before any of it is sent, is
   answered with the error response alone. On HTTP/1.1 the client got both and
   took the second for the answer to its next request; on HTTP/2 the stream was

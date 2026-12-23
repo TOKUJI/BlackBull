@@ -3,6 +3,7 @@ the source their declaration names, on HTTP/1.1, HTTP/2 and WebSocket, and the
 generated OpenAPI describes the same source, name and requirement."""
 import dataclasses
 import json
+import time
 from typing import Annotated
 
 import pytest
@@ -104,6 +105,9 @@ SENT = [
     ('GET', '/outer-optional', [], b'', 200, {'session': None, 'tenant': None, 'ids': None}),
     ('GET', '/etags', [(b'if-match', b'"a,b", "c"'), (b'if-match', b'W/"d\\",e"')], b'', 200,
      {'tags': ['"a,b"', '"c"', 'W/"d\\",e"']}),
+    # A quoted string left open runs to the end of its field.
+    ('GET', '/etags', [(b'if-match', b'a, "b, c'), (b'if-match', b'd"e, f'), (b'if-match', b'"g\\')], b'', 200,
+     {'tags': ['a', '"b, c', 'd"e, f', '"g\\']}),
     ('GET', '/spaced?first+name=Al', [], b'', 200, {'first': 'Al', 'tag': []}),
     ('GET', '/spaced?first%20name=Al&a%2Bb=x&a+b=y', [], b'', 200, {'first': 'Al', 'tag': ['x']}),
     ('GET', '/renamed?page-no=0', [], b'', 422, None),
@@ -130,6 +134,18 @@ async def test_each_parameter_is_bound_from_its_declared_source(client_cls):
                 assert json.loads(response.body) == expected, (path, headers, body)
             if path == '/renamed?page-no=0':
                 assert list(json.loads(response.body)['errors']) == ['page-no']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('unit', [b'\\"', b'"\\'])
+async def test_an_unclosed_quote_is_split_in_linear_time(unit):
+    value = b'"' + unit * 15_000
+    async with (served(_app()) as server,
+                HTTP2Client('127.0.0.1', server.server.port) as client):
+        started = time.process_time()
+        response = await client.request('GET', '/etags', headers=[(b'if-match', value)])
+        assert time.process_time() - started < 1
+    assert response.status == 200
 
 
 def test_invalid_form_model_fails_at_registration():
