@@ -6599,7 +6599,7 @@ first-hit-then-summary rate-limit model.</p>
 <tr>
 <td><code>BB_WRITE_TIMEOUT</code></td>
 <td><code>30.0</code></td>
-<td>Seconds the server will wait for a single response socket drain, <code>sendfile</code> chunk, or HTTP/2 flow-control wait; <code>0</code> disables those progress deadlines. An HTTP/2 stream that waits past it is reset with <code>RST_STREAM(CANCEL)</code>, after at most the one response head already sent. Also bounds a connection awaiting FD closure after service or refusal; <code>0</code> uses an 8-second closing budget.</td>
+<td>Seconds per response socket drain, <code>sendfile</code> chunk or HTTP/2 flow-control wait. A stalled HTTP/2 stream gets <code>RST_STREAM(CANCEL)</code>. Closing has a separate budget of the same length for flushing buffered data or ending TLS. <code>0</code> disables progress deadlines and allows 8 seconds to close.</td>
 </tr>
 <tr>
 <td><code>BB_KEEP_ALIVE_TIMEOUT</code></td>

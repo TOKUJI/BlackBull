@@ -6518,7 +6518,7 @@ backlog (<code>BB_SOCKET_BACKLOG</code>) and may time out; no 503 is sent. The p
 effective limits; <code>Server.active_connections</code> and <code>Server.held_connections</code>
 are read-only gauges. Active work can outlive its FD while its actor unwinds.</p>
 <p>TLS preparation is bounded by <code>BB_HEADER_TIMEOUT</code>, or the event loop's TLS
-handshake timeout when zero. Closing after service is bounded by
+handshake timeout when zero. Closing is bounded by
 <code>BB_WRITE_TIMEOUT</code>, with an 8-second closing budget when zero. The transport
 is aborted at that deadline; its held slot remains until connection loss.</p>
 <h2 id="pre-fork-multi-worker">Pre-fork multi-worker<a class="headerlink" href="#pre-fork-multi-worker" title="Permanent link">&para;</a></h2>
