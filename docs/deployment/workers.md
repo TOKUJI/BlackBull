@@ -246,11 +246,10 @@ BB_HEADER_TIMEOUT=3 python app.py
 BB_HEADER_TIMEOUT=0 python app.py
 ```
 
-HTTP/2 uses the same BB_HEADER_TIMEOUT for an unfinished 24-byte preface string,
-which closes the connection, and for an unfinished HEADERS/CONTINUATION
-block. A breach of the latter closes the connection with GOAWAY(ENHANCE_YOUR_CALM), because
-HPACK state is shared across streams. Frame lengths do not prevent a peer
-from stalling mid-frame or mid-block.
+After detection, HTTP/2 allows another `BB_HEADER_TIMEOUT` to finish the
+24-byte preface, then closes on timeout. Each HEADERS/CONTINUATION block
+has the same limit. A timeout sends GOAWAY(ENHANCE_YOUR_CALM) because
+streams share HPACK state.
 
 ### Oversized headers — memory exhaustion
 

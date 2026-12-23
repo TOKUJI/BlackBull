@@ -183,7 +183,7 @@ class Settings:
         doc='Seconds allowed for HTTP/1.1 handler dispatch or an HTTP/2 stream handler. A breach cancels the handler; HTTP/1.1 answers 408 and closes, or keeps the connection if the response was already complete; HTTP/2 sends RST_STREAM(CANCEL) while sibling streams survive. `0` disables. Choose a budget compatible with intentional long-lived requests.')
     header_timeout: float = setting(
         'BB_HEADER_TIMEOUT', 10.0, minimum=0, config=('limits', 'header_timeout'), section=_section,
-        doc="Seconds to complete an HTTP/1.1 request head (408 and close), the HTTP/2 preface string (close) or a field block (GOAWAY ENHANCE_YOUR_CALM), or a TLS handshake. TLS connections count from accept, including port-bound protocols. `0` disables this deadline; TLS then uses the event loop's own handshake timeout.")
+        doc="Seconds per HTTP/1.1 request head (408 and close), HTTP/2 preface after detection (close), HTTP/2 field block (GOAWAY ENHANCE_YOUR_CALM) or TLS handshake from accept (including port-bound protocols). `0` disables these deadlines. TLS then uses the event loop's handshake timeout.")
     body_timeout: float = setting(
         'BB_BODY_TIMEOUT', 30.0, minimum=0, section=_section,
         doc="Seconds per HTTP/1.1 request-body read after the head. A breach surfaces `http.disconnect` and tears down the connection; `0` disables. Does not bound an HTTP/2 stream's body reads: use its request deadline and body rate/size bounds.")
