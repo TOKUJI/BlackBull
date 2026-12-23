@@ -254,15 +254,15 @@ async def test_send_after_disconnect_raises_an_oserror_and_closes_quietly(caplog
 
 @CLIENTS
 async def test_a_disconnect_listener_does_not_cut_a_streaming_response(client_type):
-    """A receive() after the body waits for the client to go (Starlette's listener)."""
-    heard = []
+    """Response completion must wake the listener even on a persistent connection."""
+    heard = asyncio.get_running_loop().create_future()
 
     async def foreign(scope, receive, send):
         while (await receive()).get('more_body'):
             pass
 
         async def listen():
-            heard.append((await receive())['type'])
+            heard.set_result((await receive())['type'])
 
         listener = asyncio.ensure_future(listen())
         await asyncio.sleep(0)
@@ -270,13 +270,15 @@ async def test_a_disconnect_listener_does_not_cut_a_streaming_response(client_ty
         for part in (b'a', b'b'):
             await send({'type': 'http.response.body', 'body': part, 'more_body': True})
             await asyncio.sleep(0.01)
+            assert not heard.done()
         await send({'type': 'http.response.body', 'body': b'c'})
         await asyncio.wait_for(listener, 5)
 
-    reply = await _get(foreign, '/', client_type, asgi=True)
-
-    assert reply.body == b'abc'
-    assert heard == ['http.disconnect']
+    async with served(foreign, asgi=True) as server:
+        async with client_type('127.0.0.1', server.server.port) as client:
+            reply = await asyncio.wait_for(client.request('GET', '/'), 5)
+            assert reply.body == b'abc'
+            assert await asyncio.wait_for(heard, 2) == 'http.disconnect'
 
 
 # --- events ----------------------------------------------------------------
