@@ -22,6 +22,15 @@ async def test_put_disconnect_unblocks_call():
 
 
 @pytest.mark.asyncio
+async def test_disconnect_between_request_and_listener_is_retained():
+    recipient = HTTP2Recipient()
+    recipient.mark_end_of_stream_on_headers()
+    assert (await recipient())['type'] == 'http.request'
+    recipient.put_disconnect(peer=True)
+    assert await asyncio.wait_for(recipient(), 0.2) == {'type': 'http.disconnect'}
+
+
+@pytest.mark.asyncio
 async def test_put_disconnect_after_data():
     """Disconnect event is delivered after any queued data events."""
     from blackbull.protocol.frame_types import Data
