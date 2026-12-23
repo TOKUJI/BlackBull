@@ -42,6 +42,8 @@ metadata; reinstall an editable checkout after changing that version.
 
 ### Fixed
 
+- HTTP/2 and WebSocket frame limits now give the first counted frame a full
+  `BB_FRAME_RATE_WINDOW`, even just after system startup.
 - A `StreamingResponse`, `EventSourceResponse` or gRPC server stream that is
   waiting ends when its client leaves; before, only a write or an HTTP/2
   reset noticed. Under `ASGIApp`, `receive()`

@@ -29,6 +29,13 @@ class TestBudget:
 
 
 class TestWindowRollover:
+    @pytest.mark.parametrize('start', [59.875, 59.75])
+    def test_first_event_opens_a_full_window(self, start):
+        w = RateWindow(limit=2, window=60.0)
+        assert [w.hit(now=start + i * 0.25) for i in range(4)] == [False, False, True, True]
+        assert w.hit(now=start + 60) is True
+        assert w.hit(now=start + 60.25) is False
+
     def test_a_new_window_forgives_the_previous_one(self):
         w = RateWindow(limit=2, window=1.0)
         assert w.hit(now=0.0) is False
@@ -78,7 +85,8 @@ class TestIntrospection:
         w.hit(now=0.0)
         w.reset()
         assert w.count == 0
-        assert w.hit(now=0.0) is False
+        assert w.hit(now=0.75) is False
+        assert w.hit(now=1.25) is True
 
     def test_the_default_clock_is_monotonic(self, monkeypatch):
         """Called without *now*, it must read a clock that cannot go backwards."""
