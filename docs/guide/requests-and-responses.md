@@ -397,7 +397,8 @@ async def login(form: Annotated[Login, Form()],
 - **`Header(name)`** matches case-insensitively; without a name it is the
   parameter name with `_` read as `-` (`trace_id` → `trace-id`).  A scalar
   takes the first field, like `headers.get()`. Lists preserve field order
-  and split on commas outside quoted strings.
+  and split on commas outside quoted strings; a quoted string left open runs to
+  the end of the field.
 - **`Cookie(name)`** reads one cookie; the last of a repeated name wins.
 - Types, required-ness, `400` for a missing or uncoercible value and `422`
   for a constraint are as for [query parameters](#query-parameters).
