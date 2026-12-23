@@ -143,9 +143,6 @@ class BufferReader(AbstractReader):
 
     # -- AbstractReader ----------------------------------------------------
 
-    def watch_eof(self, callback: Callable[[], None] | None) -> None:
-        self._proto.watch_eof(callback)
-
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         self._proto.watch_loss(callback)
 
@@ -341,7 +338,6 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
 
     # On the class: most connections never set them.
     _transport_lost = False
-    _on_eof: Callable[[], None] | None = None
     _on_loss: Callable[[], None] | None = None
     _half_close_check: Deadline | None = None
 
@@ -418,8 +414,6 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     def eof_received(self) -> bool:
         self._eof = True
         self._wake()
-        if self._on_eof is not None:
-            self._on_eof()
         if self._on_loss is not None and not self.tls:
             self._check_half_close()
         # Cleartext half-close keeps output open until the response is sent.
@@ -430,8 +424,6 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         self._eof = self._transport_lost = True
         self._exc = exc
         self._wake()
-        if self._on_eof is not None:
-            self._on_eof()
         if self._on_loss is not None:
             self._on_loss()
         # A sender parked in ``drain`` waiting for the peer to read must not
@@ -448,13 +440,6 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
                 waiter.set_result(None)
 
     # -- a peer leaving while its request is answered ----------------------
-
-    def watch_eof(self, callback: Callable[[], None] | None) -> None:
-        """Call *callback* when the peer stops sending, which a plaintext
-        client that still reads may do; ``None`` stops."""
-        self._on_eof = callback
-        if callback is not None and self._eof:
-            callback()
 
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback*, from the loop, once nothing more can reach the
