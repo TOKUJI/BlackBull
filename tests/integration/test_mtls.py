@@ -1,230 +1,196 @@
-"""Integration tests for mutual TLS (mTLS) — guide.md §10.3.
+"""The server's certificate, and the one it asks of clients, on every port that uses it.
 
-Each test runs its own server with a fresh CA + client-cert pair generated
-via the `cryptography` library (already a transitive dependency). No Docker
-or external tools are required.
+The certificates come from the commands in docs/deployment/tls.md.
 """
 import asyncio
-import datetime
-import ipaddress
+import logging
+import re
+import shutil
+import socket
 import ssl
-import tempfile
-from multiprocessing import Process
+import subprocess
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-import httpx
 import pytest
 
-from blackbull import BlackBull
+from blackbull import BlackBull, Listener, Tcp
+from blackbull.mqtt import MQTTExtension
+from blackbull.server import Server
+
+pytestmark = [
+    pytest.mark.asyncio, pytest.mark.integration,
+    pytest.mark.skipif(shutil.which('openssl') is None, reason='needs the openssl command'),
+]
+
+_GUIDE = Path(__file__).parents[2] / 'docs/deployment/tls.md'
+_ASK = {
+    'https': b'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n',
+    'raw': b'ping',
+    'mqtt': b'\x10\x0e\x00\x04MQTT\x05\x02\x00\x3c\x00\x00\x01c',
+}
+_ANSWER = {'https': b'HTTP/1.1 200', 'raw': b'pong', 'mqtt': b'\x20'}
 
 
-# ---------------------------------------------------------------------------
-# Cert generation helpers
-# ---------------------------------------------------------------------------
-
-def _utcnow():
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def _gen_key():
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.hazmat.backends import default_backend
-    return rsa.generate_private_key(
-        public_exponent=65537, key_size=2048, backend=default_backend()
-    )
-
-
-def _gen_ca_cert(key):
-    from cryptography import x509
-    from cryptography.x509.oid import NameOID
-    from cryptography.hazmat.primitives import hashes
-    subject = issuer = x509.Name([
-        x509.NameAttribute(NameOID.COMMON_NAME, 'Test CA'),
-    ])
-    return (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(_utcnow())
-        .not_valid_after(_utcnow() + datetime.timedelta(days=1))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-
-
-def _gen_cert(key, ca_key, ca_cert, cn: str, is_server: bool = False):
-    from cryptography import x509
-    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
-    from cryptography.hazmat.primitives import hashes
-    builder = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
-        .issuer_name(ca_cert.subject)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(_utcnow())
-        .not_valid_after(_utcnow() + datetime.timedelta(days=1))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-    )
-    if is_server:
-        builder = builder.add_extension(
-            x509.SubjectAlternativeName([
-                x509.IPAddress(ipaddress.IPv4Address('127.0.0.1')),
-                x509.DNSName('localhost'),
-            ]),
-            critical=False,
-        )
-        builder = builder.add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
-        )
-    else:
-        builder = builder.add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False
-        )
-    return builder.sign(ca_key, hashes.SHA256())
-
-
-def _pem(cert_or_key) -> bytes:
-    from cryptography.hazmat.primitives import serialization
-    if hasattr(cert_or_key, 'private_bytes'):
-        return cert_or_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.TraditionalOpenSSL,
-            serialization.NoEncryption(),
-        )
-    return cert_or_key.public_bytes(serialization.Encoding.PEM)
-
-
-@pytest.fixture(scope="module")
+@pytest.fixture(scope='module')
 def pki(tmp_path_factory):
-    """Generate a CA, server cert, and client cert in a temp directory."""
-    d = tmp_path_factory.mktemp('pki')
-    ca_key  = _gen_key()
-    ca_cert = _gen_ca_cert(ca_key)
-    srv_key  = _gen_key()
-    srv_cert = _gen_cert(srv_key, ca_key, ca_cert, 'localhost', is_server=True)
-    cli_key  = _gen_key()
-    cli_cert = _gen_cert(cli_key, ca_key, ca_cert, 'test-client')
-
-    (d / 'ca.pem').write_bytes(_pem(ca_cert))
-    (d / 'server.crt').write_bytes(_pem(srv_cert))
-    (d / 'server.key').write_bytes(_pem(srv_key))
-    (d / 'client.crt').write_bytes(_pem(cli_cert))
-    (d / 'client.key').write_bytes(_pem(cli_key))
-    return d
+    """Two directories, each with a CA and what it signed."""
+    recipe = re.search(r'### Generating a test CA.*?```bash\n(.*?)```',
+                       _GUIDE.read_text(), re.S)[1].replace('rsa:4096', 'rsa:2048')
+    dirs = [tmp_path_factory.mktemp(name) for name in ('ours', 'other')]
+    for d in dirs:
+        subprocess.run(['sh', '-e'], input=recipe, cwd=d, text=True, check=True,
+                       capture_output=True, timeout=30)
+    return dirs
 
 
-def _make_app() -> BlackBull:
+def _app():
     app = BlackBull()
 
-    @app.route(path='/secret')
-    async def secret():
-        return {'ok': True}
+    @app.route(path='/')
+    async def index():
+        return 'ok'
 
+    @app.raw_handler('raw', port=0, tls=True)
+    async def raw(reader, writer, ctx):
+        await reader.read(1024)
+        await writer.write(b'pong')
+
+    @app.raw_handler('clear', port=0)
+    async def clear(reader, writer, ctx):
+        await reader.read(1024)
+        await writer.write(b'pong')
+
+    app.add_extension(MQTTExtension(port=0, tls=True))
     return app
 
 
-def _run_mtls_server(app, certfile: str, keyfile: str, cafile: str):
+def _files(d):
+    return {'certfile': str(d / 'cert.pem'), 'keyfile': str(d / 'key.pem')}
+
+
+def _context(d):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
-    ctx.load_verify_locations(cafile=cafile)
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    asyncio.run(app.run())
+    ctx.load_cert_chain(*_files(d).values())
+    return ctx
 
 
-@pytest.fixture(scope="module")
-def mtls_server(pki):
-    """Spin up a TLS server that requires client certificates.
-
-    Uses ASGIServer directly so the SSL context can be overridden to
-    set ``verify_mode = CERT_REQUIRED`` before the worker forks.  The
-    older form mutated ``app.server.ssl_context``; the
-    ``app.server`` attribute no longer exists, so this fixture holds
-    the server reference itself.
-    """
-    import ssl as _ssl
-    from blackbull.server import ASGIServer
-
-    app = _make_app()
-    server = ASGIServer(
-        app,
-        certfile=str(pki / 'server.crt'),
-        keyfile=str(pki / 'server.key'),
-    )
-    server.open_socket(0)
-    ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(certfile=str(pki / 'server.crt'),
-                        keyfile=str(pki / 'server.key'))
-    ctx.load_verify_locations(cafile=str(pki / 'ca.pem'))
-    ctx.verify_mode = _ssl.CERT_REQUIRED
-    server.ssl_context = ctx
-
-    p = Process(target=lambda: asyncio.run(server.run()))
-    p.start()
+@asynccontextmanager
+async def _running(server):
+    server.open_socket()
+    task = asyncio.create_task(server.run())
     try:
-        server.wait_for_port(timeout=10.0)
-        yield {'app': app, 'pki': pki, 'port': server.port}
+        yield
     finally:
-        server.close()
-        p.terminate()
-        p.join(timeout=5)
+        await server.stop(drain_timeout=1.0)
+        await task
 
 
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_mtls_valid_client_cert(mtls_server):
-    pki = mtls_server['pki']
-    port = mtls_server['port']
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.load_verify_locations(cafile=str(pki / 'ca.pem'))
-    ctx.load_cert_chain(certfile=str(pki / 'client.crt'),
-                        keyfile=str(pki / 'client.key'))
-    ctx.check_hostname = False
-    async with httpx.AsyncClient(verify=ctx) as c:
-        r = await c.get(f'https://127.0.0.1:{port}/secret')
-    assert r.status_code == 200
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_mtls_no_client_cert_rejected(mtls_server):
-    pki = mtls_server['pki']
-    port = mtls_server['port']
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.load_verify_locations(cafile=str(pki / 'ca.pem'))
-    ctx.check_hostname = False
-    # No client cert loaded — server must reject the handshake
-    with pytest.raises(Exception):
-        async with httpx.AsyncClient(verify=ctx) as c:
-            await c.get(f'https://127.0.0.1:{port}/secret')
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_mtls_self_signed_client_cert_rejected(mtls_server, pki):
-    port = mtls_server['port']
-    # Generate a cert signed by a different (unknown) CA
-    rogue_ca_key  = _gen_key()
-    rogue_ca_cert = _gen_ca_cert(rogue_ca_key)
-    rogue_cli_key  = _gen_key()
-    rogue_cli_cert = _gen_cert(rogue_cli_key, rogue_ca_key, rogue_ca_cert, 'rogue')
-    import tempfile, os
-    with tempfile.NamedTemporaryFile(suffix='.crt', delete=False) as cf:
-        cf.write(_pem(rogue_cli_cert))
-        crt_path = cf.name
-    with tempfile.NamedTemporaryFile(suffix='.key', delete=False) as kf:
-        kf.write(_pem(rogue_cli_key))
-        key_path = kf.name
-    try:
+async def _ask(server, port, *, client=None, tls=True):
+    """The certificate *port* shows and what it answers, or ``None`` if refused."""
+    def ask():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.load_verify_locations(cafile=str(pki / 'ca.pem'))
-        ctx.load_cert_chain(certfile=crt_path, keyfile=key_path)
-        ctx.check_hostname = False
-        with pytest.raises(Exception):
-            async with httpx.AsyncClient(verify=ctx) as c:
-                await c.get(f'https://127.0.0.1:{port}/secret')
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        ctx.set_alpn_protocols(['http/1.1'])
+        if client is not None:
+            ctx.load_cert_chain(client / 'client.pem', client / 'client.key')
+        number = server.port if port == 'https' else server.protocol_ports[port]
+        with socket.create_connection(('127.0.0.1', number), timeout=5) as sock:
+            try:
+                if not tls:
+                    sock.sendall(b'ping')
+                    return sock.recv(1024)
+                with ctx.wrap_socket(sock) as wrapped:
+                    wrapped.sendall(_ASK[port])
+                    if not (answer := wrapped.recv(1024)):
+                        return None
+                    assert answer.startswith(_ANSWER[port])
+                    assert port == 'https' or wrapped.selected_alpn_protocol() is None
+                    return ssl.DER_cert_to_PEM_cert(wrapped.getpeercert(True))
+            except (ssl.SSLError, ConnectionError):
+                return None
+    return await asyncio.to_thread(ask)
+
+
+def _certificate(d):
+    pem = (d / 'cert.pem').read_text()
+    return pem[pem.index('-----BEGIN'):]
+
+
+@pytest.mark.parametrize('port', _ASK)
+@pytest.mark.parametrize('when', ['before binding', 'after binding', 'before a new certificate'])
+async def test_every_port_asks_for_the_client_certificate(pki, port, when):
+    ours, other = pki
+    server = Server(_app(), **_files(ours))
+    if when != 'before binding':
+        server.open_socket()
+    server.configure_mtls(str(ours / 'ca.pem'))
+    if when == 'before a new certificate':
+        server.make_ssl_context()
+    async with _running(server):
+        assert await _ask(server, port) is None
+        assert await _ask(server, port, client=other) is None
+        assert await _ask(server, port, client=ours) == _certificate(ours)
+
+
+@pytest.mark.parametrize('change', ['files', 'context'])
+@pytest.mark.parametrize('when', ['before binding', 'after binding', 'while running'])
+async def test_every_port_shows_the_new_certificate(pki, change, when):
+    ours, other = pki
+    server = Server(_app(), **_files(ours))
+
+    def replace():
+        if change == 'files':
+            server.certfile, server.keyfile = _files(other).values()
+            server.make_ssl_context()
+        else:
+            server.ssl_context = _context(other)
+
+    if when == 'after binding':
+        server.open_socket()
+    if when != 'while running':
+        replace()
+    async with _running(server):
+        if when == 'while running':
+            assert await _ask(server, 'raw') == _certificate(ours)
+            replace()
+        assert {await _ask(server, port) for port in _ASK} == {_certificate(other)}
+
+
+async def test_a_cleartext_port_stays_cleartext(pki):
+    app = BlackBull()
+
+    @app.raw_handler('clear', port=0)
+    async def clear(reader, writer, ctx):
+        await reader.read(1024)
+        await writer.write(b'pong')
+
+    server = Server(app)
+    server.open_socket()
+    server.ssl_context = _context(pki[0])
+    async with _running(server):
+        assert await _ask(server, 'clear', tls=False) == b'pong'
+        assert server.bound_listeners[0][0].tls is server.ssl_context
+
+
+async def test_a_stated_listener_keeps_what_it_states(pki):
+    server = Server(BlackBull(), listeners=[Listener(Tcp(0))])
+    server.open_socket()
+    server.ssl_context = _context(pki[0])
+    try:
+        assert server.bound_listeners[0][0].tls is None
     finally:
-        os.unlink(crt_path)
-        os.unlink(key_path)
+        server.close_socket()
+
+
+async def test_a_refused_client_certificate_is_logged(pki, caplog):
+    ours, other = pki
+    caplog.set_level(logging.INFO, logger='blackbull')
+    server = Server(_app(), **_files(ours))
+    server.configure_mtls(str(ours / 'ca.pem'))
+    async with _running(server):
+        await _ask(server, 'https')
+        await _ask(server, 'https', client=other)
+    refused = [r.getMessage() for r in caplog.records if 'client certificate' in r.getMessage()]
+    assert len(refused) == 2 and all('127.0.0.1' in line for line in refused)
+    assert 'did not return a certificate' in refused[0] and 'verify failed' in refused[1]
