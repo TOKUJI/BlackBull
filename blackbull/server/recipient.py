@@ -1088,6 +1088,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
 
     _MAX_MESSAGE_SIZE: int = 16 * 1024 * 1024
 
+    #: The peer's CLOSE has come: it sends nothing more.
+    close_received = False
+
     def __init__(self, reader: AbstractReader, writer: AbstractWriter, *,
                  require_masked: bool = True,
                  dispatcher: EventDispatcher | None = None,
@@ -1436,6 +1439,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
     async def _handle_control_frame(self, opcode, payload: bytes) -> bool:
         """Handle CLOSE/PING/PONG frame; returns True if the connection should close."""
         if opcode == WSOpcode.CLOSE:
+            self.close_received = True
             # RFC 6455 §5.5.1 — an endpoint that has not sent one MUST answer a
             # Close frame, echoing the peer's status code if present; on any
             # violation of the code or the reason text, send 1002 instead.

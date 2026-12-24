@@ -25,10 +25,10 @@ from ..protocol.rsock import (
     somaxconn, unix_accept_queue,
 )
 from .listener import HTTP, InheritedFd, Listener, Tcp, Unix
+from .closing import ClosingConnections, LingeringConnection
 from .conn_id import new_connection_id
 from .connection_actor import ConnectionActor
 from .drain import Drain
-from .connection_protocol import ConnectionProtocol
 from .sender import AsyncioWriter, TLSWriter
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
 from .cap_log import CapHitCounter, log_cap_hit
@@ -77,6 +77,10 @@ def _address_of(sock) -> Tcp | Unix:
     return Tcp(sockname[1])
 
 _CLEANUP_TIMEOUT = 8.0
+#: What a closing connection gets when ``BB_WRITE_TIMEOUT`` is off.
+_CLOSING_TIMEOUT = 30.0
+#: ``ClosingConnections`` bounds the end of a TLS connection, not the event loop.
+_UNBOUNDED_S = 86400.0
 #: The end of a drain kept for cutting what is left (at most half of it).
 _CUT_RESERVE = 0.5
 
@@ -371,10 +375,8 @@ class _ConnectionAdmission:
         self._occupied = 0
         #: Not reset by close(): transport releases arrive after it.
         self._held: set[asyncio.BaseProtocol] = set()
-        self._closing: dict[asyncio.BaseProtocol, float] = {}
-        self._close_timer: asyncio.TimerHandle | None = None
-        self._watch_closures = False
-        self._closing_timeout = _CLEANUP_TIMEOUT
+        self._closings: ClosingConnections | None = None
+        self._stopped = False
         self._all_released: asyncio.Future | None = None
         self._paused = False
         self._connecting: set[asyncio.Task] = set()
@@ -383,7 +385,7 @@ class _ConnectionAdmission:
 
     def arm(self, entries, max_connections: int, backlog: int,
             handshake_timeout: float | None = None, *,
-            closing_timeout: float = _CLEANUP_TIMEOUT,
+            closing_timeout: float = _CLOSING_TIMEOUT,
             preserve_listener: bool = False, deferred=()) -> list[_Listening]:
         """Start accepting on each ``((factory, ssl_context), sock)``.
 
@@ -393,13 +395,13 @@ class _ConnectionAdmission:
         self.close()
         self._loop = asyncio.get_running_loop()
         self._handshake_timeout = handshake_timeout
-        self._closing_timeout = closing_timeout
-        self._watch_closures = True
+        self._stopped = False
+        self._closings = ClosingConnections(
+            self._loop, closing_timeout, lambda: self._paused or self._stopped)
         self._service_limit = max_connections
         self._limit = (max_connections + _CLOSING_RESERVE
                        if max_connections else 0)
         self._paused = self._full()
-        self._schedule_closures()
         listening: list[_Listening] = []
         try:
             for (factory, ssl_context), sock in entries:
@@ -465,7 +467,7 @@ class _ConnectionAdmission:
                 lambda: protocol, conn, ssl=ssl_context,
                 ssl_handshake_timeout=(self._handshake_timeout
                                        if ssl_context is not None else None),
-                ssl_shutdown_timeout=(self._closing_timeout
+                ssl_shutdown_timeout=(_UNBOUNDED_S
                                       if ssl_context is not None else None))
         except Exception as exc:
             self._abandon(task, conn, protocol)
@@ -529,31 +531,9 @@ class _ConnectionAdmission:
             if self._paused:
                 self._resume_if_room()
 
-    def watch_close(self, protocol: asyncio.BaseProtocol) -> None:
-        if (not self._watch_closures
-                or protocol not in self._held
-                or protocol in self._closing):
-            return
-        self._closing[protocol] = self._loop.time() + self._closing_timeout
-        self._schedule_closures()
-
-    def _schedule_closures(self) -> None:
-        if self._closing and self._close_timer is None:
-            delay = max(0, min(self._closing.values()) - self._loop.time())
-            self._close_timer = self._loop.call_later(delay, self._expire_closures)
-
-    def _expire_closures(self) -> None:
-        self._close_timer = None
-        now = self._loop.time()
-        for protocol, deadline in list(self._closing.items()):
-            if deadline <= now:
-                del self._closing[protocol]
-                if protocol.transport is not None:
-                    protocol.transport.abort()
-        self._schedule_closures()
-
     def hold(self, protocol):
         protocol.admission = self
+        protocol.closings = self._closings
         protocol.service_state = 'preparing'
         self._held.add(protocol)
         self._occupied += 1
@@ -572,8 +552,8 @@ class _ConnectionAdmission:
             held.remove(protocol)
         except KeyError:
             return
-        if self._closing:
-            self._closing.pop(protocol, None)
+        if protocol.closings is not None:       # not self's: arm() replaces them
+            protocol.closings.discard(protocol)
         if protocol.service_state == 'preparing':
             self._occupied -= 1
         if self._paused:
@@ -607,10 +587,7 @@ class _ConnectionAdmission:
         self._limit = 0
         self._service_limit = 0
         self._paused = False
-        self._watch_closures = False
-        if self._close_timer is not None:
-            self._close_timer.cancel()
-            self._close_timer = None
+        self._stopped = True
         self._cap_hits.flush(protocol='tcp')
         connecting = [task for task in self._connecting if not task.done()]
         for task in connecting:
@@ -755,7 +732,7 @@ def _fit_to_open_descriptors(cap: int) -> int:
     return max(1, min(cap, soft - open_now - _CLOSING_RESERVE - _APPLICATION_SPARE))
 
 
-class _ServedConnection(ConnectionProtocol):
+class _ServedConnection(LingeringConnection):
     """The protocol a ``Server`` accepts with; ``served`` is (server, binding, write timeout)."""
 
     admission: _ConnectionAdmission
@@ -767,32 +744,21 @@ class _ServedConnection(ConnectionProtocol):
         try:
             if not admission.admit(self):
                 return
+            self.connection_id = new_connection_id()
             try:
                 await server._serve_connection(
                     self.reader,
                     (TLSWriter if self.tls else AsyncioWriter)(
                         self, write_timeout=write_timeout),
-                    self.transport, bound_binding=bound_binding,
+                    self.transport, self.connection_id, bound_binding=bound_binding,
                 )
             finally:
                 admission.finish(self)
         finally:
             try:
-                # A bare close would RST away the response a peer that is
-                # still sending has not read yet.
-                if not self._linger_decided:
-                    await self.linger_close()
+                self.close()
             finally:
                 self._end()
-
-    def close(self) -> None:
-        transport = self.transport
-        if transport is None:
-            return
-        transport.close()
-        # TLS bounds its own shutdown. A stalled cleartext flush can outlive service.
-        if not self.tls and transport.get_write_buffer_size():
-            self.admission.watch_close(self)
 
     def connection_lost(self, exc):
         try:
@@ -1014,7 +980,7 @@ class Server:
         return partial(_ServedConnection,
                        (self, bound_binding, get_settings().write_timeout))
 
-    async def _serve_connection(self, reader, writer, transport, *,
+    async def _serve_connection(self, reader, writer, transport, connection_id: str, *,
                                 bound_binding=None):
         """Run one ``ConnectionActor``.
 
@@ -1057,7 +1023,7 @@ class Server:
             stream_queue_depth=self._stream_queue_depth,
             ws_queue_depth=self._ws_queue_depth,
             bound_binding=bound_binding,
-            connection_id=new_connection_id(),
+            connection_id=connection_id,
         )
         await actor.run()
 
@@ -1377,7 +1343,7 @@ class Server:
         self._running_servers = self._admission.arm(
             listening, self._max_connections, backlog or settings.socket_backlog,
             settings.header_deadline,
-            closing_timeout=settings.write_timeout or _CLEANUP_TIMEOUT,
+            closing_timeout=settings.write_timeout or _CLOSING_TIMEOUT,
             preserve_listener=preserve_listener, deferred=deferred)
         logger.info('connection_limits: service=%d held=%d reserve=%d',
                     self._admission.service_limit, self._admission.held_limit,

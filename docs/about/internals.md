@@ -145,18 +145,27 @@ more bytes. A reader waiting for a peer-selected large frame must not
 deadlock against its own high-water mark. Slice HTTP bodies before reading;
 a declared chunk size must not select an unbounded allocation.
 
-### Rejecting requires lingering
+### Closing delivers what was written
 
-Closing with unread socket bytes can reset the connection and discard a
-written refusal. `ConnectionProtocol.linger_close` discards remaining input
-within byte and time bounds. Keep both: one bounds work, the other prevents
-a refused peer from retaining the connection. Delivery stays best-effort
-when the peer does not read. A response sent before its request body ended
-is followed by reading up to 256 KiB of that body within
-`BB_KEEP_ALIVE_TIMEOUT`, which keeps the connection (on HTTP/2, the stream). A body that read cannot
-settle makes the response say `Connection: close`; the request still arriving
-then makes the close linger even when nothing is buffered. An HTTP/2
-connection this side ends always lingers: frames may be in flight.
+`LingeringConnection.close` ends the output; `ClosingConnections` then keeps
+three rules, over TLS and cleartext alike:
+
+- What was written reaches a peer that keeps taking `FLOOR_OCTETS` in every
+  `BB_WRITE_TIMEOUT`.
+- The descriptor is freed in bounded time whatever the peer does.
+- A connection whose peer has everything delays neither `stop()` nor a paused
+  accept. Over TLS only Linux tells (`TCP_INFO`); elsewhere they wait for the
+  peer's `close_notify` as well.
+
+Input that meets a closed socket resets the connection, and the peer can lose
+what it has not read. So a peer that may still be sending is read off first:
+`reader.peer_sending` says so, and is set before the close wherever this side
+ends first. Never call `transport.close()` or `abort()` around this.
+
+A response sent before its request body ended is followed by reading up to
+256 KiB of that body within `BB_KEEP_ALIVE_TIMEOUT`, which keeps the connection
+(on HTTP/2, the stream). A body that read cannot settle makes the response say
+`Connection: close`, and the connection then ends as above.
 
 ### Connection admission
 
@@ -169,8 +178,7 @@ If the descriptor closes first, the service slot remains until its actor ends.
 Repeated notifications do not release either slot twice.
 
 Preparation and service share the service slot, so accepting pauses before
-admission could exceed the cap. Its timer bounds pending plain-text output.
-TLS shutdown uses the event loop's timeout. See
+admission could exceed the cap. See
 [connection limits](../deployment/workers.md#connection-limits) for the
 effective limits, deadlines and log records.
 

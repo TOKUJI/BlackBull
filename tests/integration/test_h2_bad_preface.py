@@ -59,6 +59,7 @@ async def test_a_stalled_preface_meets_the_header_timeout(monkeypatch, caplog, t
         w = await server.wire(alpn=['h2'])
         await w.send((_FIRST_LINE + b'\r\nSM\r\n\r\n')[:sent])
         await w.recv_all()
+        await w.aclose()
         async with asyncio.timeout(5):
             while server.server.held_connections:
                 await asyncio.sleep(0.001)

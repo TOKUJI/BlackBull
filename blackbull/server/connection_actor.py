@@ -196,6 +196,7 @@ class ConnectionActor(Actor):
         # identifies the protocol, so skip detection and the deadline machinery
         # entirely — the handler owns the connection lifetime and the raw reader.
         if self._bound_binding is not None:
+            self._reader.peer_sending = True        # for all the server can tell
             await self._bound_binding.serve(self._make_conn(self._reader, dl))
             return
 

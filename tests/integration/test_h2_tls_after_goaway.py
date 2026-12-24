@@ -10,7 +10,7 @@ import pytest
 
 from blackbull import BlackBull
 
-from tests.harness import served
+from tests.harness import read_h2_frame, served
 
 _PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
 _SETTINGS = b'\x00\x00\x00\x04\x00\x00\x00\x00\x00'
@@ -24,9 +24,9 @@ _GOAWAY = 7
 async def test_frames_after_goaway_over_tls_are_not_logged_as_failure(caplog):
     caplog.set_level(logging.DEBUG, logger='blackbull')
     async with served(BlackBull(), tls=True) as server:
-        w = await server.lazy_tls_wire(alpn=['h2'])
+        w = await server.lazy_wire(alpn=['h2'])
         await w.send(_PREFACE + _SETTINGS + _DATA_ON_STREAM_0)
-        while (await w.read_h2_frame())[0] != _GOAWAY:
+        while (await read_h2_frame(w))[0] != _GOAWAY:
             pass
         await w.send(_PING)
         assert await w.closed()
