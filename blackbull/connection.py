@@ -12,7 +12,7 @@ from .headers import Headers
 from .validation import _bind_model
 from .native import NativeResponse, NativeWSMessage, raw_receive
 from .protocol.field_grammar import host_field_value, media_type, normalized_fields
-from .request import (read_body, stream_body, cookies_from_headers,
+from .request import (collect_body, stream_body, cookies_from_headers,
                       ClientDisconnected, _json_or_none)
 
 _T = TypeVar('_T')
@@ -228,7 +228,8 @@ class Connection:
 
     # -- internal (not part of the ASGI scope; excluded from equality) -----
     _asterisk_form: bool = field(default=False, repr=False)
-    _body: bytes | None = field(default=None, compare=False, repr=False)
+    # A list while [`body`][] is reading: what has arrived so far.
+    _body: bytes | list[bytes] | None = field(default=None, compare=False, repr=False)
     _body_read: bool = field(default=False, compare=False, repr=False)
     _cookies: dict[str, str] | None = field(default=None, compare=False, repr=False)
     # Lazily-parsed query caches, mirroring ``cookies``. ``_query_list`` holds
@@ -397,20 +398,26 @@ class Connection:
     async def body(self) -> bytes:
         """Return the complete request body, draining ``receive`` at most once.
 
-        Repeated calls (and [`json`][] / [`text`][]) return the cached
-        bytes. A mid-body disconnect raises [`ClientDisconnected`][]. Raises
-        ``RuntimeError`` if [`stream`][] already consumed the body — the
-        channel is a single drain, so there is nothing left to buffer.
+        Every call (and [`json`][] / [`text`][]) returns all of it: a later
+        one, one made while another reads, and one made after another was
+        cancelled. A mid-body disconnect raises [`ClientDisconnected`][],
+        each time. Raises ``RuntimeError`` if [`stream`][] already consumed
+        the body — the channel is a single drain, so there is nothing left to
+        buffer.
         """
-        if not self._body_read:
-            self._body = await read_body(self._receive)
+        body = self._body
+        if body is None:
+            if self._body_read:
+                raise RuntimeError(
+                    'Connection.body() unavailable: stream() has already consumed '
+                    'the request body incrementally.')
             self._body_read = True
-        elif self._body is None:
-            # _body_read set with no cached bytes ⇒ stream() drained the channel.
-            raise RuntimeError(
-                'Connection.body() unavailable: stream() has already consumed '
-                'the request body incrementally.')
-        return self._body
+            body = self._body = []
+        if isinstance(body, list):
+            await collect_body(self._receive, body)
+            if self._body is body:      # the first of the calls that shared it
+                self._body = body[0] if len(body) == 1 else b''.join(body)
+        return self._body  # type: ignore[return-value]
 
     async def stream(self) -> AsyncIterator[bytes]:
         """Yield body chunks once; mutually exclusive with body/json/text buffering.
@@ -421,8 +428,6 @@ class Connection:
             raise RuntimeError(
                 'Connection.stream() cannot run after body()/json()/text() '
                 'has already drained (and buffered) the request body.')
-        # Mark drained up front so a later body() call fails fast rather than
-        # re-reading an exhausted channel and returning b''.
         self._body_read = True
         async for chunk in stream_body(self._receive):
             yield chunk
@@ -434,8 +439,7 @@ class Connection:
         return self._buffered_chunks()
 
     async def _buffered_chunks(self) -> AsyncIterator[bytes]:
-        data = self._body
-        assert data is not None
+        data = await self.body()
         block = 256 << 10
         for offset in range(0, len(data), block):
             yield data[offset:offset + block]

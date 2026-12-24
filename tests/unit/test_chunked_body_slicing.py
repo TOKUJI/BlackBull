@@ -115,7 +115,7 @@ async def test_the_chunk_terminator_is_still_verified_across_slices():
 
     with pytest.raises(HTTPException):
         await _drain_body(r)
-    assert r.framing_broken, (
+    assert r.must_close, (
         'a bad chunk terminator must desync the stream so the connection '
         'closes instead of keep-aliving'
     )
@@ -130,7 +130,7 @@ async def test_framing_continues_after_a_sliced_chunk():
     r = _recipient(src)
 
     assert await _drain_body(r) == first + b'end'
-    assert not r.framing_broken
+    assert not r.must_close
 
 
 @pytest.mark.asyncio

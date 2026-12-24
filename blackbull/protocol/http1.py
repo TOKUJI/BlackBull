@@ -442,10 +442,12 @@ class ChunkedDecoder:
     *wait* runs each read as ``await wait(read, payload)``, where *payload* is
     whether the read returns body octets; a role bounds and meters reads there.
     Lines are bounded by *line_max*; the trailer section, when *trailer_max*,
-    by that total.  EOF part-way raises ``EOFError``.
+    by that total.  EOF part-way raises ``EOFError``.  A call that is cancelled
+    loses nothing: the next one goes on where it stopped.
     """
 
-    __slots__ = ('_reader', '_wait', '_line_max', '_trailer_max', '_slice', '_remaining')
+    __slots__ = ('_reader', '_wait', '_line_max', '_trailer_max', '_slice', '_remaining',
+                 '_owes_crlf', '_trailer_len')
 
     def __init__(self, reader, wait, *, line_max: int, slice_max: int,
                  trailer_max: int = 0) -> None:
@@ -455,24 +457,29 @@ class ChunkedDecoder:
         self._trailer_max = trailer_max
         self._slice = max(slice_max, 1)
         self._remaining = 0
+        self._owes_crlf = False     # the data of a chunk was read, not yet its end
+        self._trailer_len: int | None = None    # octets read of it, once it began
 
+    # Each step records what it read before the next one waits.
     async def next(self) -> bytes | None:
         """The next data slice, or ``None`` after the trailer section."""
+        if self._owes_crlf:
+            # Exactly CRLF: reading until one would swallow spill (SMUG-CHUNK-SPILL).
+            if await self._wait(self._reader.readexactly(2), False) != _CRLF:
+                raise MessageError('chunk-data not CRLF-terminated')
+            self._owes_crlf = False
         if not self._remaining:
-            size = _chunk_size(await self._line())
-            if size == 0:
+            if self._trailer_len is None:
+                self._remaining = _chunk_size(await self._line())
+            if not self._remaining:
                 await self._trailer_section()
                 return None
-            self._remaining = size
         data = await self._wait(
             self._reader.read(min(self._remaining, self._slice)), True)
         if not data:
             raise EOFError('connection closed mid-chunk')
         self._remaining -= len(data)
-        if not self._remaining:
-            # Exactly CRLF: reading until one would swallow spill (SMUG-CHUNK-SPILL).
-            if await self._wait(self._reader.readexactly(2), False) != _CRLF:
-                raise MessageError('chunk-data not CRLF-terminated')
+        self._owes_crlf = not self._remaining
         return data
 
     async def _line(self) -> bytes:
@@ -492,11 +499,11 @@ class ChunkedDecoder:
         return line
 
     async def _trailer_section(self) -> None:
-        total = 0
+        total = self._trailer_len = self._trailer_len or 0
         while (line := await self._line()) != _CRLF:
             if not line.endswith(_CRLF):
                 raise MessageError(f'trailer line not CRLF-terminated: {line[-8:]!r}')
-            total += len(line)
+            total = self._trailer_len = total + len(line)
             if self._trailer_max and total > self._trailer_max:
                 raise FieldsTooLarge('trailer section exceeds its limit',
                                      total, self._trailer_max, section=True)

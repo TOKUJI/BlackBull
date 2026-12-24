@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 from blackbull.server.sender import WebSocketSender, AsyncioWriter, AbstractWriter
 from blackbull.server.recipient import (WebSocketRecipient, AbstractReader, ProtocolError)
 from blackbull.server.ws_codec import (
-    encode_frame, encode_frame_header, read_frame, read_payload,
+    encode_frame, encode_frame_header, read_extended_length, read_frame, read_payload,
     FramePayloadTooLarge, InvalidFrameLength, WSOpcode)
 
 
@@ -1026,11 +1026,15 @@ class TestFrameLengthFormat:
 
     @staticmethod
     async def _payload_reader(frame: bytes) -> _FakeReader:
-        """A reader positioned where ``read_payload`` starts: the caller has
-        already consumed the two-byte frame header."""
+        """A reader positioned after the two-byte frame header."""
         reader = _FakeReader(frame)
         await reader.readexactly(2)
         return reader
+
+    @staticmethod
+    async def _read_payload(reader, max_length):
+        length = await read_extended_length(reader, 127)
+        return await read_payload(reader, True, length, max_length=max_length)
 
     @pytest.mark.parametrize('declared', [0, 1, 125])
     @pytest.mark.asyncio
@@ -1079,7 +1083,7 @@ class TestFrameLengthFormat:
         reader = await self._payload_reader(self._frame(127, 1 << 63))
 
         with pytest.raises(InvalidFrameLength):
-            await read_payload(reader, True, 127, max_length=None)
+            await self._read_payload(reader, max_length=None)
 
     @pytest.mark.asyncio
     async def test_format_is_judged_before_the_size_cap(self):
@@ -1088,7 +1092,7 @@ class TestFrameLengthFormat:
         reader = await self._payload_reader(self._frame(127, 1))
 
         with pytest.raises(InvalidFrameLength):
-            await read_payload(reader, True, 127, max_length=0)
+            await self._read_payload(reader, max_length=0)
 
     @pytest.mark.asyncio
     async def test_largest_legal_64bit_length_fails_only_on_the_cap(self):
@@ -1097,7 +1101,7 @@ class TestFrameLengthFormat:
         reader = await self._payload_reader(self._frame(127, 2**63 - 1))
 
         with pytest.raises(FramePayloadTooLarge) as exc:
-            await read_payload(reader, True, 127, max_length=64 * 1024)
+            await self._read_payload(reader, max_length=64 * 1024)
 
         assert exc.value.declared == 2**63 - 1
 

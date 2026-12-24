@@ -110,7 +110,7 @@ def encode_frame(payload: bytes, opcode: WSOpcode | int = WSOpcode.TEXT,
     return header + mask_key + _mask(mask_key, payload, length)
 
 
-def _mask(key: bytes, data: bytes, length: int) -> bytes:
+def _mask(key: bytes, data: bytes | memoryview, length: int) -> bytes:
     """XOR the *length* bytes of *data* with the repeated 4-byte *key*; masks
     and unmasks (RFC 6455 §5.3)."""
     extended = key * ((length + 3) // 4)
@@ -155,7 +155,7 @@ class FramePayloadTooLarge(Exception):
 
 
 class InvalidFrameLength(Exception):
-    """Raised by [`read_payload`][] when the length field breaks RFC 6455 §5.2.
+    """Raised by [`read_extended_length`][] when the length field breaks RFC 6455 §5.2.
 
     Two rules, both about the *encoding* rather than the size: the 16-bit and
     64-bit forms carry only values that do not fit the shorter form, and the
@@ -196,7 +196,7 @@ class MessageTooLarge(Exception):
         self.maximum = maximum
 
 
-async def _read_extended_length(reader, code: int) -> int:
+async def read_extended_length(reader, code: int) -> int:
     """Read and validate an extended payload-length field (RFC 6455 §5.2).
 
     *code* is the 7-bit wire indicator: 126 selects the 16-bit form, 127 the
@@ -213,34 +213,25 @@ async def _read_extended_length(reader, code: int) -> int:
 async def read_payload(
     reader, masked: bool, length: int, *, max_length: int | None = None,
 ) -> bytes:
-    """Read the payload of a WebSocket frame from *reader*.
+    """Read the *length* octets of a WebSocket frame's payload from *reader*.
 
+    *length* is the size itself: a header's 126 or 127 goes through
+    [`read_extended_length`][] first.
     If *masked* is True, also read the 4-byte mask and unmask the payload.
     Raises ``asyncio.IncompleteReadError`` on EOF.
 
-    When *max_length* is set and the declared payload size — resolved
-    from the 16-bit or 64-bit extended-length field per RFC 6455
-    §5.2 — exceeds it, raises [`FramePayloadTooLarge`][] *before*
+    A *length* over *max_length* raises [`FramePayloadTooLarge`][] *before*
     reading any body bytes off the wire.  Defends against
     post-handshake OOM where the peer advertises a 2**63 - 1 payload
     and the server tries to buffer it.
-
-    A length field that breaks §5.2 raises [`InvalidFrameLength`][]
-    instead, judged the same way: before the size cap and before any
-    body byte, so an unreadable encoding cannot be made legal by
-    staying under a cap.
     """
-    if length in (126, 127):
-        length = await _read_extended_length(reader, length)
-
     if max_length is not None and length > max_length:
         raise FramePayloadTooLarge(length, max_length)
 
     if not masked:
         return await reader.readexactly(length)
-
-    mask = await reader.readexactly(4)
-    return _mask(mask, await reader.readexactly(length), length)
+    data = memoryview(await reader.readexactly(4 + length))
+    return _mask(bytes(data[:4]), data[4:], length)
 
 
 async def read_frame(reader) -> tuple[int, bytes]:
@@ -250,5 +241,6 @@ async def read_frame(reader) -> tuple[int, bytes]:
     Raises ``asyncio.IncompleteReadError`` on EOF.
     """
     h = await read_frame_header(reader)
-    payload = await read_payload(reader, h.masked, h.length)
+    length = h.length if h.length < 126 else await read_extended_length(reader, h.length)
+    payload = await read_payload(reader, h.masked, length)
     return h.opcode, payload
