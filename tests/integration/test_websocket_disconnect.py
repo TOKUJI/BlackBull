@@ -512,6 +512,26 @@ def test_no_pong_is_needed(http2, client, settings):
     asyncio.run(main())
 
 
+@HTTP2
+def test_a_client_is_not_asked_before_the_handshake_is_answered(http2, settings):
+    settings(BB_WS_IDLE_TIMEOUT=0.1, BB_WS_PONG_TIMEOUT=0.1)
+
+    async def main():
+        app = BlackBull()
+
+        @app.route(path='/ws', scheme=Scheme.websocket)
+        async def slow(ws: WebSocket):
+            await asyncio.sleep(0.5)
+            await ws.accept()
+            await ws.send('open')
+
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            assert await ws.recv() == (1, b'open')
+
+    asyncio.run(main())
+
+
 @LOOPS
 @HTTP2
 @pytest.mark.parametrize('depth', [0, 8])
@@ -604,6 +624,33 @@ def test_a_socket_used_after_its_handler_keeps_nothing(http2, listener, late, ca
             gc.collect()
             assert not [o for o in gc.get_objects() if isinstance(o, WebSocketRecipient)]
         assert results == [WebSocketDisconnect] * 5
+
+    asyncio.run(main())
+
+
+@HTTP2
+def test_a_connection_is_freed_without_the_garbage_collector(http2, caplog):
+    caplog.set_level(logging.INFO, 'blackbull')     # a DEBUG record keeps the connection
+
+    async def echo(ws):
+        async for message in ws:
+            await ws.send(message)
+
+    async def main():
+        app, ends = _app(echo)
+        async with served(app) as server:
+            gc.collect()
+            gc.disable()
+            try:
+                ws = await server.websocket(http2=http2)
+                await ws.send(1, b'hi')
+                await ws.recv()
+                await ws.leave('eof')
+                await ends.next()
+                await asyncio.sleep(2 * TICK)
+                assert not [o for o in gc.get_objects() if isinstance(o, WebSocketRecipient)]
+            finally:
+                gc.enable()
 
     asyncio.run(main())
 
