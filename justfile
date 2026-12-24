@@ -33,6 +33,10 @@ docs:
 docs-build:
     DISABLE_MKDOCS_2_WARNING=true uv run mkdocs build --strict
 
+# Move changelog.d/ into CHANGELOG.md as VERSION's section, for its release commit
+changelog version:
+    uvx towncrier@26.9.0 build --yes --version "{{version}}"
+
 # Run the pinned HTTP/1.1 probe in native, compatibility, or both lanes
 http11probe lane='both':
     scripts/run-http11probe.sh --lane "{{lane}}"

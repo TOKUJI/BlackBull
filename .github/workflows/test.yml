@@ -48,6 +48,11 @@ on:
     - cron: '0 5 * * 6'
   workflow_dispatch:
 
+# A new push to a pull request replaces its run; other runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

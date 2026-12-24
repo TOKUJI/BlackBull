@@ -27,47 +27,9 @@ metadata; reinstall an editable checkout after changing that version.
 
 ## [Unreleased]
 
-### Changed
+Each change is a file in [`changelog.d/`](changelog.d/) until its release.
 
-- A configuration mistake gives a warning: a `BB_*` value replaced by its
-  default, an unrecognised boolean, an unknown section or key in `--config`,
-  and `BLACKBULL_PORT`, `BLACKBULL_UNIX_PATH` or `BLACKBULL_RELOAD` set for the
-  CLI, which does not read them. The values used do not change (BLA-814).
-- `run()` takes `workers`, `max_connections`, `stream_queue_depth` and
-  `ws_queue_depth` from their `BB_*` variable, then `.env`, before
-  `AppConfig`, as it does for the port and the certificate. `AppConfig` won
-  before and `.env` was not read for them. If both are set, unset the variable
-  or pass the value to `run()` to keep the old result. The startup log names
-  the source of these four too (BLA-815).
-
-### Fixed
-
-- HTTP/2 and WebSocket frame limits now give the first counted frame a full
-  `BB_FRAME_RATE_WINDOW`, even just after system startup.
-- A `StreamingResponse`, `EventSourceResponse` or gRPC server stream that is
-  waiting ends when its client leaves; before, only a write or an HTTP/2
-  reset noticed. Under `ASGIApp`, `receive()`
-  reports it on HTTP/1.1 too. On HTTP/1.1 without TLS this can take about a
-  minute and needs Linux, so that a client that only closed its sending side
-  still gets the whole response (BLA-810).
-- A connection without TLS that the server closes with data still unsent is
-  dropped `BB_WRITE_TIMEOUT` later, even if the client is still reading. An
-  HTTP/2 client that stopped reading held its slot in `BB_MAX_CONNECTIONS` for
-  as long as it stayed, and an HTTP/1.1 keep-alive client had
-  `BB_KEEP_ALIVE_TIMEOUT` longer (BLA-836).
-- An HTTP/2 client that stops partway through the 24-byte preface string is
-  closed after `BB_HEADER_TIMEOUT`. Once it had sent the first line, nothing
-  ended the connection (BLA-834).
-- A list `Header()` parameter reads a value with an unclosed quoted string in
-  linear time. The string runs to the end of the value; before, commas inside it
-  split it (BLA-822).
-- A handler that fails after starting a response, before any of it is sent, is
-  answered with the error response alone. On HTTP/1.1 the client got both and
-  took the second for the answer to its next request; on HTTP/2 the stream was
-  reset (BLA-821).
-  reset noticed. Under `ASGIApp`, `receive()` reports it on HTTP/1.1 too.
-  Without TLS this can take about a minute and needs Linux, so that a client
-  that only closed its sending side still gets the whole stream (BLA-810).
+<!-- towncrier release notes start -->
 
 ## [0.86.1] — 2026-12-22
 
