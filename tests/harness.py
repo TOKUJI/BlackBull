@@ -153,7 +153,8 @@ class LazyWire:
                     return await self._flush()
                 except ssl.SSLWantReadError:
                     await self._flush()
-                    await self._fill(65536)
+                    if not await self._fill(65536):
+                        self._incoming.write_eof()
 
     async def _flush(self) -> None:
         await asyncio.get_running_loop().sock_sendall(self._sock, self._outgoing.read())

@@ -151,7 +151,8 @@ async def test_every_port_shows_the_new_certificate(pki, change, when):
         assert {await _ask(served, port) for port in _ASK} == {_certificate(other)}
 
 
-@pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
+@pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3],
+                         ids=['TLSv1.2', 'TLSv1.3'])
 @pytest.mark.parametrize('context', ['built', 'given'])
 async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, context):
     ours, _ = pki
@@ -165,6 +166,7 @@ async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, c
         earlier = await _connect(served, 'https', before)
         server.configure_mtls(str(ours / 'ca.pem'))
         assert await _connect(served, 'https', before, earlier.tls.session) is None
+        assert served.lazy_wires[-1].tls.session_reused
         first = await _connect(served, 'https', certified)
         again = await _connect(served, 'https', certified, first.tls.session)
         assert again.tls.session_reused

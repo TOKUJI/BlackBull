@@ -872,7 +872,7 @@ class Server:
         with ``tls=True``, for which certfile and keyfile make one without ALPN.
 
         Assigning it changes them all at any time, for the connections that
-        follow; the raw ports then offer its ALPN protocols too.  A listener the
+        follow; the raw ports then accept its ALPN protocols too.  A listener the
         caller stated keeps its own.
         """
         return self._ssl_context
