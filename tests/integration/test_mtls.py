@@ -6,10 +6,8 @@ import asyncio
 import logging
 import re
 import shutil
-import socket
 import ssl
 import subprocess
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -17,6 +15,7 @@ import pytest
 from blackbull import BlackBull, Listener, Tcp
 from blackbull.mqtt import MQTTExtension
 from blackbull.server import Server
+from tests.harness import running
 
 pytestmark = [
     pytest.mark.asyncio, pytest.mark.integration,
@@ -75,17 +74,6 @@ def _context(d):
     return ctx
 
 
-@asynccontextmanager
-async def _running(server):
-    server.open_socket()
-    task = asyncio.create_task(server.run())
-    try:
-        yield
-    finally:
-        await server.stop(drain_timeout=1.0)
-        await task
-
-
 def _client(certificate=None):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
@@ -95,26 +83,24 @@ def _client(certificate=None):
     return ctx
 
 
-async def _ask(server, port, *, client=None, tls=True):
+async def _connect(served, port, client=None, session=None):
+    """A connection *port* has answered on, or ``None`` if it refused the client."""
+    server = served.server
+    number = server.port if port == 'https' else server.protocol_ports[port]
+    try:
+        wire = await served.lazy_wire(port=number, tls=client or _client(), session=session)
+        await wire.send(_ASK[port])
+        assert await wire.readexactly(len(_ANSWER[port])) == _ANSWER[port]
+    except (ssl.SSLError, ConnectionError, asyncio.IncompleteReadError):
+        return None
+    assert port == 'https' or wire.tls.selected_alpn_protocol() is None
+    return wire
+
+
+async def _ask(served, port, client=None):
     """The certificate *port* shows, or ``None`` if it refuses the client."""
-    def ask():
-        ctx = _client(client)
-        number = server.port if port == 'https' else server.protocol_ports[port]
-        with socket.create_connection(('127.0.0.1', number), timeout=5) as sock:
-            try:
-                if not tls:
-                    sock.sendall(b'ping')
-                    return sock.recv(1024)
-                with ctx.wrap_socket(sock) as wrapped:
-                    wrapped.sendall(_ASK[port])
-                    if not (answer := wrapped.recv(1024)):
-                        return None
-                    assert answer.startswith(_ANSWER[port])
-                    assert port == 'https' or wrapped.selected_alpn_protocol() is None
-                    return ssl.DER_cert_to_PEM_cert(wrapped.getpeercert(True))
-            except (ssl.SSLError, ConnectionError):
-                return None
-    return await asyncio.to_thread(ask)
+    wire = await _connect(served, port, client)
+    return wire and ssl.DER_cert_to_PEM_cert(wire.tls.getpeercert(True))
 
 
 def _certificate(d):
@@ -135,10 +121,10 @@ async def test_every_port_asks_for_the_client_certificate(pki, port, when):
         server.make_ssl_context()
     if when == 'before a new context':
         server.ssl_context = _context(ours)
-    async with _running(server):
-        assert await _ask(server, port) is None
-        assert await _ask(server, port, client=other) is None
-        assert await _ask(server, port, client=ours) == _certificate(ours)
+    async with running(server) as served:
+        assert await _ask(served, port) is None
+        assert await _ask(served, port, _client(other)) is None
+        assert await _ask(served, port, _client(ours)) == _certificate(ours)
 
 
 @pytest.mark.parametrize('change', ['files', 'context'])
@@ -158,11 +144,11 @@ async def test_every_port_shows_the_new_certificate(pki, change, when):
         server.open_socket()
     if when != 'while running':
         replace()
-    async with _running(server):
+    async with running(server) as served:
         if when == 'while running':
-            assert await _ask(server, 'raw') == _certificate(ours)
+            assert await _ask(served, 'raw') == _certificate(ours)
             replace()
-        assert {await _ask(server, port) for port in _ASK} == {_certificate(other)}
+        assert {await _ask(served, port) for port in _ASK} == {_certificate(other)}
 
 
 @pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
@@ -175,25 +161,13 @@ async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, c
     for ctx in before, certified:
         ctx.minimum_version = ctx.maximum_version = version
 
-    def ask(ctx, session=None):
-        with socket.create_connection(('127.0.0.1', server.port), timeout=5) as sock:
-            try:
-                with ctx.wrap_socket(sock, session=session) as wrapped:
-                    wrapped.sendall(_ASK['https'])
-                    return wrapped.recv(12), wrapped.session
-            except (ssl.SSLError, ConnectionError):
-                return b'', None
-
-    async with _running(server):
-        answer, session = await asyncio.to_thread(ask, before)
-        assert answer == _ANSWER['https']
+    async with running(server) as served:
+        earlier = await _connect(served, 'https', before)
         server.configure_mtls(str(ours / 'ca.pem'))
-        answer, _ = await asyncio.to_thread(ask, before, session)
-        assert answer == b''
-        answer, session = await asyncio.to_thread(ask, certified)
-        assert answer == _ANSWER['https']
-        answer, _ = await asyncio.to_thread(ask, certified, session)
-        assert answer == _ANSWER['https']
+        assert await _connect(served, 'https', before, earlier.tls.session) is None
+        first = await _connect(served, 'https', certified)
+        again = await _connect(served, 'https', certified, first.tls.session)
+        assert again.tls.session_reused
 
 
 async def test_a_context_chosen_by_name_does_not_ask_for_what_the_handshake_did_not(pki):
@@ -206,8 +180,8 @@ async def test_a_context_chosen_by_name_does_not_ask_for_what_the_handshake_did_
         ssl_object.context = chosen
     context.sni_callback = choose
     server = Server(_app(), ssl_context=context)
-    async with _running(server):
-        assert await _ask(server, 'https') == _certificate(ours)
+    async with running(server) as served:
+        assert await _ask(served, 'https') == _certificate(ours)
 
 
 async def test_a_raw_port_cannot_lose_its_tls(pki):
@@ -216,8 +190,8 @@ async def test_a_raw_port_cannot_lose_its_tls(pki):
     with pytest.raises(RuntimeError, match='requires TLS'):
         server.ssl_context = None
     server.ssl_context = server.ssl_context
-    async with _running(server):
-        assert {await _ask(server, port) for port in _ASK} == {_certificate(pki[0])}
+    async with running(server) as served:
+        assert {await _ask(served, port) for port in _ASK} == {_certificate(pki[0])}
 
 
 async def test_a_cleartext_port_stays_cleartext(pki):
@@ -231,8 +205,10 @@ async def test_a_cleartext_port_stays_cleartext(pki):
     server = Server(app)
     server.open_socket()
     server.ssl_context = _context(pki[0])
-    async with _running(server):
-        assert await _ask(server, 'clear', tls=False) == b'pong'
+    async with running(server) as served:
+        wire = await served.lazy_wire(port=server.protocol_ports['clear'], tls=False)
+        await wire.send(b'ping')
+        assert await wire.readexactly(4) == b'pong'
         assert server.bound_listeners[0][0].tls is server.ssl_context
 
 
@@ -251,9 +227,9 @@ async def test_a_refused_client_certificate_is_logged(pki, caplog):
     caplog.set_level(logging.INFO, logger='blackbull')
     server = Server(_app(), **_files(ours))
     server.configure_mtls(str(ours / 'ca.pem'))
-    async with _running(server):
-        await _ask(server, 'https')
-        await _ask(server, 'https', client=other)
+    async with running(server) as served:
+        await _ask(served, 'https')
+        await _ask(served, 'https', _client(other))
     refused = [r.getMessage() for r in caplog.records if 'client certificate' in r.getMessage()]
     assert len(refused) == 2 and all('127.0.0.1' in line for line in refused)
     assert 'did not return a certificate' in refused[0] and 'verify failed' in refused[1]

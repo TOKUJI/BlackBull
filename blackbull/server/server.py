@@ -872,7 +872,8 @@ class Server:
         with ``tls=True``, for which certfile and keyfile make one without ALPN.
 
         Assigning it changes them all at any time, for the connections that
-        follow.  A listener the caller stated keeps its own.
+        follow; the raw ports then offer its ALPN protocols too.  A listener the
+        caller stated keeps its own.
         """
         return self._ssl_context
 
@@ -889,7 +890,7 @@ class Server:
         self._ssl_context, self._raw_ssl_context, self.bound_listeners = http, raw, bound
         tls = {sock: listener.tls for listener, socks in self.bound_listeners for sock in socks}
         for entry in self._running_servers:
-            entry.tls = tls.get(entry.sock)
+            entry.tls = tls.get(entry.sock, entry.tls)
 
     def _with_tls(self, listener: Listener, http: ssl.SSLContext | None,
                   raw: ssl.SSLContext | None) -> Listener:
@@ -1005,7 +1006,7 @@ class Server:
             peername = (_unix_address(peername), None)
         ssl_object = transport.get_extra_info('ssl_object')
         ssl_flag = ssl_object is not None
-        # The listener's context, as its handshake was: sni_callback may change the other.
+        # The listener's context ruled the handshake; sni_callback may replace ssl_object.context.
         if (ssl_object is not None
                 and transport.get_extra_info('sslcontext').verify_mode is ssl.CERT_REQUIRED
                 and not ssl_object.getpeercert(True)):
