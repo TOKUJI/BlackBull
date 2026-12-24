@@ -6981,12 +6981,12 @@ or drop to <code>INFO</code> to surface the rate-limit summary records.</p>
 <tr>
 <td><code>BB_FRAME_RATE_LIMIT</code></td>
 <td><code>20</code></td>
-<td>Control frames per type, per connection, per rolling window. Meters H2 RST_STREAM received on an open stream (excess ends the connection only while the peer reset at least half its recent streams) and, separately, emitted ones (client-emitted only when answering a server frame; not the NO_ERROR that ends a request after its response), PING, SETTINGS, empty CONTINUATION/DATA that do not end their field block or stream, and WebSocket controls. Excess: H2 GOAWAY(ENHANCE_YOUR_CALM), WS close 1008, and frame_rate cap log. <code>0</code> disables. A client CANCEL for a stream its caller abandoned has its own budget; past it the stream is only ignored locally.</td>
+<td>Control frames per type, per connection, per fixed window. Meters H2 RST_STREAM received on an open stream (excess ends the connection only while the peer reset at least half its recent streams) and, separately, emitted ones (client-emitted only when answering a server frame; not the NO_ERROR that ends a request after its response), PING, SETTINGS, empty CONTINUATION/DATA that do not end their field block or stream, and WebSocket controls. Excess: H2 GOAWAY(ENHANCE_YOUR_CALM), WS close 1008, and frame_rate cap log. <code>0</code> disables. A client CANCEL for a stream its caller abandoned has its own budget; past it the stream is only ignored locally.</td>
 </tr>
 <tr>
 <td><code>BB_FRAME_RATE_WINDOW</code></td>
 <td><code>1.0</code></td>
-<td>Width in seconds of the rolling window <code>BB_FRAME_RATE_LIMIT</code> counts within.</td>
+<td>Seconds per <code>BB_FRAME_RATE_LIMIT</code> window, starting with the first counted frame.</td>
 </tr>
 <tr>
 <td><code>BB_H2_IDLE_TIMEOUT</code></td>
