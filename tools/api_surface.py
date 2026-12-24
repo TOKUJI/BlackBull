@@ -97,6 +97,11 @@ _PR_APPROVALS = {
         'Public object was removed':
         '0.87.0 (BLA-810): added after 0.86.1 and never released',
     },
+    771: {
+        'blackbull.client.ClientConnection: blackbull.client._connect.ClientConnection.linger_close: '
+        'Public object was removed':
+        '0.87.0 (BLA-874): the closing of a server, inherited by the client class; close() closes a client',
+    },
 }
 
 
