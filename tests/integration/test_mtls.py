@@ -205,7 +205,8 @@ async def test_a_context_chosen_by_name_does_not_ask_for_what_the_handshake_did_
     def choose(ssl_object, name, _context):
         ssl_object.context = chosen
     context.sni_callback = choose
-    async with _running(Server(_app(), ssl_context=context)) as server:
+    server = Server(_app(), ssl_context=context)
+    async with _running(server):
         assert await _ask(server, 'https') == _certificate(ours)
 
 
