@@ -109,66 +109,13 @@ async def test_connection_loss_and_service_end_release_once(listener):
         admission.close()
 
 
-def test_a_failed_preparation_cannot_be_admitted_or_watched():
+def test_a_failed_preparation_cannot_be_admitted():
     admission = _ConnectionAdmission()
     protocol = admission.hold(_Quiet())
     admission.release(protocol)
     assert not admission.admit(protocol)
     admission.finish(protocol)
-    admission.watch_close(protocol)
     assert (admission.active, admission.held) == (0, 0)
-
-
-@pytest.mark.asyncio
-async def test_stalled_closure_is_aborted_without_releasing_early():
-    admission = _ConnectionAdmission()
-    admission.arm([], 1, 16, closing_timeout=0.01)
-    protocol = admission.hold(_Quiet())
-    aborted = asyncio.Event()
-
-    class Transport:
-        def abort(self):
-            aborted.set()
-
-    protocol.transport = Transport()
-    try:
-        assert admission.admit(protocol)
-        admission.finish(protocol)
-        admission.watch_close(protocol)
-        assert (admission.active, admission.held) == (0, 1)
-        await asyncio.wait_for(aborted.wait(), 1)
-        assert admission.held == 1
-        admission.release(protocol)
-        assert admission.held == 0
-    finally:
-        admission.release(protocol)
-        admission.close()
-
-
-@pytest.mark.asyncio
-async def test_service_finishing_during_stop_does_not_restart_close_watch():
-    admission = _ConnectionAdmission()
-    admission.arm([], 1, 16, closing_timeout=0.01)
-    protocol = admission.hold(_Quiet())
-    aborted = asyncio.Event()
-
-    class Transport:
-        def abort(self):
-            aborted.set()
-
-    protocol.transport = Transport()
-    try:
-        assert admission.admit(protocol)
-        admission.close()
-        admission.finish(protocol)
-        admission.watch_close(protocol)
-        await asyncio.sleep(0.03)
-        assert not aborted.is_set()
-        admission.abort()
-        assert aborted.is_set()
-    finally:
-        admission.release(protocol)
-        admission.close()
 
 
 @pytest.mark.asyncio

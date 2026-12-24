@@ -9,7 +9,6 @@ import time
 from abc import ABC, abstractmethod
 from http import HTTPStatus
 from functools import cache
-from inspect import iscoroutinefunction
 from email.utils import formatdate
 from typing import NoReturn
 
@@ -234,12 +233,6 @@ def _reports_writing_paused(kind: type) -> bool:
     return isinstance(getattr(kind, 'writing_paused', None), property)
 
 
-@cache
-def _lingers(kind: type) -> bool:
-    """Whether *kind* defines ``linger_close`` as a coroutine function."""
-    return iscoroutinefunction(getattr(kind, 'linger_close', None))
-
-
 class AsyncioWriter(AbstractWriter):
     """Adapts an asyncio-compatible stream to ``AbstractWriter``.
 
@@ -280,8 +273,6 @@ class AsyncioWriter(AbstractWriter):
                           if write_timeout > 0 else None)
         # Same mock hazard: checked on the class, which a fabricated instance
         # attribute cannot reach.
-        self._linger = (stream_writer.linger_close
-                        if _lingers(type(stream_writer)) else None)
         self._skips_unpaused_drain = _reports_writing_paused(type(stream_writer))
 
     async def _drain_with_timeout(self) -> None:
@@ -353,9 +344,6 @@ class AsyncioWriter(AbstractWriter):
     async def close(self) -> None:
         # Writes have drained; close without waiting for transport shutdown.
         self.closed_by_server = True
-        if self._linger is not None:
-            await self._linger()
-            return
         self._sw.close()
 
     async def sendfile(self, file, offset: int, count: int) -> int:

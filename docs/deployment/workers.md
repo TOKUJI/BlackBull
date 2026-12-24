@@ -26,9 +26,12 @@ effective limits; `Server.active_connections` and `Server.held_connections`
 are read-only gauges. Active work can outlive its FD while its actor unwinds.
 
 TLS preparation is bounded by `BB_HEADER_TIMEOUT`, or the event loop's TLS
-handshake timeout when zero. Closing is bounded by
-`BB_WRITE_TIMEOUT`, with an 8-second closing budget when zero. The transport
-is aborted at that deadline; its held slot remains until connection loss.
+handshake timeout when zero. A closing connection keeps its held slot while the
+peer takes at least 32 KiB of the remaining output in every `BB_WRITE_TIMEOUT`
+(30 seconds when zero); otherwise it is dropped. A peer that has everything but
+may still be sending is read off until it has been silent for 5 seconds (0.25
+over TLS, unless its request body is unfinished), for at most 30; for 0.25
+seconds while accepting is paused or the server stops.
 
 ## Pre-fork multi-worker
 
