@@ -78,7 +78,7 @@ def _we_are_stricter(authority: bytes) -> bool:
     An empty authority, an ``IPvFuture`` literal, a forbidden octet, and a
     bracket that is not the one pair of an IP-literal — urlsplit accepts the
     last of those whenever the brackets happen to balance, as in
-    ``[::1]:[80]``.  The fifth is a reg-name that is not ``host [":" port]``
+    ``[::1]:[80]``.  The fifth is an authority that is not ``host [":" port]``
     (no host, or a port that is not ``*DIGIT``): urlsplit still reads a
     hostname out of it, where RFC 9112 §7.2 wants a 400.
     """
@@ -88,11 +88,11 @@ def _we_are_stricter(authority: bytes) -> bool:
         return True
     if authority.count(b'[') > 1 or authority.count(b']') > 1:
         return True
-    if not authority.startswith(b'['):
-        host, sep, port = authority.partition(b':')
-        if not host or (sep and port and not port.isdigit()):
-            return True
-    return False
+    if authority.startswith(b'['):
+        host, _, port = authority[1:].partition(b']:')
+    else:
+        host, _, port = authority.partition(b':')
+    return not host or bool(port and not port.isdigit())
 
 
 def _expected(authority: bytes) -> bool:
@@ -126,9 +126,10 @@ class TestTheAuthorityGrammarMatchesTheStdlibUrlParser:
         b'', b'[v1.foo]', b'[v1.foo]:8100', b'[V1.foo]', b'[V1.foo]:8100',
         b'[::1\t]', b'[::1] x',
         b'user@[::1]', b'[::1]#frag', b'[[]', b'[::1]:80]', b'[::1]:[80]',
-        # A reg-name that is not ``host [":" port]`` (§3.2.2): no host, or a
-        # port tail that is not ``*DIGIT``.
+        # Not ``host [":" port]`` (§3.2.2): no host, or a port tail that is
+        # not ``*DIGIT``.
         b'good.com:evil', b'a:b:80', b'2001:db8::1', b'::1', b':', b':80',
+        b'[::1]:abc', b'[::1]::80',
     ])
     def test_the_deliberate_differences_are_real(self, authority):
         """Stricter means rejected where the oracle accepts — proved, not
@@ -259,7 +260,7 @@ class TestAnInvalidRegNameIsRejected:
     _INVALID = [
         b'good.com:evil', b'example.com:abc', b'a:b:c', b'a:b:80',
         b'example.com:80:90', b'a:b:c:d', b'2001:db8::1', b'::1',
-        b':', b':80', b'example.com:80x',
+        b':', b':80', b'example.com:80x', b'[::1]:abc', b'[::1]:80x', b'[::1]:+80',
     ]
 
     @pytest.mark.parametrize('build', [

@@ -203,10 +203,7 @@ def _ip_literal_is_valid(value: bytes) -> bool:
     close = value.find(b']', 1)
     tail = value[close + 1:]
 
-    if tail and (
-        tail[:1] != b':'
-        or not HOST_FORBIDDEN_BYTES.isdisjoint(tail[1:])
-    ):
+    if tail and (tail[:1] != b':' or tail[1:].strip(b'0123456789')):
         return False
 
     try:

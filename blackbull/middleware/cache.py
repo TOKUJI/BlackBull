@@ -357,8 +357,9 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
         return None
     if not host or port > 65535 or '/' in host:     # a Unix socket's path is no authority
         return None
-    # Brackets keep an IP literal distinct from a registered name.
-    return scheme, f'[{host.lower()}]' if literal else host.lower(), port
+    # Brackets keep an IP literal distinct from a registered name.  Its case
+    # stays: a zone's may matter.
+    return scheme, f'[{host}]' if literal else host.lower(), port
 
 
 def _must_not_store(directives: list[tuple[bytes, bytes | None]] | None) -> bool:

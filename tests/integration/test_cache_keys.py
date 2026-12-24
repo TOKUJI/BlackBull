@@ -75,6 +75,13 @@ async def test_two_lines_differ_from_one_that_joins_them(client_type):
                         _get((name, b'alice, bob'))) == [b'alice:1', b'alice, bob:2']
 
 
+async def test_a_zone_keeps_its_case():
+    app, _ = _app(lambda conn, _: conn.headers.get(b'host'))
+    assert await _pages(app, HTTP1Client, _get((b'host', b'[fe80::1%25ethA]')),
+                        _get((b'host', b'[fe80::1%25etha]'))) == [
+        b'[fe80::1%25ethA]:1', b'[fe80::1%25etha]:2']
+
+
 async def test_an_unreadably_long_port_is_not_the_default_one():
     app, _ = _app(lambda conn, _: conn.headers.get(b'host')[:4])
     assert await _pages(app, HTTP1Client, _get((b'host', b'a:' + b'1' * 4301)),

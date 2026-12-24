@@ -35,6 +35,7 @@ CASES = {
     'a reserved escape against its octet': (b'http', b'a%21b', [b'a!b'], RESET),
     'one of two Host fields differs': (b'http', b'a', [b'a', b'b'], RESET),
     'a Host that is no authority': (b'http', b'a', [b'a:80:80'], RESET),
+    'an IPv6 address with a word for a port': (b'http', b'[::1]:abc', [], RESET),
     # Past the interpreter's digit limit: read, never raised out of the stream.
     'a zero-padded port past the digit limit': (
         b'http', b'a', [b'a:' + b'0' * 4301 + b'80'], 'complete'),
