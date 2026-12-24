@@ -338,6 +338,32 @@ def test_a_close_that_comes_while_a_send_waits(run, http2, window, answer):
     run(main())
 
 
+@LOOPS
+def test_a_stream_the_client_ends_while_a_send_waits(run):
+    async def serve(ws):
+        await ws.receive()
+        await ws.send(bytes(200_000))
+        await ws.send('more')
+
+    async def main():
+        app, ends = _app(serve)
+        async with served(app) as server:
+            ws = await server.websocket(http2=True)
+            await ws.send(1, b'go')
+            await asyncio.sleep(2 * TICK)               # the send has used up its credit
+            await ws.wire.send(ws.h2_frame(0, 1, 1))    # END_STREAM
+            await asyncio.sleep(3 * TICK)
+            assert await ws.recv() == (2, bytes(200_000))
+            assert await ws.recv() is None
+            assert isinstance(await ends.next(), WebSocketDisconnect)
+            with pytest.raises(TimeoutError):           # nothing after END_STREAM
+                async with asyncio.timeout(3 * TICK):
+                    while (await read_h2_frame(ws.wire.reader))[2] != 1:
+                        pass
+
+    run(main())
+
+
 # -- control frames while the handler does not read ---------------------------
 
 @LOOPS

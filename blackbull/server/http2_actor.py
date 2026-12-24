@@ -758,6 +758,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     self._check_liveness()
                 try:
                     await self._frame_loop(tg)
+                    self._end_websocket_sends()
                     if self._stream_tasks and self._reader is not None:
                         self._reader.watch_loss(self._on_connection_lost)
                 finally:
@@ -1292,10 +1293,14 @@ class HTTP2Actor(Actor, HTTP2Connection):
             recipient.put_disconnect(peer=lost and not answered)
             if cancel:
                 recipient.connection_lost()
+        self._end_websocket_sends()
+
+    def _end_websocket_sends(self) -> None:
+        """No more credit comes: wake the sends that wait for it, and refuse others."""
         for stream_id in self._ws_stream_ids & self._senders.keys():
             sender = self._senders[stream_id]
             sender.end()
-            sender.retire_stream()      # wakes a send that waits for credit
+            sender.retire_stream()
 
     async def _on_goaway_frame(self, last_stream_id: int) -> None:
         await self.send_frame(self.factory.goaway(last_stream_id))

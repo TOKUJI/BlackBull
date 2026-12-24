@@ -108,7 +108,8 @@ class HTTP2WSWriter(OneReader, AbstractWriter):
     honoured transparently. close() sends an empty DATA+END_STREAM to signal
     orderly HTTP/2 stream termination (RFC 8441 §5), and ends *reader*.
 
-    A write waits for the one underway: a PONG must not split a message.
+    A write waits for the one underway: neither a PONG nor the end of the stream
+    may split a message.
     """
 
     #: A write waits for flow-control credit between DATA frames.
@@ -137,6 +138,8 @@ class HTTP2WSWriter(OneReader, AbstractWriter):
                 self._pass_turn()
 
     async def close(self) -> None:
+        while self._reading and not self._ended:
+            await self._next_turn()
         if not self._ended:
             self._ended = True
             try:
