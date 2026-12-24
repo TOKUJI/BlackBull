@@ -691,6 +691,13 @@ class HTTP1Channel:
     def drain_settles(self) -> bool:
         return self._body is None or self._body.drain_settles()
 
+    @property
+    def has_body(self) -> bool:
+        """The request has content, read or not."""
+        body = self._body
+        return body is not None and bool(
+            body._chunked or body._content_length or body._body_seen)
+
     async def _no_chunk(self) -> None:
         if self.verdict is not CONNECTION_REUSABLE:
             raise client_gone(_UNREAD)
@@ -809,6 +816,11 @@ class HTTP2Recipient(BaseRecipient):
             maxsize = 0 if self._credit_cb is not None else self._queue_depth
             self._queue = asyncio.Queue(maxsize=maxsize)
         return self._queue
+
+    @property
+    def has_body(self) -> bool:
+        """The request did not end with its HEADERS."""
+        return not self._end_of_stream_on_headers
 
     def mark_end_of_stream_on_headers(self) -> None:
         """Mark this stream as ended on HEADERS (no body to deliver)."""

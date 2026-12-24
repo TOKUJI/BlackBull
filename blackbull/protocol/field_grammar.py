@@ -203,10 +203,7 @@ def _ip_literal_is_valid(value: bytes) -> bool:
     close = value.find(b']', 1)
     tail = value[close + 1:]
 
-    if tail and (
-        tail[:1] != b':'
-        or not HOST_FORBIDDEN_BYTES.isdisjoint(tail[1:])
-    ):
+    if tail and (tail[:1] != b':' or tail[1:].strip(b'0123456789')):
         return False
 
     try:
@@ -240,13 +237,16 @@ def connect_target_is_valid(value: bytes) -> bool:
             and int(digits) <= 65535 and authority_is_valid(value))
 
 
-def _long_port(digits: bytes, default_port: int | None) -> int | None:
+DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
+def _long_port(digits: bytes) -> int:
     """A port past the interpreter's digit limit: its value without leading
-    zeros, or *default_port* when even that is too long to read."""
+    zeros, or 65536, which no port has, when even that is too long to read."""
     try:
         return int(digits.lstrip(b'0') or b'0')
     except ValueError:
-        return default_port
+        return 65536
 
 
 # An unmatched quote consumes the rest of the field without rescanning it.
@@ -264,10 +264,10 @@ def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]
     """Split a Host header value into ``(host, port)``; never raises.
 
     Handles the RFC 3986 §3.2.2 IPv6 bracket form ``[::1]:8100``, where a naive
-    ``value.split(b':')`` yields ``int(b'')`` → ``ValueError``.  A missing,
-    non-numeric or unreadably long port falls back to *default_port*; the
-    reg-name path cuts the host at the first ``:`` (§3.2.2 — a reg-name carries
-    none), so no port text survives in the host.
+    ``value.split(b':')`` yields ``int(b'')`` → ``ValueError``.  A missing
+    or non-numeric port falls back to *default_port*; the reg-name path cuts the
+    host at the first ``:`` (§3.2.2 — a reg-name carries none), so no port text
+    survives in the host.
     """
     # ``host_field_value`` rejects non-ASCII on the request path; ``replace``
     # keeps this total for every other caller.
@@ -283,7 +283,7 @@ def split_host(value: bytes, default_port: int | None) -> tuple[str, int | None]
         try:
             default_port = int(port)
         except ValueError:
-            default_port = _long_port(port, default_port)
+            default_port = _long_port(port)
     return host.decode('utf-8', 'replace'), default_port
 
 
