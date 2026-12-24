@@ -407,9 +407,10 @@ def test_read_ahead_answers_at_once(http2, monkeypatch):
 
 
 @HTTP2
-@pytest.mark.parametrize('unread,last', [([b''] * 255, b''), ([bytes(65535)], b'x')],
-                         ids=['messages', 'octets'])
-def test_what_is_read_ahead_is_bounded(http2, unread, last, settings):
+@pytest.mark.parametrize('depth,unread,last', [
+    (0, [b''] * 255, b''), (0, [bytes(65535)], b'x'), (8, [b''] * 8, b''),
+], ids=['messages', 'octets', 'depth 8'])
+def test_what_is_read_ahead_is_bounded(http2, depth, unread, last, settings):
     settings(BB_H2_INITIAL_WINDOW_SIZE=1 << 20, BB_H2_CONNECTION_WINDOW_SIZE=1 << 20)
 
     async def main():
@@ -421,7 +422,7 @@ def test_what_is_read_ahead_is_bounded(http2, unread, last, settings):
                 pass
 
         app, _ = _app(serve)
-        async with served(app) as server:
+        async with served(app, ws_queue_depth=depth) as server:
             ws = await server.websocket(http2=http2)
             for message in unread:
                 await ws.send(2, message)
@@ -522,21 +523,34 @@ def test_no_pong_is_needed(http2, client, settings):
 
 
 @HTTP2
-def test_a_client_is_not_asked_before_the_handshake_is_answered(http2, settings):
+@pytest.mark.parametrize('form', ['object', 'raw'])
+@pytest.mark.parametrize('answer', ['accept', 'refuse'])
+def test_nothing_is_sent_before_the_handshake_is_answered(http2, form, answer, settings):
     settings(BB_WS_IDLE_TIMEOUT=0.1, BB_WS_PONG_TIMEOUT=0.1)
 
     async def main():
         app = BlackBull()
 
-        @app.route(path='/ws', scheme=Scheme.websocket)
         async def slow(ws: WebSocket):
             await asyncio.sleep(0.5)
-            await ws.accept()
-            await ws.send('open')
+            await (ws.accept() if answer == 'accept' else ws.close())
 
+        async def slow_raw(conn, receive, send):
+            await receive()
+            await asyncio.sleep(0.5)
+            await send({'type': f'websocket.{"accept" if answer == "accept" else "close"}'})
+
+        app.route(path='/ws', scheme=Scheme.websocket)(slow if form == 'object' else slow_raw)
         async with served(app) as server:
-            ws = await server.websocket(http2=http2)
-            assert await ws.recv() == (1, b'open')
+            ws = WebSocketWire(await server.wire(), http2)
+            await ws.ask('/ws')
+            if http2:       # the first frame of the stream is HEADERS, not DATA
+                while (frame := await read_h2_frame(ws.wire.reader))[2] != 1:
+                    pass
+                assert frame[0] == 1
+            else:
+                status = b'101' if answer == 'accept' else b'403'
+                assert await ws.wire.recv_exactly(12) == b'HTTP/1.1 ' + status
 
     asyncio.run(main())
 
