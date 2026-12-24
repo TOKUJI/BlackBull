@@ -8,7 +8,7 @@ from hpack import Encoder
 from websockets.asyncio.client import connect
 
 from blackbull import BlackBull, Response, StreamingResponse
-from blackbull.client import HTTP1Client, HTTP2Client
+from blackbull.client import ConnectionError as Closed, HTTP1Client, HTTP2Client, StreamReset
 from blackbull.connection import Connection
 from blackbull.event import Event
 from blackbull.middleware import Compression
@@ -135,7 +135,7 @@ async def test_an_exception_escaping_the_app_is_an_error_event(client_type, rais
 
     app.use(boom)
     async with served(app) as s, client_type('127.0.0.1', s.server.port) as client:
-        with pytest.raises(Exception):
+        with pytest.raises((Closed, StreamReset)):
             await client.request('GET', '/hello')
         await asyncio.sleep(SETTLE)
     [d] = errors
