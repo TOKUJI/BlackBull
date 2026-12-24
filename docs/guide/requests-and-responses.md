@@ -44,8 +44,9 @@ Read-side surface:
 `text()` share the same cache, and a handler that also declares
 `body: bytes` (or a dataclass body parameter) receives the same
 cached bytes — the body is never read twice.  Several tasks may call them
-at once, and a call after one that timed out returns the whole body.  A body
-that failed fails the same way on every read.  Handlers that don't
+at once, and a call after one that was cancelled (for example by
+`asyncio.wait_for`) returns the whole body.  A body that failed fails the same
+way on every read.  Handlers that don't
 declare a `Connection` pay nothing: injection is decided when the route
 is registered, and the full `(conn, receive, send)` form is
 unaffected.

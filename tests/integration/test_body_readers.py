@@ -458,6 +458,32 @@ async def test_a_read_given_up_while_it_returns_credit_loses_nothing():
     assert gave_up and credit == {0: 160, 1: 160}
 
 
+async def test_a_body_read_after_the_reset_returns_its_credit_once():
+    app, got = BlackBull(), asyncio.get_running_loop().create_future()
+
+    @app.route(path='/r', methods=['POST'])
+    async def handler(conn, receive, send):
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            got.set_result([(await receive())['body'] for _ in range(2)])
+            raise
+
+    async with served(app) as server:
+        wire = await server.wire()
+        await wire.send(_head('h2', 0) + _h2(0, 0, 1, b'a' * 1000) + _h2(0, 0, 1, b'b' * 1000))
+        await asyncio.sleep(0.05)
+        await wire.send(_h2(3, 0, 1, (8).to_bytes(4, 'big')))
+        assert await asyncio.wait_for(got, 5) == [b'a' * 1000, b'b' * 1000]
+        await wire.send(_h2(6, 0, 0, b'the last'))
+        credit = kind = flags = 0
+        while (kind, flags) != (6, 1):
+            kind, flags, stream, payload = await read_h2_frame(wire.reader)
+            if (kind, stream) == (8, 0):
+                credit += int.from_bytes(payload, 'big')
+    assert credit == 2000
+
+
 def _ws_frame(opcode, payload, fin=True):
     head = bytes((opcode | (0x80 if fin else 0),))
     length = (bytes((0x80 | len(payload),)) if len(payload) < 126
@@ -487,18 +513,10 @@ async def test_a_websocket_receive_given_up_anywhere_loses_nothing(protocol, mon
             seen.append(event['text'] if event['type'] == 'websocket.receive' else event['code'])
 
     async def split(server, at):
-        wire = await server.wire()
-        if protocol == 'h1':
-            await wire.send(b'GET /ws/%d HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n'
-                            b'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
-                            b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n' % at)
-            await wire.recv_until()
-            parts = frames[:at], frames[at:]
-        else:
-            await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _h2(4, 0, 0) + _h2(1, 4, 1, Encoder().encode([
-                (':method', 'CONNECT'), (':protocol', 'websocket'), (':scheme', 'http'),
-                (':path', f'/ws/{at}'), (':authority', 'x'), ('sec-websocket-version', '13')])))
-            parts = _h2(0, 0, 1, frames[:at]), _h2(0, 0, 1, frames[at:])
+        wire = await _websocket(server, protocol, f'/ws/{at}')
+        parts = frames[:at], frames[at:]
+        if protocol == 'h2':
+            parts = [_h2(0, 0, 1, part) for part in parts]
         await _send_in_two(wire, readers[at], *parts)
         async with asyncio.timeout(5):
             while not results[at] or isinstance(results[at][-1], str):
@@ -510,11 +528,17 @@ async def test_a_websocket_receive_given_up_anywhere_loses_nothing(protocol, mon
     assert [at for at, seen in enumerate(results) if seen != ['one', 'two', long, 4000]] == []
 
 
-async def _websocket(server):
+async def _websocket(server, protocol='h1', path='/ws'):
     wire = await server.wire()
-    await wire.send(b'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                    b'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
-    await wire.recv_until()
+    if protocol == 'h1':
+        await wire.send(b'GET %b HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        b'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
+                        % path.encode())
+        await wire.recv_until()
+    else:
+        await wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _h2(4, 0, 0) + _h2(1, 4, 1, Encoder().encode([
+            (':method', 'CONNECT'), (':protocol', 'websocket'), (':scheme', 'http'),
+            (':path', path), (':authority', 'x'), ('sec-websocket-version', '13')])))
     return wire
 
 
@@ -531,6 +555,29 @@ def _websocket_app(handler):
             seen.set_exception(exc)
 
     return app, seen
+
+
+@pytest.mark.parametrize('protocol', ['h1', 'h2'])
+async def test_two_readers_of_a_websocket_take_a_message_each(protocol, monkeypatch):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    reset_settings_cache()
+    waiting = asyncio.Event()
+
+    async def handler(receive, send):
+        reads = [asyncio.ensure_future(receive()) for _ in range(3)]
+        await asyncio.sleep(0)
+        waiting.set()
+        return [event.get('text', event.get('code')) for event in await asyncio.gather(*reads)]
+
+    app, seen = _websocket_app(handler)
+    async with served(app) as server:
+        wire = await _websocket(server, protocol)
+        await waiting.wait()
+        frames = _ws_frame(1, b'one') + _ws_frame(1, b'two') + _ws_frame(8, b'\x0f\xa0')
+        for part in frames[:5], frames[5:]:
+            await wire.send(part if protocol == 'h1' else _h2(0, 0, 1, part))
+            await asyncio.sleep(0.02)
+        assert await asyncio.wait_for(seen, 5) == ['one', 'two', 4000]
 
 
 async def test_the_rest_of_a_frame_given_up_is_not_taken_for_a_ping():

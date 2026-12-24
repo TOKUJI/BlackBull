@@ -553,11 +553,11 @@ class HTTP1Recipient(OneReader, BaseRecipient):
         request of *channel* or for the server.
 
         ``None``, not ``b''`` — an empty body is a real body.  Asking again past
-        the end keeps answering ``None``.  A peer that
-        vanishes mid-body raises [`ClientDisconnected`][] — a truncated
-        upload must never read as a complete one — and so does a body-read
-        timeout, which is recorded as a cap hit first.  Once a read has
-        failed, every later one fails the same way.
+        the end keeps answering ``None``.  A peer that vanishes mid-body raises
+        [`ClientDisconnected`][] — a truncated upload must never read as a
+        complete one — and so does a body-read timeout, which is recorded as a
+        cap hit first.  Once a read has failed, every later one fails the same
+        way.
 
         The Internals page states the receive-path invariant this implements.
         """
@@ -958,6 +958,9 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         """
         n = self._uncredited
         self._uncredited = 0
+        if frames := self._frames:      # a later read returns no credit again
+            for i, (payload, end_stream, _) in enumerate(frames):
+                frames[i] = payload, end_stream, 0
         return n
 
     async def __call__(self) -> dict:
@@ -1070,7 +1073,7 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         return payload
 
 
-class WebSocketRecipient(BaseRecipient):
+class WebSocketRecipient(OneReader, BaseRecipient):
     """Receive complete WebSocket messages, after an initial connect event.
 
     require_masked=True receives client frames; False receives server frames.
@@ -1807,6 +1810,8 @@ class WebSocketRecipient(BaseRecipient):
         self._ensure_reader_started()
         if self._terminal_delivered:
             return _WS_CLOSED
+        while self._reading:
+            await self._next_turn()
         if self._event_queue is not None:
             return await self._event_queue.get()
         # Only one reader may own the wire across awaits. Inline mode services control
@@ -1817,6 +1822,8 @@ class WebSocketRecipient(BaseRecipient):
                 self._read_finished = await self._drive_once()
         finally:
             self._reading = False
+            if self._turn is not None:
+                self._pass_turn()
         if not self._pending:
             # The read side finished without leaving anything: the app is
             # reading past the terminal event it already got.
