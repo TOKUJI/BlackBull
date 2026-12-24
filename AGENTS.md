@@ -43,6 +43,8 @@ description: a summary, not a second copy of the commit message.
 
 Run `just typecheck`, `just test`, and `just docs-build` as applicable. When behavior
 or an API changes, update `docs/guide/` for users or `docs/about/` for internals.
+Record a change users notice in `changelog.d/` (see its `README.md`), never in
+`CHANGELOG.md`.
 
 Tests assert what crosses the wire or what an application observes: drive the
 server through `tests/harness.py`, not hand-written readers or writers. Private

@@ -281,6 +281,22 @@ exclude = ["bench*", "tests*", "examples*", "docs*", "site*", "templates*"]
 # PEP 561 — distribute inline type hints to downstream type-checkers.
 blackbull = ["py.typed"]
 
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+title_format = "## [{version}] — {project_date}"
+issue_format = "BLA-{issue}"
+# Set, even empty, it makes a misnamed file an error instead of dropping it.
+ignore = []
+type = [
+    { directory = "security", name = "Security", showcontent = true },
+    { directory = "added", name = "Added", showcontent = true },
+    { directory = "changed", name = "Changed", showcontent = true },
+    { directory = "deprecated", name = "Deprecated", showcontent = true },
+    { directory = "removed", name = "Removed", showcontent = true },
+    { directory = "fixed", name = "Fixed", showcontent = true },
+]
+
 [tool.mutmut]
 source_paths = ["blackbull"]
 also_copy = ["bench", "scripts", "tools", "examples", "templates", "docs", "README.md", "KNOWN_LIMITATIONS.md", "justfile", "mkdocs.yml", ".github", "AGENTS.md"]
