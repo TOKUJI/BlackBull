@@ -94,7 +94,8 @@ class LingeringConnection(ConnectionProtocol):
         else:
             self.shut()
         self._eof = True                    # what still arrives is not the reader's
-        self._wake()
+        if self._waiter is not None:
+            self._wake()
         if self.lingering is not None or self.tls or transport.get_write_buffer_size():
             self.closings.add(self)
 
@@ -173,6 +174,7 @@ class ClosingConnections:
         if empty and state.empty == taken:
             # Twice: the loop may have had more to pass to the kernel.
             if sink is not None:
+                sink.heard = False
                 state.delivered_at = state.heard_at = now
                 return
             if info is not None:
