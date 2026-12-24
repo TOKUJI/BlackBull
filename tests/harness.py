@@ -41,7 +41,7 @@ def _fields(block: bytes) -> list[tuple[bytes, bytes]]:
     return out
 
 
-async def read_h2_frame(reader: asyncio.StreamReader) -> tuple[int, int, int, bytes]:
+async def read_h2_frame(reader: asyncio.StreamReader | LazyWire) -> tuple[int, int, int, bytes]:
     async with asyncio.timeout(TIMEOUT):
         head = await reader.readexactly(9)
         payload = await reader.readexactly(int.from_bytes(head[:3], 'big'))
@@ -131,44 +131,94 @@ class Wire:
             pass
 
 
-class LazyTLSWire:
-    """A TLS client that reads only what is asked for.
+class LazyWire:
+    """A client that takes from the kernel only what is asked for.
 
-    asyncio's TLS client consumes a close_notify as soon as it arrives and then
-    stops writing; this one can still send after the server's close_notify.
-    Each call runs in a thread so the server keeps running.
+    asyncio's streams read ahead, and over TLS stop writing once the server's
+    close_notify has come.
     """
 
-    def __init__(self, tls: ssl.SSLSocket):
-        self._tls = tls
+    def __init__(self, sock: socket.socket, tls: ssl.SSLContext | None):
+        self._sock = sock
+        self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self._tls = tls and tls.wrap_bio(self._incoming, self._outgoing)
+
+    async def connect(self, address) -> None:
+        async with asyncio.timeout(TIMEOUT):
+            await asyncio.get_running_loop().sock_connect(self._sock, address)
+            while self._tls is not None:
+                try:
+                    self._tls.do_handshake()
+                    return await self._flush()
+                except ssl.SSLWantReadError:
+                    await self._flush()
+                    await self._fill(65536)
+
+    async def _flush(self) -> None:
+        await asyncio.get_running_loop().sock_sendall(self._sock, self._outgoing.read())
+
+    async def _fill(self, n: int) -> bool:
+        data = await asyncio.get_running_loop().sock_recv(self._sock, n)
+        self._incoming.write(data)
+        return bool(data)
 
     async def send(self, data: bytes) -> None:
-        await asyncio.to_thread(self._tls.sendall, data)
+        async with asyncio.timeout(TIMEOUT):
+            if self._tls is None:
+                await asyncio.get_running_loop().sock_sendall(self._sock, data)
+            else:
+                self._tls.write(data)
+                await self._flush()
 
-    async def read_h2_frame(self) -> tuple[int, int, int, bytes]:
-        head = await asyncio.to_thread(self._recv_exactly, 9)
-        payload = await asyncio.to_thread(
-            self._recv_exactly, int.from_bytes(head[:3], 'big'))
-        return head[3], head[4], int.from_bytes(head[5:], 'big') & 0x7fffffff, payload
+    async def recv(self, n: int = 65536) -> bytes:
+        """Up to *n* octets, or ``b''`` once the server has ended its side."""
+        async with asyncio.timeout(TIMEOUT):
+            if self._tls is None:
+                return await asyncio.get_running_loop().sock_recv(self._sock, n)
+            while True:
+                try:
+                    return self._tls.read(n)
+                except ssl.SSLWantReadError:
+                    if not await self._fill(n):
+                        return b''
+                except ssl.SSLZeroReturnError:
+                    return b''
+
+    async def readexactly(self, n: int) -> bytes:
+        got = b''
+        while len(got) < n:
+            if not (data := await self.recv(n - len(got))):
+                raise asyncio.IncompleteReadError(got, n)
+            got += data
+        return got
+
+    async def recv_all(self, *, rate: float = float('inf'), until: float = float('inf')) -> bytes:
+        """Everything until the server closes, or *until* octets, at *rate* octets a second."""
+        clock = asyncio.get_running_loop().time
+        got, start = bytearray(), clock()
+        while len(got) < until and (data := await self.recv(16384)):
+            got += data
+            await asyncio.sleep(max(0, len(got) / rate - (clock() - start)))
+        return bytes(got)
 
     async def closed(self) -> bool:
-        """True once the server has closed, without data first."""
+        """True once the server has closed (EOF or reset), without data first."""
         try:
-            return await asyncio.to_thread(self._tls.recv, 1) == b''
-        except OSError:
+            return await self.recv(1) == b''
+        except ConnectionError:
             return True
 
-    def close(self) -> None:
-        self._tls.close()
+    async def close_notify(self) -> None:
+        try:
+            self._tls.unwrap()
+        except ssl.SSLWantReadError:
+            await self._flush()
 
-    def _recv_exactly(self, n: int) -> bytes:
-        buf = b''
-        while len(buf) < n:
-            chunk = self._tls.recv(n - len(buf))
-            if not chunk:
-                raise asyncio.IncompleteReadError(buf, n)
-            buf += chunk
-        return buf
+    def half_close(self) -> None:
+        self._sock.shutdown(socket.SHUT_WR)
+
+    def close(self) -> None:
+        self._sock.close()
 
 
 def _http_only(app):
@@ -185,18 +235,14 @@ class Served:
         self.server = server
         self.tls = tls
         self.wires: list[Wire] = []
-        self.lazy_wires: list[LazyTLSWire] = []
+        self.lazy_wires: list[LazyWire] = []
 
     async def wire(self, *, alpn: list[str] | None = None,
                    host: str = '127.0.0.1',
                    local_path: str | bytes | None = None,
                    listener: int = 0, tls: bool | None = None) -> Wire:
         """*listener* indexes ``raw_sockets``; *tls* overrides the ``served`` default for it."""
-        ctx = None
-        if self.tls if tls is None else tls:
-            ctx = ssl.create_default_context()
-            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-            ctx.set_alpn_protocols(alpn or ['http/1.1'])
+        ctx = self._client_tls(alpn, tls)
         sock = self.server.raw_sockets[listener]
         if sock.family == socket.AF_UNIX:
             address = sock.getsockname()
@@ -219,22 +265,25 @@ class Served:
         self.wires.append(w)
         return w
 
-    async def lazy_tls_wire(self, *, alpn: list[str]) -> LazyTLSWire:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-        ctx.set_alpn_protocols(alpn)
-
-        def connect() -> ssl.SSLSocket:
-            raw = socket.create_connection(('127.0.0.1', self.server.port), timeout=TIMEOUT)
-            try:
-                return ctx.wrap_socket(raw)
-            except BaseException:
-                raw.close()
-                raise
-
-        w = LazyTLSWire(await asyncio.to_thread(connect))
+    async def lazy_wire(self, *, alpn: list[str] | None = None, rcvbuf: int | None = None,
+                        port: int | None = None, tls: bool | None = None) -> LazyWire:
+        """[`wire`][] for a client that reads late; *rcvbuf* bounds what its kernel takes."""
+        sock = socket.socket()
+        sock.setblocking(False)
+        if rcvbuf is not None:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        w = LazyWire(sock, self._client_tls(alpn, tls))
         self.lazy_wires.append(w)
+        await w.connect(('127.0.0.1', port or self.server.port))
         return w
+
+    def _client_tls(self, alpn: list[str] | None, tls: bool | None) -> ssl.SSLContext | None:
+        if not (self.tls if tls is None else tls):
+            return None
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        ctx.set_alpn_protocols(alpn or ['http/1.1'])
+        return ctx
 
 
 @asynccontextmanager

@@ -71,11 +71,7 @@ async def test_an_unread_http2_response_gives_its_slot_back(monkeypatch, tls):
         return Response(b'x' * (16 << 20))
 
     async with served(app, tls=tls) as s:
-        if tls:
-            wire = await s.lazy_tls_wire(alpn=['h2'])
-        else:
-            wire = await s.wire()
-            wire.writer.transport.pause_reading()
+        wire = await s.lazy_wire(alpn=['h2'])
         await wire.send(_H2_OPEN + _H2_GET)
         await _released(s)
 

@@ -6,6 +6,7 @@ peer keeps its connection while it takes ``FLOOR_OCTETS`` in every timeout.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import socket
 import struct
@@ -74,6 +75,7 @@ class LingeringConnection(ConnectionProtocol):
     """
 
     closings: ClosingConnections
+    connection_id: str | None = None
     #: In place of ``_rb`` while the peer is read off.
     lingering: Sink | None = None
 
@@ -133,7 +135,9 @@ class ClosingConnections:
     def add(self, protocol: LingeringConnection) -> None:
         self._closing[protocol] = _Closing(self._loop.time())
         if self._timer is None:
-            self._timer = self._loop.call_later(TICK_S, self._tick)
+            # It serves every connection, so it must not run in this one's context.
+            self._timer = self._loop.call_later(TICK_S, self._tick,
+                                                context=contextvars.Context())
 
     def discard(self, protocol: asyncio.BaseProtocol) -> None:
         self._closing.pop(protocol, None)
@@ -180,7 +184,8 @@ class ClosingConnections:
                     'closing: dropped a connection with output unsent; its peer '
                     'took less than %d octets in %.1fs', FLOOR_OCTETS, self._timeout)
                 log_cap_hit('write_timeout', requested=self._timeout,
-                            limit=self._timeout, protocol='transport')
+                            limit=self._timeout, protocol='transport',
+                            connection_id=protocol.connection_id)
             transport.abort()
 
     def _lingered(self, protocol: LingeringConnection, state: _Closing, now: float) -> bool:

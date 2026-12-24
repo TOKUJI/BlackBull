@@ -735,12 +735,13 @@ class _ServedConnection(LingeringConnection):
         try:
             if not admission.admit(self):
                 return
+            self.connection_id = new_connection_id()
             try:
                 await server._serve_connection(
                     self.reader,
                     (TLSWriter if self.tls else AsyncioWriter)(
                         self, write_timeout=write_timeout),
-                    self.transport, bound_binding=bound_binding,
+                    self.transport, self.connection_id, bound_binding=bound_binding,
                 )
             finally:
                 admission.finish(self)
@@ -951,7 +952,7 @@ class Server:
             return self.ssl_context
         return _tls_context(self.certfile, self.keyfile)
 
-    async def _serve_connection(self, reader, writer, transport, *,
+    async def _serve_connection(self, reader, writer, transport, connection_id: str, *,
                                 bound_binding=None):
         """Run one ``ConnectionActor``.
 
@@ -990,7 +991,7 @@ class Server:
             stream_queue_depth=self._stream_queue_depth,
             ws_queue_depth=self._ws_queue_depth,
             bound_binding=bound_binding,
-            connection_id=new_connection_id(),
+            connection_id=connection_id,
         )
         await actor.run()
 
