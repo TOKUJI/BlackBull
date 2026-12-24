@@ -422,6 +422,13 @@ class TestClose:
         proto.eof_received()
         assert transport.closed
 
+    async def test_an_unfinished_request_that_got_no_answer_is_closed_at_once(self, wired):
+        proto, transport = wired
+        _deliver(proto, b'part of a body')
+        proto.reader.body_open = True
+        proto.close()
+        assert (transport.eofs, transport.closed) == (0, True)
+
     async def test_closing_again_changes_nothing(self, wired):
         proto, transport = wired
         proto.write(b'HTTP/1.1 503 Service Unavailable\r\n\r\n')
@@ -439,6 +446,7 @@ class TestClose:
         proto, transport = wired
         _deliver(proto, b'z' * (1024 * 1024))
         assert transport.paused
+        proto.write(b'HTTP/1.1 413 Content Too Large\r\n\r\n')
         proto.close()
         assert not transport.paused
 

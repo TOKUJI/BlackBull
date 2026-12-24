@@ -29,7 +29,7 @@ from .drain import Drain
 from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
-from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
+from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN, CONNECTION_REUSABLE,
                         AbstractReader, HTTP1Channel, HTTP1Recipient, IncompleteReadError,
                         RecipientFactory, _WS_READ_INLINE, drain_body)
 from .sender import AbstractWriter, HTTP1Sender
@@ -348,21 +348,29 @@ class HTTP1Actor(Actor):
                                 b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
                 if self._reader.waiting:
                     await self._reader.evict()      # a task the request left behind
-                if not ok:
-                    break  # unhandled error — close connection
+                if not ok:      # unhandled error — close connection
+                    if receive.verdict is CONNECTION_REUSABLE:
+                        self._request = b''
+                    self._reader.peer_sending = self._persistent
+                    break
 
                 # A request with a body exits keep-alive through the recipient
                 # drain verdict; see the drain invariant.
                 if self._request_framing is not BODYLESS:
                     assert body is not None
-                    if send.close_announced or receive.verdict is CONNECTION_MUST_CLOSE:
+                    if receive.verdict is CONNECTION_MUST_CLOSE:
                         break
                     if (receive.verdict is CONNECTION_NEEDS_DRAIN
-                            and ((drain is not None and drain.requested)
+                            and (send.close_announced
+                                 or (drain is not None and drain.requested)
                                  or not await drain_body(body.next_chunk, cfg.keep_alive_timeout)
                                  or body.must_close)):
                         break
-                # Cleared once its body is settled: the close below reads it.
+                    if send.close_announced:
+                        self._request = b''
+                        self._reader.peer_sending = self._persistent
+                        break
+                # Cleared once its body has ended: the close below reads it.
                 self._request = b''
 
                 # Shutdown may have started after the response head went out.
@@ -380,9 +388,8 @@ class HTTP1Actor(Actor):
             # server-written response after a write found the peer gone).
             pass
         finally:
-            if self._request and (self._persistent or any(self._request_framing)):
-                # The close must not reset a peer still sending.
-                self._reader.peer_sending = True
+            if self._request and any(self._request_framing):
+                self._reader.body_open = True
 
     # ------------------------------------------------------------------
     # Private helpers

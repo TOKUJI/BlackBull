@@ -129,6 +129,7 @@ def test_timer_does_not_keep_a_closed_loop_alive():
 @pytest.mark.parametrize('write_number', [1, 2])
 async def test_h2_start_failure_closes_transport(monkeypatch, client_type, failure, write_number):
     transport = Mock(spec=asyncio.Transport)
+    transport.is_closing.return_value = False
     transport.get_extra_info.return_value.selected_alpn_protocol.return_value = 'h2'
     error = failure('startup')
     transport.write.side_effect = [None] * (write_number - 1) + [error]

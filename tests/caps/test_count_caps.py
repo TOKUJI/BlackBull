@@ -11,6 +11,7 @@ from blackbull.middleware import Compression
 from blackbull.mqtt.messages import (MQTTConnack, MQTTPuback, MQTTPublish,
                                      MQTTSuback, MQTTSubscribe)
 from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.server import closing
 from tests.conformance.http2._harness import _make_h2_frame
 from tests.harness import peer, read_h2_frame, served
 from tests.unit import test_unix_accept_queue_warning as backlog
@@ -40,20 +41,21 @@ HELD_LIMIT = 1 + 16
 
 
 async def _past_held_connections() -> str:
-    async with served(make_app(), max_connections=1, tls=True) as s:
-        closing = []
-        try:
+    with pytest.MonkeyPatch.context() as env:
+        env.setattr(closing, 'LINGER_BRIEF_S', 30)
+        async with served(make_app(), max_connections=1, tls=True) as s:
             for _ in range(HELD_LIMIT):
-                # Served, then never answering the server's close_notify.
-                wire = await s.lazy_tls_wire(alpn=['http/1.1'])
-                closing.append(wire)
-                await wire.send(head(b'Connection: close'))
+                await _answered_mid_upload(s)
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(s.wire(), 0.3)
             return 'queued'
-        finally:
-            for wire in closing:
-                wire.close()
+
+
+async def _answered_mid_upload(s):
+    """Served, and then read off by the server: its upload may still be coming."""
+    wire = await s.wire()
+    await wire.send(b'POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: 300000\r\n\r\nhalf')
+    assert (await wire.response()).status == 200
 
 
 async def _under_held_connections() -> str:

@@ -26,8 +26,8 @@ FLOOR_OCTETS = 32 * 1024
 #: that is silent.
 LINGER_S = 30.0
 LINGER_QUIET_S = 5.0
-#: The second under TLS, whose peer cannot see the end before; and both while
-#: the server stops or needs the descriptor.
+#: The second under TLS, whose peer cannot see the end before, unless its request
+#: body is still open; and both while the server stops or needs the descriptor.
 LINGER_BRIEF_S = 0.25
 
 #: ``struct tcp_info``: segments not acknowledged, octets acknowledged, octets not sent.
@@ -126,7 +126,7 @@ class ClosingConnections:
             if state.delivered_at is None:
                 state.delivered_at = now
             if sink is not None:
-                if self._lingered(protocol.tls, state, now):
+                if self._lingered(protocol, state, now):
                     protocol.shut()
                     self._closing[protocol] = _Closing(now)
                 return
@@ -145,10 +145,11 @@ class ClosingConnections:
                             limit=self._timeout, protocol='transport')
             transport.abort()
 
-    def _lingered(self, tls: bool, state: _Closing, now: float) -> bool:
+    def _lingered(self, protocol: 'ConnectionProtocol', state: _Closing, now: float) -> bool:
         assert state.delivered_at is not None
         since = now - state.delivered_at
         if self._brief():
             return since >= LINGER_BRIEF_S
         quiet = now - max(state.heard_at, state.delivered_at)
-        return since >= LINGER_S or quiet >= (LINGER_BRIEF_S if tls else LINGER_QUIET_S)
+        brief = protocol.tls and not protocol.reader.body_open
+        return since >= LINGER_S or quiet >= (LINGER_BRIEF_S if brief else LINGER_QUIET_S)

@@ -346,33 +346,35 @@ def test_a_refused_request_still_arriving_gets_its_answer(run, tls, request_head
 @LOOPS
 @pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
 @pytest.mark.parametrize('chunked', [False, True], ids=['length', 'chunked'])
-def test_a_client_that_uploads_before_it_reads_gets_a_large_answer(run, tls, chunked):
+@pytest.mark.parametrize('size', [100, 1_000_000])
+def test_a_client_that_uploads_before_it_reads_gets_the_answer(run, tls, chunked, size):
     app = BlackBull()
 
     @app.route(path='/up', methods=['POST'])
     async def up():
-        return Response(bytes(1_000_000), status=401)
+        return Response(bytes(size), status=401)
 
     async def main():
         async with served(app, tls=tls) as s:
             peer = await Peer.connect(s.server, tls=tls, rcvbuf=65536)
             await peer.send(b'POST /up HTTP/1.1\r\nHost: x\r\n' + (
                 b'Transfer-Encoding: chunked\r\n\r\n' if chunked else b'Content-Length: 3000000\r\n\r\n'))
-            for _ in range(30):
+            for sent in range(30):
+                if sent == 15:
+                    await asyncio.sleep(0.8)    # a link that has to retransmit
                 await peer.send((b'186a0\r\n%b\r\n' if chunked else b'%b') % bytes(100_000))
                 await asyncio.sleep(0.02)
             if chunked:
                 await peer.send(b'0\r\n\r\n')
-            got, _ = await peer.recv_all()
+            got, _ = await peer.recv_all(until=size)
             peer.close()
             return got
 
-    assert run(main()) > 1_000_000
+    assert run(main()) > size
 
 
 @LOOPS
-@pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
-def test_an_announced_close_does_not_wait_for_the_upload(run, tls):
+def test_an_announced_close_does_not_wait_for_the_upload(run):
     app = BlackBull()
 
     @app.route(path='/up', methods=['POST'])
@@ -380,8 +382,8 @@ def test_an_announced_close_does_not_wait_for_the_upload(run, tls):
         return Response(b'no', status=401)
 
     async def main():
-        async with served(app, tls=tls) as s:
-            peer = await Peer.connect(s.server, tls=tls)
+        async with served(app) as s:
+            peer = await Peer.connect(s.server)
             await peer.send(b'POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 300000\r\n\r\nhalf')
             start = time.monotonic()
             _, tail = await peer.recv_all()

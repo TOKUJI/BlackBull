@@ -56,6 +56,9 @@ class BufferReader(AbstractReader):
     #: close lingers: a request still arriving, a WebSocket, a raw protocol or
     #: a retirement.
     peer_sending = False
+    #: The connection is ending before the request body did, so the close
+    #: lingers if anything was written.
+    body_open = False
 
     def __init__(self, buf: ReadBuffer, proto: ConnectionProtocol) -> None:
         self._buf = buf
@@ -545,8 +548,8 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
             self.shut()
             return
         if not (self._eof or transport.is_closing()) and (
-                self.reader.peer_sending or self._rb.available
-                or (self._response_written and not self._arrived)):
+                self.reader.peer_sending or (self._response_written and (
+                    self.reader.body_open or self._rb.available or not self._arrived))):
             self.lingering = self._rb = Sink()
             self.resume_reading()
             if not self.tls:
