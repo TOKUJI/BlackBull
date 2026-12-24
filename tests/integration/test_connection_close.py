@@ -288,13 +288,13 @@ def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout, monkeypatch):
 
     async def main():
         async with served(app, tls=tls) as s:
-            stopped = await Peer.connect(s.server, tls=tls, rcvbuf=65536)
+            stopped = await Peer.connect(s.server, tls=tls, rcvbuf=16384)
             await stopped.send(ask.replace(b'%d', b'10000'))
             await asyncio.sleep(0.3)
             count = sent[0] - 3
-            slow = await Peer.connect(s.server, tls=tls, rcvbuf=65536)
+            slow = await Peer.connect(s.server, tls=tls, rcvbuf=16384)
             await slow.send(ask.replace(b'%d', b'%d' % count))
-            got, tail = await slow.recv_all(rate=250_000)
+            got, tail = await slow.recv_all(rate=170_000)
             stopped.close()
             slow.close()
             return got > count * len(piece), tail
