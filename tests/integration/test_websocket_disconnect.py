@@ -185,7 +185,7 @@ def test_a_handler_that_sends_without_a_pause_ends(run, http2, how, read, caplog
             await ws.leave(how)
             if how == 'close':
                 await _until(ws, CLOSE)
-            assert isinstance(await ends.next(1.5), WebSocketDisconnect)
+            assert isinstance(await ends.next(), WebSocketDisconnect)
             assert await _still_serves(server)
         assert not ends.errors
 

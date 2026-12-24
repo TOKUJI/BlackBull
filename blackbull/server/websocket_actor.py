@@ -157,8 +157,8 @@ class WebSocketActor(Actor):
         if self._task is None or self._ws_send.close_sent or self._denied:
             return
         if self._accepted or self._reader.ended:
-            logger.warning('cancelled the WebSocket handler on %s, which went on '
-                           'after its client left', self._conn.path)
+            logger.warning('cancelled the WebSocket handler on %s, which had not '
+                           'ended since its client left', self._conn.path)
         else:
             log_cap_hit('request_timeout', requested=self._request_timeout,
                         limit=self._request_timeout, scope_path=self._conn.path,
