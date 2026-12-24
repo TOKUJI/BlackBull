@@ -19,15 +19,15 @@ from .connection_protocol import ConnectionProtocol
 logger = logging.getLogger(__name__)
 
 TICK_S = 0.1
-#: What a peer must take in one timeout.  Below a drain's demand and one TCP
-#: segment, whose acknowledgement is the smallest step seen here.
+#: What a peer must take in one timeout; less than a drain demands.
 FLOOR_OCTETS = 32 * 1024
 #: How long to read off a peer that has everything but goes on sending, and one
 #: that is silent.
 LINGER_S = 30.0
 LINGER_QUIET_S = 5.0
-#: The second under TLS, whose peer cannot see the end before, unless its request
-#: body is still open; and both while the server stops or needs the descriptor.
+#: In place of ``LINGER_QUIET_S`` under TLS, whose peer learns of the end only
+#: afterwards, unless its request body is open; in place of both while the server
+#: stops or needs the descriptor.
 LINGER_BRIEF_S = 0.25
 
 #: ``struct tcp_info``: segments not acknowledged, octets acknowledged, octets not sent.
@@ -93,6 +93,8 @@ class LingeringConnection(ConnectionProtocol):
                 transport.write_eof()       # the peer sees the end now
         else:
             self.shut()
+        self._eof = True                    # what still arrives is not the reader's
+        self._wake()
         if self.lingering is not None or self.tls or transport.get_write_buffer_size():
             self.closings.add(self)
 
@@ -115,7 +117,7 @@ class _Closing:
         self.taken_at = now
         self.empty: int | None = None           # taken so far, when last found empty
         self.delivered_at: float | None = None
-        self.heard_at = now
+        self.heard_at = now                     # only once delivered
 
 
 class ClosingConnections:
@@ -149,6 +151,15 @@ class ClosingConnections:
             self._look(protocol, state, now)
 
     def _look(self, protocol: LingeringConnection, state: _Closing, now: float) -> None:
+        sink = protocol.lingering
+        if sink is not None and state.delivered_at is not None:
+            if sink.heard:
+                sink.heard = False
+                state.heard_at = now
+            if self._lingered(protocol, now - state.delivered_at, now - state.heard_at):
+                protocol.shut()
+                self._closing[protocol] = _Closing(now)
+            return
         transport = protocol.transport
         assert transport is not None
         buffered = transport.get_write_buffer_size()    # under TLS, not all of it
@@ -159,18 +170,10 @@ class ClosingConnections:
             unacked, taken, unsent = info
             unsent += buffered
             empty = not (unacked or unsent)
-        sink = protocol.lingering
-        if sink is not None and sink.heard:
-            sink.heard = False
-            state.heard_at = now
         if empty and state.empty == taken:
             # Twice: the loop may have had more to pass to the kernel.
-            if state.delivered_at is None:
-                state.delivered_at = now
             if sink is not None:
-                if self._lingered(protocol, state, now):
-                    protocol.shut()
-                    self._closing[protocol] = _Closing(now)
+                state.delivered_at = state.heard_at = now
                 return
             if info is not None:
                 transport.abort()       # the peer owes no close_notify (RFC 8446 6.1)
@@ -188,11 +191,8 @@ class ClosingConnections:
                             connection_id=protocol.connection_id)
             transport.abort()
 
-    def _lingered(self, protocol: LingeringConnection, state: _Closing, now: float) -> bool:
-        assert state.delivered_at is not None
-        since = now - state.delivered_at
+    def _lingered(self, protocol: LingeringConnection, waited: float, quiet: float) -> bool:
         if self._brief():
-            return since >= LINGER_BRIEF_S
-        quiet = now - max(state.heard_at, state.delivered_at)
+            return waited >= LINGER_BRIEF_S
         brief = protocol.tls and not protocol.reader.body_open
-        return since >= LINGER_S or quiet >= (LINGER_BRIEF_S if brief else LINGER_QUIET_S)
+        return waited >= LINGER_S or quiet >= (LINGER_BRIEF_S if brief else LINGER_QUIET_S)

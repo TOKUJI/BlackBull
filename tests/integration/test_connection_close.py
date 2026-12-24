@@ -379,6 +379,22 @@ def test_a_raw_handler_that_ends_first_delivers_its_end(run, tls):
 
 @LOOPS
 @pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
+def test_an_http2_connection_error_ends_the_service_at_once(run, tls):
+    async def main():
+        async with served(_app(), tls=tls) as s:
+            peer = await s.lazy_wire(alpn=['h2'])
+            await peer.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _frame(4, 0, 0)
+                            + _frame(0, 0, 0))              # DATA on stream 0
+            for _ in range(10):         # a peer that is not reading yet
+                await asyncio.sleep(0.02)
+                await peer.send(_frame(6, 0, 0, bytes(8)))
+            return s.server.active_connections, s.server.held_connections
+
+    assert run(main()) == (0, 1)
+
+
+@LOOPS
+@pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
 def test_a_peer_that_never_stops_sending_is_cut(run, tls, monkeypatch):
     from blackbull.server import closing
     monkeypatch.setattr(closing, 'LINGER_S', 0.5)

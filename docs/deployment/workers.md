@@ -29,8 +29,9 @@ TLS preparation is bounded by `BB_HEADER_TIMEOUT`, or the event loop's TLS
 handshake timeout when zero. A closing connection keeps its held slot while the
 peer takes at least 32 KiB of the remaining output in every `BB_WRITE_TIMEOUT`
 (30 seconds when zero); otherwise it is dropped. A peer that has everything but
-may still be sending is read off for up to 30 seconds, ending after at most 5 of
-silence, and for 0.25 while accepting is paused or the server stops.
+may still be sending is read off until it has been silent for 5 seconds (0.25
+over TLS, unless its request body is unfinished), for at most 30; for 0.25
+seconds while accepting is paused or the server stops.
 
 ## Pre-fork multi-worker
 

@@ -154,7 +154,8 @@ three rules, over TLS and cleartext alike:
   `BB_WRITE_TIMEOUT`.
 - The descriptor is freed in bounded time whatever the peer does.
 - A connection whose peer has everything delays neither `stop()` nor a paused
-  accept.
+  accept. Over TLS only Linux tells (`TCP_INFO`); elsewhere they wait for the
+  peer's `close_notify` as well.
 
 Input that meets a closed socket resets the connection, and the peer can lose
 what it has not read. So a peer that may still be sending is read off first:
