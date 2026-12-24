@@ -16,14 +16,14 @@ from collections.abc import Iterable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import NamedTuple
-from urllib.parse import urlsplit
 
 from ..connection import Connection
 from ..headers import Headers
 from ..headers import _owned_response_fields
 from ..native import NativeResponse
 from ..protocol.field_grammar import (
-    FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members)
+    DEFAULT_PORTS, FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members,
+    split_host)
 from .utils import as_middleware
 
 #: Narrower than RFC 9110 §15's heuristically cacheable set: caching an error
@@ -43,6 +43,9 @@ _UNSTORABLE = frozenset((b'no-store', b'private', b'no-cache'))
 #: Cap on the variants one base key holds, so a peer varying an ``Accept-*``
 #: header cannot grow one bucket without bound.
 _MAX_VARIANTS_PER_KEY = 16
+
+#: A varying request value longer than this is kept as its digest.
+_MAX_KEPT_VALUE = 256
 
 #: RFC 9110 §15.4.5 — representation metadata a 304 should not repeat; the
 #: stored response's other fields go out as they would on its 200.
@@ -90,7 +93,7 @@ class _StoredResponse(NamedTuple):
 
 
 class _Variants:
-    """Everything cached for one method, origin, path and query string.
+    """Everything cached for one base key.
 
     The ``Vary`` field names sit beside the entries they key, so they cannot be
     evicted ahead of them — which a second LRU over the names would allow.
@@ -133,7 +136,9 @@ class Cache:
         # every middleware sees a native Connection: the only requests to
         # decline here are the non-HTTP ones.
         if (conn.type != 'http' or conn.method not in self._cacheable_methods
-                or (conn.method not in _DEFAULT_CACHEABLE_METHODS and b'if-none-match' in conn.headers)):
+                or _may_have_body(conn)
+                or (conn.method not in _DEFAULT_CACHEABLE_METHODS
+                    and b'if-none-match' in conn.headers)):
             await call_next(conn, receive, send)
             return
         if not self._cache_authenticated and b'authorization' in conn.headers:
@@ -152,10 +157,12 @@ class Cache:
             # No unambiguous origin: bypass rather than share a bucket.
             await call_next(conn, receive, send)
             return
-        base_key = (conn.method, origin, conn.path, conn.query_string)
+        # Mounts and middleware can rewrite ``path`` apart from ``raw_path``.
+        base_key = (conn.method, origin, conn.root_path, conn.path, conn.raw_path,
+                    conn.query_string)
         variants = self._store.get(base_key)
-        variant_key = (_variant_key(variants.vary_fields, conn.headers)
-                       if variants else ())
+        vary_fields = variants.vary_fields if variants else ()
+        variant_key = _variant_key(vary_fields, conn.headers) if vary_fields else ()
         entry = variants.entries.get(variant_key) if variants else None
 
         # --- cache hit? ---
@@ -169,7 +176,7 @@ class Cache:
             return
 
         # --- cache miss: hand the response to a capture, which decides ---
-        capture = _Capture(self, conn, send, base_key)
+        capture = _Capture(self, conn, send, base_key, vary_fields, variant_key)
         await call_next(conn, receive, capture.send)
         await capture.release()         # a handler that never sent a body
 
@@ -182,7 +189,7 @@ class Cache:
         return (status in self._cacheable_statuses and directives is not None
                 and not any(name in _UNSTORABLE for name, _ in directives))
 
-    def _remember(self, base_key: tuple, req_headers: Headers,
+    def _remember(self, base_key: tuple, key: tuple,
                   vary_fields: tuple[bytes, ...], status: int,
                   headers: list[tuple[bytes, bytes]],
                   directives: list[tuple[bytes, bytes | None]], body: bytes,
@@ -200,7 +207,6 @@ class Cache:
             # Keys built from the old Vary field names are unreachable now.
             bucket.vary_fields = vary_fields
             bucket.entries.clear()
-        key = _variant_key(vary_fields, req_headers)
         stored = _owned_response_fields(headers)
         stored.discard(b'age')
         entry = bucket.entries[key] = _StoredResponse(
@@ -232,15 +238,20 @@ class _Capture:
     [`Cache.__call__`][blackbull.middleware.cache.Cache] the hit/miss decision
     alone.
     """
-    __slots__ = ('_cache', '_conn', '_send', '_base_key', '_held',
+    __slots__ = ('_cache', '_request_fields', '_send', '_base_key',
+                 '_looked_up_fields', '_variant_key', '_held',
                  '_status', '_headers', '_directives', '_vary_fields', '_released')
 
     def __init__(self, cache: 'Cache', conn: Connection, send,
-                 base_key: tuple):
+                 base_key: tuple, vary_fields: tuple[bytes, ...], variant_key: tuple):
         self._cache = cache
-        self._conn = conn
+        # What the client sent: the layers inside may change ``conn.headers``.
+        self._request_fields = list(conn.headers)
         self._send = send
         self._base_key = base_key
+        #: The key the lookup used, and the ``Vary`` fields it is made from.
+        self._looked_up_fields = vary_fields
+        self._variant_key = variant_key
         self._held: list[NativeResponse] = []
         self._status: int | None = None
         self._headers: list[tuple[bytes, bytes]] = []
@@ -304,10 +315,13 @@ class _Capture:
                     buffered.header = self._headers
                     break
         if etag is not None:
-            entry = self._cache._remember(self._base_key, self._conn.headers,
+            key = (self._variant_key if self._vary_fields == self._looked_up_fields
+                   else _variant_key(self._vary_fields, Headers(self._request_fields)))
+            entry = self._cache._remember(self._base_key, key,
                                           self._vary_fields, self._status,
                                           self._headers, self._directives, body, etag)
-            inm = self._conn.headers.get_combined(b'if-none-match')
+            inm = b', '.join([value for name, value in self._request_fields
+                              if name == b'if-none-match'])
             if inm and (reply := entry.response(inm, conditional_only=True)) is not None:
                 self._held.clear()
                 self._released = True
@@ -327,33 +341,25 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
     make a different origin (RFC 9110 §4.3.1).
     """
     scheme = conn.scheme
-    default_port = {'http': 80, 'https': 443}.get(scheme)
+    default_port = DEFAULT_PORTS.get(scheme)
     if default_port is None:
         return None
-    host_field = conn.headers.get(b'host')
-    if host_field:
-        authority = host_field.decode('ascii')
+    if value := conn.headers.get(b'host'):
+        host, port = split_host(value, default_port)
+        literal = value.startswith(b'[')
     elif conn.server is not None:
         host, port = conn.server
-        # ASGI server tuples use an unbracketed IPv6 address; URI
-        # authority syntax needs brackets to distinguish it from a port.
-        authority = (f'[{host}]'
-                     if ':' in host and not host.startswith('[') else host)
-        if port is not None:
-            authority += f':{port}'
+        if port is None:
+            port = default_port
+        # An ASGI server tuple states an IPv6 address without its brackets.
+        literal = ':' in host and not host.startswith('[')
     else:
         return None
-    try:
-        parts = urlsplit('//' + authority)
-        host, port = parts.hostname, parts.port
-    except ValueError:  # a port beyond 65535
+    if not host or port > 65535 or '/' in host:     # a Unix socket's path is no authority
         return None
-    if not host:
-        return None
-    # urlsplit lowercases the hostname; brackets keep an IP literal distinct
-    # from a registered name.
-    return (scheme, f'[{host}]' if authority.startswith('[') else host,
-            default_port if port is None else port)
+    # Brackets keep an IP literal distinct from a registered name.  Its case
+    # stays: a zone's may matter.
+    return scheme, f'[{host}]' if literal else host.lower(), port
 
 
 def _must_not_store(directives: list[tuple[bytes, bytes | None]] | None) -> bool:
@@ -585,7 +591,33 @@ def _vary_fields(fields: Iterable[tuple[bytes, bytes]]
 
 def _variant_key(vary_fields: tuple[bytes, ...], headers: Headers) -> tuple:
     """The key of one variant: the request's values for those field names."""
-    return tuple(headers.get(name, b'') for name in vary_fields)
+    return tuple([_varying_value(headers, name) for name in vary_fields])
+
+
+def _varying_value(headers: Headers, name: bytes) -> bytes | tuple[bytes] | None:
+    """All lines of one field, ``None`` when absent; a long value as a digest,
+    in a tuple so that no value a client sends can equal it."""
+    lines = headers.getlist(name)
+    if not lines:
+        return None
+    # Kept apart by an LF, which no value holds: the handler can tell
+    # ``a, b`` from two lines.
+    value = lines[0][1] if len(lines) == 1 else b'\n'.join([line for _, line in lines])
+    if len(value) > _MAX_KEPT_VALUE:
+        return (hashlib.sha256(value).digest(),)
+    return value
+
+
+def _may_have_body(conn: Connection) -> bool:
+    """Whether the request has content.  An external ASGI host may not say:
+    then a GET or HEAD is taken to have none, any other method to have some."""
+    if (has_body := getattr(conn._receive, 'has_body', None)) is not None:
+        return has_body
+    if length := conn.headers.get(b'content-length'):
+        return length != b'0'
+    if conn.http_version.startswith('1'):
+        return b'transfer-encoding' in conn.headers
+    return conn.method not in _DEFAULT_CACHEABLE_METHODS
 
 
 def _response_etag(fields: Iterable[tuple[bytes, bytes]]) -> bytes | None:

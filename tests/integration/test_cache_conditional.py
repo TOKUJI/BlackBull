@@ -114,5 +114,5 @@ async def test_conditional_post_reaches_the_handler_beside_a_cached_post(client_
     conditional = (b'if-none-match', b'*')
     async with served(app) as server, client_type('127.0.0.1', server.server.port) as client:
         for headers, handled in (([conditional], 1), ([], 2), ([], 2), ([conditional], 3)):
-            reply = await _get(client, *headers, method='POST')
+            reply = await _get(client, (b'content-length', b'0'), *headers, method='POST')
             assert (reply.status, reply.body, len(calls)) == (200, BODY.encode(), handled)

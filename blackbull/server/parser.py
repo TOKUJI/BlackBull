@@ -13,8 +13,8 @@ from ..protocol.field_grammar import (METHOD_TEXT, SCHEME_TEXT, URI_SCHEME_RE,
 from ..protocol.framing import method_is, parse_content_length
 from ..connection import Connection
 from ..headers import Headers
-from ..protocol.field_grammar import (FieldError, authority_is_valid, connect_target_is_valid,
-                                      host_field_value, split_host)
+from ..protocol.field_grammar import (DEFAULT_PORTS, FieldError, authority_is_valid,
+                                      connect_target_is_valid, host_field_value, split_host)
 from .request_target import split_path_query
 
 
@@ -60,14 +60,11 @@ def _build_h2_connection(method: str, path: str, raw_path: bytes,
     return c
 
 
-_DEFAULT_PORTS = {'http': 80, 'https': 443}
-
-
 def _same_entity(host: bytes, authority: bytes, scheme: str) -> bool:
     """RFC 3986 §6.2.3 scheme-based normalisation: a default or empty port,
     and the host as a registered name or, if an IPv6 literal, as an address
     (RFC 5952 §2)."""
-    default = _DEFAULT_PORTS.get(scheme)
+    default = DEFAULT_PORTS.get(scheme)
     host_name, host_port = split_host(host, default)
     name, port = split_host(authority, default)
     if host_port != port:
@@ -123,7 +120,7 @@ def _request_headers_with_host(frame, scheme: str) -> list | None:
     except FieldError as exc:
         frame._mark_malformed(str(exc))
         return None
-    if host is None and scheme in _DEFAULT_PORTS:
+    if host is None and scheme in DEFAULT_PORTS:
         frame._mark_malformed('missing :authority and Host')
         return None
     return frame.headers
