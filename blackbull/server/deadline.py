@@ -98,6 +98,23 @@ class Deadline(_Armed):
         self._on_expiry()
 
 
+class ReadDeadline(_Armed):
+    """Raises ``TimeoutError`` from the wait *fail_wait* ends, in whichever
+    task waits.  Disarm it when the read is over."""
+
+    __slots__ = ('_fail_wait',)
+
+    def __init__(self, fail_wait: Callable[[BaseException], bool]) -> None:
+        super().__init__()
+        self._fail_wait = fail_wait
+
+    def _expire(self) -> None:
+        # Input has just arrived if it fails: the read may wait again, so the
+        # next tick asks again.
+        if self._fail_wait(TimeoutError()):
+            self.disarm()
+
+
 class Guard(_Armed):
     """Bound the body of ``with guard.within(seconds):`` and raise ``TimeoutError``.
 

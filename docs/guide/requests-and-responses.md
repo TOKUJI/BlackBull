@@ -43,7 +43,9 @@ Read-side surface:
 `body()` drains the receive channel at most once; `json()` and
 `text()` share the same cache, and a handler that also declares
 `body: bytes` (or a dataclass body parameter) receives the same
-cached bytes — the body is never read twice.  Handlers that don't
+cached bytes — the body is never read twice.  Several tasks may call them
+at once, and a call after one that timed out returns the whole body.  A body
+that failed fails the same way on every read.  Handlers that don't
 declare a `Connection` pay nothing: injection is decided when the route
 is registered, and the full `(conn, receive, send)` form is
 unaffected.
@@ -100,7 +102,8 @@ async def echo(conn, receive, send):
 `read_body` reads all body chunks until `more_body=False` and
 returns a single `bytes` object.  The stream is consumed — call
 at most once per request (typically inside a middleware, not the
-handler itself).
+handler itself).  A call that is cancelled loses what it had read, which
+`conn.body()` keeps.
 
 For streaming uploads, iterate `conn.stream()`: it yields one chunk at a
 time, where `read_body` buffers them all.  Reading `receive()` directly is
@@ -127,7 +130,8 @@ decision back to the application.  Both are documented in full under
 A handler *can* still see a 413: when a chunked HTTP/1.1 body crosses
 the cap mid-stream, reading the body raises `HTTPException(413)`, which the
 dispatcher answers like any other status-carrying error — so an
-`@app.on_error(413)` handler is honoured.
+`@app.on_error(413)` handler is honoured.  Do not read the body in that
+handler: it raises again, and the default response goes out instead.
 
 ### Noticing that the client left
 

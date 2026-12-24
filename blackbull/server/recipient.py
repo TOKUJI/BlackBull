@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 from abc import ABC, abstractmethod
 from collections import deque
+from functools import partial
 from http import HTTPStatus
 from time import monotonic as _monotonic
 from typing import Any, Awaitable, Callable, Coroutine, NoReturn, Optional
@@ -16,18 +17,18 @@ from ..protocol.http1 import (ChunkedDecoder, FieldsTooLarge, IncompleteReadErro
                               MessageError)
 from .cap_log import log_cap_hit
 from . import deadline as _deadline
-from .deadline import Deadline, Guard
+from .deadline import Deadline, ReadDeadline
 from .sender import AbstractWriter, AsyncioWriter
 from .ws_codec import (
     FramePayloadTooLarge, InvalidFrameLength, MessageTooLarge, WSOpcode,
-    encode_frame, read_frame_header, read_payload,
+    WSFrameHeader, encode_frame, read_extended_length, read_frame_header, read_payload,
 )
 from .constants import WSCloseCode
 from .rate_window import ByteRateFloor, RateWindow
 from ..asgi import ASGIEvent
 from ..env import get_settings
 from ..connection import Connection, disconnected, mark_disconnected
-from ..request import ClientDisconnected, client_gone
+from ..request import ClientDisconnected, OneReader, client_gone
 from ..protocol.frame_types import FrameBase, Data, DEFAULT_INITIAL_WINDOW_SIZE, ErrorCodes
 from ..event import Event, EventDispatcher
 import logging
@@ -90,7 +91,6 @@ def _ws_disconnect(code: int | None):
     from ..websocket import WebSocketDisconnect  # noqa: PLC0415
     return WebSocketDisconnect(code or WSCloseCode.ABNORMAL)
 
-_H2_DISCONNECT = object()       # as ``_WS_CLOSED``, for the H2 queue
 
 # RFC 6455 §5.5 control opcodes.
 _WS_CONTROL_OPS = (WSOpcode.CLOSE, WSOpcode.PING, WSOpcode.PONG)
@@ -178,6 +178,9 @@ class AbstractReader(ABC):
 
     #: A task is waiting for input.  A reader that sets this has ``evict``.
     waiting = False
+
+    #: Raises an exception from that wait; ``None`` for a reader that cannot.
+    fail_wait: Callable[[BaseException], bool] | None = None
 
     def has_buffered(self) -> bool:
         """True when bytes are already buffered, so a read need not block.
@@ -337,7 +340,7 @@ class BaseRecipient(ABC):
     async def __call__(self) -> dict: pass
 
 
-class HTTP1Recipient(BaseRecipient):
+class HTTP1Recipient(OneReader, BaseRecipient):
     """Yield lazy HTTP/1.1 request-body slices as http.request events.
 
     *framing* is ``request_framing(conn.headers)``, already validated; the body
@@ -349,7 +352,6 @@ class HTTP1Recipient(BaseRecipient):
 
     def __init__(self, reader: AbstractReader, conn: Connection,
                  *, body_timeout: float = 0.0,
-                 deadline: Guard | None = None,
                  chunk_size: int | None = None,
                  chunk_max: int | None = None,
                  max_body: int | None = None,
@@ -386,7 +388,8 @@ class HTTP1Recipient(BaseRecipient):
         # ``BB_BODY_TIMEOUT``, applied per ``_read_with_timeout`` call — which is
         # per *slice* on both framings; see env-vars.md.
         self._body_timeout = body_timeout
-        self._deadline = deadline
+        self._deadline = (ReadDeadline(reader.fail_wait)
+                          if body_timeout > 0 and reader.fail_wait is not None else None)
         self.bind(conn, framing)
 
     def bind(self, conn: Connection,
@@ -418,12 +421,9 @@ class HTTP1Recipient(BaseRecipient):
         self._body_wait = 0.0
         self._judged_wait = 0.0
         self._rate_floor = None         # made on the first body chunk
-        # Over the size cap, below the rate floor or past body_timeout; see
-        # [`must_close`][].
-        self._body_refused = False
-        # A chunked-framing violation; see [`must_close`][].
-        self.framing_broken = False
-        #: EOF came before the body's end.
+        # Makes the error every read raises once one has failed.
+        self._failure: Callable[[], Exception] | None = None
+        #: The connection ended before the body did.
         self.peer_left = False
         return self
 
@@ -431,31 +431,16 @@ class HTTP1Recipient(BaseRecipient):
     def must_close(self) -> bool:
         """This connection cannot carry another request.
 
-        Two causes, one consequence.  A chunked-framing violation leaves the
-        byte stream desynced; a body refused for size, rate or time leaves
-        octets we did not read.  Either way the bytes that follow are the
-        peer's to choose, and parsing them as the next request line is the
-        request-smuggling shape — so the answer is to close, not to resynchronise.
+        A body that broke its framing, or was refused for size, rate or time,
+        leaves bytes that are the peer's to choose.  Parsing them as the next
+        request line is the request-smuggling shape — so the answer is to
+        close, not to resynchronise.
         """
-        return self.framing_broken or self._body_refused
+        return self._failure is not None
 
-    def needs_drain(self) -> bool:
-        """True if a declared request body may still be buffered unread.
-
-        A handler that ignores ``receive`` (e.g. a 404/405 response to a POST)
-        leaves the body bytes in the reader; the next keep-alive request would
-        then parse them as its request line.  A body-less request (GET, no
-        Content-Length, not chunked) never needs draining.
-
-        Kept as the named question it is, for tests and for a directly-driven
-        recipient; the actor asks [`after_dispatch`][] instead, which answers
-        this and ``must_close`` in one call.
-        """
-        if self.framing_broken or self._body_refused:
-            # Draining a refused body would read the very octets the refusal
-            # declined, and re-raise the 413 on the way.
-            return False
-        return not self._done and (self._chunked or bool(self._content_length))
+    def _fail(self, error: Callable[[], Exception]) -> Exception:
+        self._failure = error
+        return error()
 
     def drain_settles(self) -> bool:
         """Whether the drain after the response can ready the connection for
@@ -476,7 +461,7 @@ class HTTP1Recipient(BaseRecipient):
         body stands between here and the next request), or
         ``CONNECTION_MUST_CLOSE``.
         """
-        if self.framing_broken or self._body_refused:
+        if self._failure is not None:
             return CONNECTION_MUST_CLOSE
         if not self._done and (self._chunked or bool(self._content_length)):
             return CONNECTION_NEEDS_DRAIN
@@ -491,16 +476,15 @@ class HTTP1Recipient(BaseRecipient):
         try:
             data = await decoder.next()
         except FieldsTooLarge as exc:
-            self.framing_broken = True
             log_cap_hit('h1_chunk_line_length', requested=exc.length,
                         limit=_CHUNK_LINE_MAX, scope_path=self._req_path,
                         protocol='http1')
-            raise _body_error(HTTPStatus.BAD_REQUEST,
-                              'chunk framing line exceeds length limit') from None
+            raise self._fail(partial(
+                _body_error, HTTPStatus.BAD_REQUEST,
+                'chunk framing line exceeds length limit')) from None
         except MessageError as exc:
-            # The stream is desynced: the actor closes rather than keep-alive.
-            self.framing_broken = True
-            raise _body_error(HTTPStatus.BAD_REQUEST, str(exc)) from None
+            raise self._fail(partial(
+                _body_error, HTTPStatus.BAD_REQUEST, str(exc))) from None
         if data is None:
             self._done = True
             return None
@@ -521,47 +505,46 @@ class HTTP1Recipient(BaseRecipient):
         """
         self._body_seen += len(chunk)
         if self._max_body and self._body_seen > self._max_body:
-            self._body_refused = True
-            self._done = True
             log_cap_hit('max_body_size',
                         requested=self._body_seen, limit=self._max_body,
                         scope_path=self._req_path, protocol='http1')
-            raise _body_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                f'request body exceeds {self._max_body} bytes')
+            raise self._fail(partial(
+                _body_error, HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                f'request body exceeds {self._max_body} bytes'))
         if self._min_rate:
             floor = self._rate_floor
             if floor is None:
                 floor = self._rate_floor = ByteRateFloor(self._min_rate, self._min_rate_grace)
             waited, self._judged_wait = self._body_wait - self._judged_wait, self._body_wait
             if floor.record(len(chunk), waited):
-                self._body_refused = True
-                self._done = True
                 log_cap_hit('min_body_rate', requested=floor.observed,
                             limit=self._min_rate,
                             scope_path=self._req_path, protocol='http1')
-                raise ClientDisconnected()
+                raise self._fail(ClientDisconnected)
         return chunk
 
-    async def _read_with_timeout(self, coro, _payload: bool = False):
-        """Run *coro* under the configured body_timeout, if any.
+    async def _read_with_timeout(self, read, payload: bool = False):
+        """Await *read*, one read of the reader, under ``BB_BODY_TIMEOUT``.
 
         Also the one place body reads wait, which is why the rate detector's
         clock lives here: the elapsed time it accumulates is transport-wait
         time only, never the handler's own.
         """
+        if payload and self._reader.has_buffered():
+            return await read       # returns what there is
         # ``None``, not 0.0, for "not timing": a clock reading is a value, not a
         # flag, and 0.0 is one a monotonic clock is allowed to return.
         t0 = _monotonic() if self._min_rate else None
+        deadline = self._deadline
         try:
-            if self._body_timeout > 0 and self._deadline is not None:
-                with self._deadline.within(self._body_timeout):
-                    return await coro
-            if self._body_timeout > 0:
-                # Fallback for a caller with no Guard; same
-                # per-call semantics, but a fresh Timeout per chunk.
-                return await asyncio.wait_for(coro, timeout=self._body_timeout)
-            return await coro
+            if deadline is not None:
+                deadline.arm(self._body_timeout)
+            elif self._body_timeout > 0:
+                return await asyncio.wait_for(read, self._body_timeout)
+            return await read
         finally:
+            if deadline is not None:
+                deadline.disarm()
             if t0 is not None:
                 self._body_wait += _monotonic() - t0
 
@@ -569,63 +552,69 @@ class HTTP1Recipient(BaseRecipient):
         """The next body chunk, or ``None`` once the body is complete, for the
         request of *channel* or for the server.
 
-        ``None``, not ``b''`` — an empty body is a real body.  Asking again past the end keeps answering ``None``.  A peer that
+        ``None``, not ``b''`` — an empty body is a real body.  Asking again past
+        the end keeps answering ``None``.  A peer that
         vanishes mid-body raises [`ClientDisconnected`][] — a truncated
         upload must never read as a complete one — and so does a body-read
-        timeout, which is recorded as a cap hit first.
+        timeout, which is recorded as a cap hit first.  Once a read has
+        failed, every later one fails the same way.
 
         The Internals page states the receive-path invariant this implements.
         """
-        if channel is not None and channel._body is None:   # ended before this first step
-            return await channel._no_chunk()
-        if self._done:
-            return None
+        while True:
+            if channel is not None and channel._body is None:   # its request has ended
+                return await channel._no_chunk()
+            if self._failure is not None:
+                raise self._failure()
+            if self._done:
+                return None
+            if not self._reading:
+                break
+            await self._next_turn()
+        self._reading = True
         try:
             if self._chunked:
                 return await self._next_chunked()
-            else:
-                # Transport-paced up-to-n slices (env-vars.md,
-                # ``BB_BODY_CHUNK_MAX``).  ``b''`` means the peer is gone — a
-                # reader parks rather than returning short when more may come —
-                # so an unspent Content-Length is a truncated upload.
-                if self._content_length:
-                    n = min(self._content_length, self._chunk_max)
-                    body = await self._read_with_timeout(self._reader.read(n))
-                    # Gate on the *length*, not truthiness: forward progress is
-                    # the reader's return value, so "zero bytes came back" is
-                    # what ends the loop.  Identical for ``bytes``; the
-                    # difference is a reader whose reads do not return ``bytes``.
-                    if not len(body):
-                        raise IncompleteReadError(b'')
-                    self._content_length -= len(body)
-                    if self._content_length == 0:
-                        self._done = True
-                    return self._account(body)
+            if not self._content_length:
                 self._done = True
                 return None
-
-        except (asyncio.TimeoutError, TimeoutError):
-            # Distinguished from EOF mid-body only so operators see the cap hit;
-            # the app sees the same HTTP_DISCONNECT either way.
-            log_cap_hit('body_timeout',
-                        requested=self._body_timeout,
-                        limit=self._body_timeout,
-                        scope_path=self._req_path,
-                        protocol='http1')
-            self._done = True
-            # The rest of the declared body may still arrive; read as the next
-            # request, it would desync the connection.
-            self._body_refused = True
-            raise ClientDisconnected() from None
+            # Transport-paced up-to-n slices (env-vars.md,
+            # ``BB_BODY_CHUNK_MAX``).  ``b''`` means the peer is gone — a
+            # reader parks rather than returning short when more may come —
+            # so an unspent Content-Length is a truncated upload.
+            body = await self._read_with_timeout(
+                self._reader.read(min(self._content_length, self._chunk_max)), True)
+            # Gate on the *length*, not truthiness: forward progress is
+            # the reader's return value, so "zero bytes came back" is
+            # what ends the loop.  Identical for ``bytes``; the
+            # difference is a reader whose reads do not return ``bytes``.
+            if not len(body):
+                raise IncompleteReadError(b'')
+            self._content_length -= len(body)
+            if self._content_length == 0:
+                self._done = True
+            return self._account(body)
         except ReadEvicted:
             raise client_gone(_UNREAD) from None
-        except EOFError:
-            # EOF mid-body — not a cap hit, and no synthetic 408.
-            self._done = True
-            self.peer_left = True
-            raise ClientDisconnected() from None
+        except (EOFError, OSError) as exc:
+            if isinstance(exc, TimeoutError) and exc.errno is None:
+                # BB_BODY_TIMEOUT: not the peer leaving, and with an errno it is
+                # the transport's.  The operator sees the cap hit; the app sees
+                # the same disconnect.
+                log_cap_hit('body_timeout',
+                            requested=self._body_timeout,
+                            limit=self._body_timeout,
+                            scope_path=self._req_path,
+                            protocol='http1')
+            else:
+                self.peer_left = True
+            raise self._fail(ClientDisconnected) from None
+        finally:
+            self._reading = False
+            if self._turn is not None:
+                self._pass_turn()
 
-    async def __call__(self) -> dict:
+    async def __call__(self, channel: 'HTTP1Channel | None' = None) -> dict:
         """The ASGI receive channel: the same body, encoded as event dicts.
 
         The only place the ``http.request`` dict is built, for whoever wants
@@ -639,7 +628,7 @@ class HTTP1Recipient(BaseRecipient):
         if self._done:
             return {'type': ASGIEvent.HTTP_DISCONNECT}
         try:
-            chunk = await self.next_chunk()
+            chunk = await self.next_chunk(channel)
         except ClientDisconnected:
             return {'type': ASGIEvent.HTTP_DISCONNECT}
         if chunk is None:
@@ -705,7 +694,7 @@ class HTTP1Channel:
     async def __call__(self) -> dict:
         body = self._body
         if body is not None:
-            return await body()
+            return await body(self)
         if self._told:
             return {'type': ASGIEvent.HTTP_DISCONNECT}
         self._told = True
@@ -737,7 +726,7 @@ class HTTP1Channel:
                 and not writer.closed_by_server)
 
 
-class HTTP2Recipient(BaseRecipient):
+class HTTP2Recipient(OneReader, BaseRecipient):
     """Deliver HTTP/2 body events from non-blocking put_DATAFrame calls.
 
     With credit_callback, replay flow credit only on consumption; never also
@@ -752,8 +741,6 @@ class HTTP2Recipient(BaseRecipient):
     _lost = False
     _on_loss: Callable[[], None] | None = None
     _on_disconnect: Callable[[], None] | None = None
-    #: The application is waiting for the peer's next DATA.
-    waiting = False
     _unread = False
 
     def __init__(self, frame: FrameBase | None = None,
@@ -769,8 +756,13 @@ class HTTP2Recipient(BaseRecipient):
         # The stream's own sender, which knows whether the response reached
         # the peer; it holds no Connection.
         self._sender = sender
-        self._queue: asyncio.Queue | None = None
-        self._queue_depth = queue_depth
+        #: ``(payload, end_stream, credit)`` of each frame not yet read.
+        self._frames: deque[tuple[bytes, bool, int]] | None = None
+        #: What the read underway waits on.
+        self._arrival: asyncio.Future | None = None
+        # In frames; ``_credit_budget`` bounds the octets when there is credit.
+        self._queue_depth = (queue_depth if credit_callback is None
+                             else queue_depth * _EVENT_CAP_MULTIPLIER)
         self._credit_cb = credit_callback
         self._credit_budget = credit_budget
         # Bytes enqueued but not yet consumed, and therefore not yet credited
@@ -808,14 +800,20 @@ class HTTP2Recipient(BaseRecipient):
         if isinstance(frame, Data):
             self.put_DATAFrame(frame)
 
-    def _ensure_queue(self) -> asyncio.Queue:
-        if self._queue is None:
-            # Consume-crediting mode bounds itself in put_DATAFrame, so the queue
-            # is unbounded and ``put_disconnect`` can always deliver.  Without a
-            # credit callback the queue keeps its frame-count maxsize.
-            maxsize = 0 if self._credit_cb is not None else self._queue_depth
-            self._queue = asyncio.Queue(maxsize=maxsize)
-        return self._queue
+    @property
+    def waiting(self) -> bool:
+        """The application is waiting for the peer's next DATA."""
+        return self._arrival is not None
+
+    def _put(self, payload: bytes, end_stream: bool, credit: int) -> None:
+        if self._frames is None:
+            self._frames = deque()
+        self._frames.append((payload, end_stream, credit))
+        self._wake()
+
+    def _wake(self) -> None:
+        if self._arrival is not None and not self._arrival.done():
+            self._arrival.set_result(None)
 
     @property
     def has_body(self) -> bool:
@@ -825,10 +823,6 @@ class HTTP2Recipient(BaseRecipient):
     def mark_end_of_stream_on_headers(self) -> None:
         """Mark this stream as ended on HEADERS (no body to deliver)."""
         self._end_of_stream_on_headers = True
-
-    @staticmethod
-    def make_item(frame: Data) -> tuple[bytes, bool]:
-        return frame.payload, bool(frame.end_stream)
 
     def _body_limits_refuse(self, nbytes: int) -> bool:
         """True when this arrival breaks a body limit and must be refused.
@@ -883,62 +877,36 @@ class HTTP2Recipient(BaseRecipient):
         """
         if self._body_limits_refuse(len(frame.payload)):
             return ErrorCodes.ENHANCE_YOUR_CALM
+        credit = 0
         if self._credit_cb is not None:
             # Flow-control debit is the full frame length including padding
             # (RFC 9113 §6.9.1) — credit must mirror it exactly.
-            fc_len = frame.length
-            if self._uncredited + fc_len > self._credit_budget:
+            credit = frame.length
+            if self._uncredited + credit > self._credit_budget:
                 # Past the advertised inbound window it was never credited for:
                 # a conformant peer is back-pressured well before this.
                 logger.warning(
                     'HTTP2Recipient inbound window overrun — refusing DATA frame')
                 log_cap_hit('h2_inbound_window_budget',
-                            requested=self._uncredited + fc_len,
+                            requested=self._uncredited + credit,
                             limit=self._credit_budget,
                             protocol='http2')
                 return ErrorCodes.FLOW_CONTROL_ERROR
-            queue = self._ensure_queue()
-            event_cap = self._queue_depth * _EVENT_CAP_MULTIPLIER
-            if queue.qsize() >= event_cap:
-                # Zero/tiny-frame flood; see ``_EVENT_CAP_MULTIPLIER``.
-                logger.warning(
-                    'HTTP2Recipient event-count cap hit — dropping DATA frame')
-                log_cap_hit('stream_queue_depth',
-                            requested=queue.qsize() + 1,
-                            limit=event_cap,
-                            protocol='http2')
-                return ErrorCodes.ENHANCE_YOUR_CALM
-            queue.put_nowait((self.make_item(frame), fc_len))
-            self._uncredited += fc_len
-            return None
-        try:
-            self._ensure_queue().put_nowait((self.make_item(frame), 0))
-            return None
-        except asyncio.QueueFull:
+        if self._frames is not None and len(self._frames) >= self._queue_depth:
+            # With credit, a zero/tiny-frame flood; see ``_EVENT_CAP_MULTIPLIER``.
             logger.warning('HTTP2Recipient queue full on stream — dropping DATA frame')
             log_cap_hit('stream_queue_depth',
-                        requested=self._queue_depth + 1,
+                        requested=len(self._frames) + 1,
                         limit=self._queue_depth,
                         protocol='http2')
             return ErrorCodes.ENHANCE_YOUR_CALM
+        self._uncredited += credit
+        self._put(frame.payload, bool(frame.end_stream), credit)
+        return None
 
-    def put_end_of_stream(self) -> bool:
-        """Enqueue an empty final body event when request trailers end the stream.
-        """
-        return self._put_item((b'', True))
-
-    def _put_item(self, item) -> bool:
-        """Enqueue a native queue item.  False when the queue is full."""
-        try:
-            self._ensure_queue().put_nowait((item, 0))
-            return True
-        except asyncio.QueueFull:
-            logger.warning('HTTP2Recipient queue full on stream — dropping %r', item)
-            log_cap_hit('stream_queue_depth',
-                        requested=self._queue_depth + 1,
-                        limit=self._queue_depth,
-                        protocol='http2')
-            return False
+    def put_end_of_stream(self) -> None:
+        """Enqueue an empty final body event when request trailers end the stream."""
+        self._put(b'', True, 0)
 
     @property
     def peer_gone(self) -> bool:
@@ -951,23 +919,14 @@ class HTTP2Recipient(BaseRecipient):
 
         *peer* says the peer ended it (RST_STREAM, a lost connection) rather
         than this server retiring the stream; a peer GOAWAY still lets
-        accepted streams answer.  Without a queue, a stream that ended
-        on HEADERS has no consumer waiting, so none is created for the
-        disconnect.
+        accepted streams answer.  The frames that came before it are read first.
         """
         if peer:
             self._peer_left = True
         self._disconnect_pending = True
         if self._on_disconnect is not None:
             self._on_disconnect()
-        if self._queue is None and self._end_of_stream_on_headers:
-            return
-        try:
-            self._ensure_queue().put_nowait((_H2_DISCONNECT, 0))
-        except asyncio.QueueFull:
-            # The app task is hopelessly behind; TaskGroup cancellation cleans up
-            # the stream regardless.  Unreachable in consume-crediting mode.
-            logger.warning('HTTP2Recipient: could not deliver http.disconnect — queue full')
+        self._wake()
 
     def _watch_disconnect(self, callback: Callable[[], None] | None) -> None:
         # A reset cancels the handler, but its ASGI listener can outlive it.
@@ -1002,9 +961,11 @@ class HTTP2Recipient(BaseRecipient):
         return n
 
     async def __call__(self) -> dict:
+        while self._reading:
+            await self._next_turn()
         if self._unread:
             return {'type': ASGIEvent.HTTP_DISCONNECT}
-        # Checked even when a queue exists: ``put_disconnect`` may have raced
+        # Before any disconnect: ``put_disconnect`` may have raced
         # ahead of the app's first read while the stream still ended cleanly at
         # HEADERS, and the complete (empty) body must precede any disconnect —
         # otherwise a body-reading handler on a body-less request sees a
@@ -1013,9 +974,8 @@ class HTTP2Recipient(BaseRecipient):
             self._initial_consumed = True
             self._done = True
             return {'type': ASGIEvent.HTTP_REQUEST, 'body': b'', 'more_body': False}
-        item = _H2_DISCONNECT if self._disconnect_pending and self._queue is None else await self._take()
-        if item is _H2_DISCONNECT:
-            self._done = True
+        item = await self._take()
+        if item is None:
             return {'type': ASGIEvent.HTTP_DISCONNECT}
         payload, end_stream = item
         # Set here, never read here — internals.md §Receive-path invariant.
@@ -1024,46 +984,61 @@ class HTTP2Recipient(BaseRecipient):
         return {'type': ASGIEvent.HTTP_REQUEST, 'body': payload,
                 'more_body': not end_stream}
 
-    async def _take(self):
-        """Pop the next queue item, replaying consume-time flow-control credit.
+    async def _take(self) -> tuple[bytes, bool] | None:
+        """The next frame's ``(payload, end_stream)``, once the peer has its
+        flow-control credit back; ``None`` after the last one of a stream that
+        was cut off.
 
         Shared by both channels so the credit contract cannot drift between
-        them: the peer is credited when the app *pops*, whichever channel it
-        pops through.
+        them: the peer is credited when the app *reads*, whichever channel it
+        reads through.
         """
-        queue = self._ensure_queue()
-        if queue.empty():
-            self.waiting = True
-            try:
-                item, credit = await queue.get()
-            finally:
-                self.waiting = False
-        else:
-            item, credit = queue.get_nowait()
-        if credit and self._credit_cb is not None:
-            # Decrement before the (interruptible) send so a racing
-            # take_uncredited() can never double-credit; worst case a
-            # cancellation mid-send under-credits by one frame.
-            self._uncredited -= credit
-            if (self._was_window_stalled
-                    and self._uncredited < self._credit_budget):
-                # The exemption marks an *interval* we back-pressured, so it has
-                # to end when the window reopens: a flag that only ever turns on
-                # would let one window-filling burst buy an unlimited drip.  The
-                # window restarts rather than resumes, so the exempted interval
-                # is not averaged into the next judgement.
-                self._was_window_stalled = False
-                if self._rate_floor is not None:
-                    self._rate_floor.reset()
-                self._rate_last = None
-            try:
-                await self._credit_cb(credit)
-            except Exception:
-                # Connection closing/gone — credit no longer matters; the
-                # disconnect event is the authoritative teardown signal.
-                logger.debug('consume-time WINDOW_UPDATE replay failed',
-                             exc_info=True)
-        return item
+        self._reading = True
+        try:
+            while not (frames := self._frames):
+                if self._disconnect_pending:
+                    return None
+                self._arrival = asyncio.get_running_loop().create_future()
+                try:
+                    await self._arrival
+                finally:
+                    self._arrival = None
+            payload, end_stream, credit = frames[0]
+            if credit:
+                # Once only, and the frame stays until the wait below is over: a
+                # read cancelled there leaves it to the next.
+                frames[0] = payload, end_stream, 0
+                await self._return_credit(credit)
+            frames.popleft()
+            return payload, end_stream
+        finally:
+            self._reading = False
+            if self._turn is not None:
+                self._pass_turn()
+
+    async def _return_credit(self, credit: int) -> None:
+        # Decrement before the (interruptible) send so a racing
+        # take_uncredited() can never double-credit.
+        self._uncredited -= credit
+        if (self._was_window_stalled
+                and self._uncredited < self._credit_budget):
+            # The exemption marks an *interval* we back-pressured, so it has
+            # to end when the window reopens: a flag that only ever turns on
+            # would let one window-filling burst buy an unlimited drip.  The
+            # window restarts rather than resumes, so the exempted interval
+            # is not averaged into the next judgement.
+            self._was_window_stalled = False
+            if self._rate_floor is not None:
+                self._rate_floor.reset()
+            self._rate_last = None
+        assert self._credit_cb is not None
+        try:
+            await self._credit_cb(credit)
+        except Exception:
+            # Connection closing/gone — credit no longer matters; the
+            # disconnect event is the authoritative teardown signal.
+            logger.debug('consume-time WINDOW_UPDATE replay failed',
+                         exc_info=True)
 
     def end(self) -> None:
         """The request is over: what it left unread is the server's to discard."""
@@ -1076,17 +1051,18 @@ class HTTP2Recipient(BaseRecipient):
         [`HTTP1Recipient.next_chunk`][HTTP1Recipient.next_chunk], so ``Connection.body()`` /
         ``stream()`` read one protocol and get both.
         """
-        if self._unread and not draining:
-            raise client_gone(_UNREAD)
-        if self._end_of_stream_on_headers and not self._initial_consumed:
-            self._initial_consumed = True
-            self._done = True
-            return None
-        if self._done:
-            return None
+        while True:
+            if self._unread and not draining:
+                raise client_gone(_UNREAD)
+            if self._end_of_stream_on_headers:
+                self._initial_consumed = self._done = True
+            if self._done:
+                return None
+            if not self._reading:
+                break
+            await self._next_turn()
         item = await self._take()
-        if item is _H2_DISCONNECT:
-            self._done = True
+        if item is None:
             raise ClientDisconnected()
         payload, end_stream = item
         if end_stream:
@@ -1184,6 +1160,10 @@ class WebSocketRecipient(BaseRecipient):
         # both yield on these two flags.
         self._reading = False
         self._servicing = False
+        # The frame a cancelled receive() had begun to read: its header, and
+        # its length once that is known.
+        self._frame: WSFrameHeader | None = None
+        self._frame_length: int | None = None
         # A control frame has been read or peeked on this connection.  Gates the
         # per-message watchdog work, which before the first one is pure overhead
         # — an echo workload pays one bool check per message instead.
@@ -1234,12 +1214,63 @@ class WebSocketRecipient(BaseRecipient):
         else:
             self._pending.append(item)
 
+    async def _or_keep(self, work: Awaitable[None], item) -> None:
+        """Await *work*, due before the app gets *item*; if the receive() that
+        read *item* is cancelled there, the next one gets it."""
+        try:
+            await work
+        except asyncio.CancelledError:
+            if self._event_queue is None:
+                await self._emit(item)
+                self._read_finished = self._terminal_code is not None
+            raise
+
     def _receive_error(self, error: ProtocolError) -> Exception:
         return error
 
     async def _read_step(self) -> bool:
         """Process one frame; return True only when the read side is finished.
         """
+        h = self._frame
+        if h is None:
+            h = await self._next_frame()
+        try:
+            length = self._frame_length
+            if length is None:
+                length = self._frame_length = await read_extended_length(
+                    self._reader, h.length)
+            payload = await read_payload(self._reader, h.masked, length,
+                                         max_length=self._max_frame_payload)
+        except FramePayloadTooLarge as exc:
+            log_cap_hit(self._frame_cap_name,
+                        requested=exc.declared,
+                        limit=self._max_frame_payload,
+                        scope_path=self._conn.path if self._conn else None,
+                        protocol='ws')
+            raise ProtocolError(
+                str(exc),
+                close_code=WSCloseCode.MESSAGE_TOO_BIG,
+            ) from exc
+        except InvalidFrameLength as exc:
+            raise ProtocolError(str(exc)) from exc
+        self._frame = None
+
+        match h.opcode:
+            case WSOpcode.TEXT | WSOpcode.BINARY | WSOpcode.CONTINUATION:
+                # A data frame is never terminal.
+                await self._handle_data_frame(h.opcode, payload, h.fin, h.rsv1)
+                return False
+            case WSOpcode.CLOSE | WSOpcode.PING | WSOpcode.PONG:
+                return await self._handle_control_frame(h.opcode, payload)
+            case _:
+                await self._handle_unknown_opcode()
+                return True
+        # Unreachable — the wildcard arm covers every opcode.  Present so every
+        # path has an explicit ``bool`` return (the CodeQL mixed-returns rule).
+        return False
+
+    async def _next_frame(self) -> WSFrameHeader:
+        """Read the next frame's header and judge it before its payload is read."""
         h = await read_frame_header(self._reader)
         if h.masked != self._require_masked:
             raise ProtocolError('unmasked client frame' if self._require_masked
@@ -1283,39 +1314,9 @@ class WebSocketRecipient(BaseRecipient):
                 f'RSV1 set on frame (opcode={h.opcode}) without '
                 f'negotiated permessage-deflate')
 
-        # ``h.length`` is the wire indicator (0–125, 126 or 127); the resolved
-        # extended length is judged inside ``read_payload``, which raises before
-        # any body byte is read off the wire.
-        try:
-            payload = await read_payload(
-                self._reader, h.masked, h.length,
-                max_length=self._max_frame_payload)
-        except FramePayloadTooLarge as exc:
-            log_cap_hit(self._frame_cap_name,
-                        requested=exc.declared,
-                        limit=self._max_frame_payload,
-                        scope_path=self._conn.path if self._conn else None,
-                        protocol='ws')
-            raise ProtocolError(
-                str(exc),
-                close_code=WSCloseCode.MESSAGE_TOO_BIG,
-            ) from exc
-        except InvalidFrameLength as exc:
-            raise ProtocolError(str(exc)) from exc
-
-        match h.opcode:
-            case WSOpcode.TEXT | WSOpcode.BINARY | WSOpcode.CONTINUATION:
-                # A data frame is never terminal.
-                await self._handle_data_frame(h.opcode, payload, h.fin, h.rsv1)
-                return False
-            case WSOpcode.CLOSE | WSOpcode.PING | WSOpcode.PONG:
-                return await self._handle_control_frame(h.opcode, payload)
-            case _:
-                await self._handle_unknown_opcode()
-                return True
-        # Unreachable — the wildcard arm covers every opcode.  Present so every
-        # path has an explicit ``bool`` return (the CodeQL mixed-returns rule).
-        return False
+        self._frame = h
+        self._frame_length = h.length if h.length < 126 else None
+        return h
 
     async def _drive_once(self) -> bool:
         """One [`_read_step`][] under the shared error handling.
@@ -1331,14 +1332,14 @@ class WebSocketRecipient(BaseRecipient):
             await self._close_channel(WSCloseCode.ABNORMAL)
             return True
         except ProtocolError as exc:
-            await self._send_close(exc.close_code)
+            await self._or_keep(self._send_close(exc.close_code), exc)
             await self._emit_disconnected(exc.close_code)
             # Any exception in the read loop is raised back to the app on its
             # next receive(); the close frame has already gone out.
             await self._emit(exc)
             return True
         except Exception as exc:
-            await self._send_close(WSCloseCode.INTERNAL_ERROR)
+            await self._or_keep(self._send_close(WSCloseCode.INTERNAL_ERROR), exc)
             await self._emit(exc)
             return True
 
@@ -1416,7 +1417,7 @@ class WebSocketRecipient(BaseRecipient):
         if (self._on_message is not None
                 and (self._read_ahead_needed is None
                      or self._read_ahead_needed())):
-            await self._on_message(message)
+            await self._or_keep(self._on_message(message), message)
         elif self._dispatcher is not None and self._conn is not None:
             is_text = isinstance(message, str)
             await self._dispatcher.emit(Event(
@@ -1438,7 +1439,8 @@ class WebSocketRecipient(BaseRecipient):
             code, reason_ok = _parse_close_payload(payload)
             if not reason_ok:
                 code = WSCloseCode.PROTOCOL_ERROR
-            await self._send_close(code)
+            self._terminal_code = code
+            await self._or_keep(self._send_close(code), _WS_CLOSED)
             await self._close_channel(code)
             return True
         if opcode == WSOpcode.PING:
@@ -1449,7 +1451,8 @@ class WebSocketRecipient(BaseRecipient):
 
     async def _handle_unknown_opcode(self) -> None:
         """Send a CLOSE frame and emit a disconnect event for an unknown opcode."""
-        await self._send_close(WSCloseCode.PROTOCOL_ERROR)
+        self._terminal_code = WSCloseCode.PROTOCOL_ERROR
+        await self._or_keep(self._send_close(WSCloseCode.PROTOCOL_ERROR), _WS_CLOSED)
         await self._close_channel(WSCloseCode.PROTOCOL_ERROR)
 
     def _encode_frame(self, payload: bytes, opcode: WSOpcode | int) -> bytes:
@@ -1583,9 +1586,10 @@ class WebSocketRecipient(BaseRecipient):
         reader owns it.  Returns True if any frame was serviced.
         """
         if (self._servicing or self._reading or self._read_finished
-                or self._event_queue is not None):
+                or self._event_queue is not None or self._frame is not None):
             # A reader task owns the wire when ``_event_queue`` is set — it
             # services control frames itself; the watchdog must not race it.
+            # With ``_frame`` set the next octets are payload.
             return False
         if not self._reader.has_buffered():
             return False
@@ -1897,10 +1901,9 @@ class RecipientFactory:
     @staticmethod
     def http1(reader: AbstractReader, conn: Connection, *,
               body_timeout: float = 0.0,
-              deadline: Guard | None = None,
               framing: tuple[int | None, bool]) -> HTTP1Recipient:
         return HTTP1Recipient(reader, conn, body_timeout=body_timeout,
-                              deadline=deadline, framing=framing)
+                              framing=framing)
 
     @staticmethod
     def http2(frame: FrameBase | None = None,

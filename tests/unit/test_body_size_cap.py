@@ -9,8 +9,8 @@ declared no length at all, or a peer that under-declared one.
 
 The refusal is deliberately terminal for the connection.  A body we stopped
 reading is still arriving, so there is no message boundary left to trust —
-``must_close`` says so and ``needs_drain()`` refuses to read the very octets
-the cap declined.  The wire-level consequences are in
+``must_close`` says so, and no drain reads the very octets the cap declined.
+The wire-level consequences are in
 ``tests/conformance/http1/test_rfc9110_body_cap.py``.
 """
 from http import HTTPStatus
@@ -20,7 +20,8 @@ import pytest
 from blackbull.connection import Connection
 from blackbull.headers import Headers
 from blackbull.router import HTTPException
-from blackbull.server.recipient import HTTP1Recipient, drain_body
+from blackbull.server.recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
+                                        CONNECTION_REUSABLE, HTTP1Recipient, drain_body)
 from blackbull.protocol.http1 import request_framing
 
 from tests.harness import fed
@@ -103,7 +104,7 @@ class TestARefusedBodyEndsTheConnection:
             await _drain(r)
         assert r.must_close is True
 
-    async def test_needs_drain_refuses_to_read_what_the_cap_declined(self):
+    async def test_what_the_cap_declined_is_not_drained(self):
         """Draining is how a keep-alive connection finds the next message
         boundary.  There is no next message here: the octets still arriving
         are the ones we refused, and reading them would re-raise the 413 in
@@ -111,7 +112,7 @@ class TestARefusedBodyEndsTheConnection:
         r = _chunked_recipient([b'a' * 700, b'b' * 700], cap=1024)
         with pytest.raises(HTTPException):
             await _drain(r)
-        assert r.needs_drain() is False
+        assert r.after_dispatch() is CONNECTION_MUST_CLOSE
 
     async def test_the_drain_absorbs_a_413_instead_of_raising_it(self):
         """The one path where the cap trips with no request left to answer.
@@ -129,7 +130,7 @@ class TestARefusedBodyEndsTheConnection:
         r = _chunked_recipient([b'a' * 700, b'b' * 700], cap=1024)
         # The handler answered without reading, so nothing has been accounted
         # yet and the recipient still believes a drain is worth attempting.
-        assert r.needs_drain() is True
+        assert r.after_dispatch() is CONNECTION_NEEDS_DRAIN
 
         assert await drain_body(r.next_chunk, 0.0) is False
         assert r.must_close is True
@@ -149,44 +150,7 @@ class TestARefusedBodyEndsTheConnection:
         with pytest.raises(HTTPException):
             await _drain(r)
         r.bind(_conn([(b'content-length', b'4')]), framing=request_framing(_conn([(b'content-length', b'4')]).headers))
-        assert r.must_close is False
-        # And the consequence that follows from it: the rebound recipient is
-        # willing to read a body again, where the refused one was not.
-        assert r.needs_drain() is True
-
-
-class TestTheRefusalReadsAgree:
-    """Three spellings of one fact, which must never disagree.
-
-    ``after_dispatch`` is what the actor asks — one question, because "what
-    may this connection do next" is one judgement and the recipient is the
-    object that holds it.  ``must_close`` and ``needs_drain`` remain as the
-    named questions, for tests and for a recipient driven directly.  Three
-    readings of the same two flags is exactly the shape that drifts, so it is
-    pinned here rather than trusted.
-    """
-
-    async def test_after_dispatch_agrees_with_the_named_questions(self):
-        from blackbull.server.recipient import (CONNECTION_MUST_CLOSE,
-                                                CONNECTION_NEEDS_DRAIN,
-                                                CONNECTION_REUSABLE)
-        r = _chunked_recipient([b'a' * 100], cap=1024)
-        for framing_broken, body_refused in ((False, False), (True, False),
-                                             (False, True), (True, True)):
-            r.framing_broken = framing_broken
-            r._body_refused = body_refused
-            verdict = r.after_dispatch()
-
-            if r.must_close:
-                assert verdict is CONNECTION_MUST_CLOSE, (
-                    f'must_close says close and after_dispatch says {verdict} '
-                    f'(framing_broken={framing_broken} '
-                    f'body_refused={body_refused}) — the actor would keep a '
-                    f'connection whose message boundary is gone')
-            elif r.needs_drain():
-                assert verdict is CONNECTION_NEEDS_DRAIN, verdict
-            else:
-                assert verdict is CONNECTION_REUSABLE, verdict
+        assert r.after_dispatch() is CONNECTION_NEEDS_DRAIN
 
     async def test_a_reusable_connection_is_not_drained(self):
         """The third state exists so a served body-less request costs nothing.
@@ -195,38 +159,6 @@ class TestTheRefusalReadsAgree:
         close; collapsing that into "drain" would put a read on every
         keep-alive request.
         """
-        from blackbull.server.recipient import CONNECTION_REUSABLE
         r = _chunked_recipient([b'a' * 512], cap=1024)
         await _drain(r)
         assert r.after_dispatch() is CONNECTION_REUSABLE
-
-    async def test_needs_drain_agrees_with_must_close(self):
-        r = _chunked_recipient([b'a' * 100], cap=1024)
-        for framing_broken, body_refused in ((False, False), (True, False),
-                                             (False, True), (True, True)):
-            r.framing_broken = framing_broken
-            r._body_refused = body_refused
-            assert r.must_close is (framing_broken or body_refused)
-            if r.must_close:
-                assert r.needs_drain() is False, (
-                    f'needs_drain still wants the wire with '
-                    f'framing_broken={framing_broken} '
-                    f'body_refused={body_refused} — the two reads have '
-                    f'drifted, and the drain would read octets the refusal '
-                    f'declined')
-
-    async def test_a_new_refusal_cause_must_be_added_to_both(self):
-        """The failure mode this pair exists to catch, stated as a test.
-
-        A third cause added to ``must_close`` alone would leave
-        ``needs_drain`` reading the old two and draining a connection that
-        must not be drained.  Comparing the property against the inlined
-        expression is what makes that a test failure rather than a silent
-        smuggling window.
-        """
-        r = _chunked_recipient([b'a' * 100], cap=1024)
-        r._body_refused = True
-        assert r.must_close is (r.framing_broken or r._body_refused), (
-            'must_close no longer reduces to the two flags needs_drain '
-            'reads; update needs_drain to match')
-

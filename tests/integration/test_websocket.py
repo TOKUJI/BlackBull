@@ -13,6 +13,7 @@ import pytest_asyncio
 import websockets
 
 from blackbull import BlackBull, WebSocketResponse
+from blackbull.client import WebSocketClient
 from blackbull.utils import Scheme
 from .conftest import live_server
 
@@ -66,6 +67,22 @@ async def test_websocket_binary_echo(ws_app):
         await ws.send(b'\xde\xad\xbe\xef')
         reply = await ws.recv()
     assert reply == b'\xde\xad\xbe\xef'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_messages_at_each_length_encoding_boundary(ws_app):
+    """RFC 6455 §5.2: 126 and 127 are lengths as well as markers.  Both ends read them."""
+    messages = [bytes(n) for n in (0, 125, 126, 127, 128, 65535, 65536)]
+    async with websockets.connect(f'ws://127.0.0.1:{ws_app.port}/echo', compression=None) as ws:
+        for message in messages:
+            await ws.send(message)
+            assert await ws.recv() == message
+    async with WebSocketClient('127.0.0.1', ws_app.port) as client:
+        session = await client.connect('/echo')
+        for message in messages:
+            await session.send(message)
+            assert await session.receive() == message
 
 
 @pytest.mark.integration
