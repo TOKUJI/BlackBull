@@ -1,6 +1,5 @@
 """Owns WebSocket handshake decisions and the frame loop."""
 import asyncio
-import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -27,6 +26,7 @@ from .sender import AbstractWriter, SenderFactory
 logger = logging.getLogger(__name__)
 
 _DISCONNECT_HOOK_TIMEOUT = 5.0
+_CLOSES = (NativeWSMessage.CLOSE, ASGIEvent.WS_CLOSE)
 #: How long a handler may go on after its client left, while it takes no message
 #: that came before; BB_REQUEST_TIMEOUT replaces it when set.
 LEAVE_S = 10.0
@@ -282,9 +282,8 @@ class WebSocketActor(Actor):
         else:
             await self._send_denial(event)
             return
-        is_close = kind in (NativeWSMessage.CLOSE, ASGIEvent.WS_CLOSE)
         if self._ws_receive.terminal_code is not None:
-            if not is_close:
+            if kind not in _CLOSES:
                 raise client_gone('the WebSocket is over')
         elif is_accept:
             if self._accepted:
@@ -319,15 +318,16 @@ class WebSocketActor(Actor):
         elif not self._accepted and self._http_send is not None:
             if self.denial_status is not None:
                 raise RuntimeError('WebSocket message after HTTP denial')
-            if is_close:
+            if kind in _CLOSES:
                 await self._refuse_unanswered()
                 return
             raise RuntimeError('WebSocket send before acceptance')
-        elif is_close:
-            with contextlib.suppress(ClientDisconnected):
-                await self._ws_send(event)
         else:
-            await self._ws_send(event)
+            try:
+                await self._ws_send(event)
+            except ClientDisconnected:
+                if kind not in _CLOSES:
+                    raise
 
     def _listed_offer(self) -> str | None:
         """The first subprotocol the client offered that the app lists in

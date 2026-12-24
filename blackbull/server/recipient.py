@@ -1181,6 +1181,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._heard: tuple | None = None
         self._heard_at: float = 0.0
         self._probe_sent_at: float | None = None
+        self._probe: asyncio.Task | None = None
 
     @property
     def peer_gone(self) -> bool:
@@ -1496,11 +1497,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 },
             ))
 
-    def _can_read_ahead(self) -> bool:
-        """Whether there is room for a message, and the next frame can be read,
-        or refused, without waiting."""
-        if (self._read_finished or len(self._pending) >= _WS_EVENT_QUEUE_DEPTH
-                or sum(map(len, self._pending)) >= _WS_AHEAD_OCTETS):
+    def _next_has_arrived(self) -> bool:
+        """Whether the next frame, or the end, can be read or refused without waiting."""
+        if self._read_finished:
             return False
         reader, h = self._reader, self._frame
         if reader.ended:
@@ -1509,10 +1508,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         if h is None:
             if buffered < 2:
                 return False
-            start, second = 2, reader.peek(2)[1]
-            if bool(second & 0x80) != self._require_masked:
-                return True
+            (first, second), start = reader.peek(2), 2
             code, length = second & 0x7F, None
+            if bool(second & 0x80) != self._require_masked or (first & 8 and code > 125):
+                return True         # refused by its header
         else:
             start, code, length = 0, h.length, self._frame_length
         if length is None:
@@ -1527,13 +1526,19 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 or buffered >= start + length + 4 * self._require_masked)
 
     async def _catch_up(self) -> None:
-        """Read what arrived while the app does not read."""
+        """Read what arrived while the app does not read, up to the bounds above."""
         if self._reading:
             return
         self._reading = True
         try:
-            while self._can_read_ahead():
+            pending = self._pending
+            octets = sum(map(len, pending))
+            while (octets < _WS_AHEAD_OCTETS and len(pending) < _WS_EVENT_QUEUE_DEPTH
+                   and self._next_has_arrived()):
+                held = len(pending)
                 self._read_finished = await self._drive_once()
+                if len(pending) > held and not self._read_finished:
+                    octets += len(pending[-1])
         finally:
             self._reading = False
             if self._turn is not None:
@@ -1564,7 +1569,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         reader, queue = self._reader, self._event_queue
         now = asyncio.get_running_loop().time()
         over = self.terminal_code is not None or reader.ended
-        heard = (over, self._inbound_seq, reader.buffered_len(),
+        buffered = reader.buffered_len()
+        heard = (over, self._inbound_seq, buffered,
                  len(self._pending) if queue is None else queue.qsize())
         if heard != self._heard:
             self._heard, self._heard_at, self._probe_sent_at = heard, now, None
@@ -1579,16 +1585,17 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             if now >= self._answer_by:
                 self._answer_by = float('inf')      # once
                 self._on_overdue()
-        elif queue is None and not self._reading and self._can_read_ahead():
+        elif ((buffered or over) and queue is None and not self._reading
+              and self._next_has_arrived()):
             self._reader_task = asyncio.create_task(self._catch_up())
 
     def _check_liveness(self, now: float) -> None:
         """Ask a silent peer whether it is there; close it if it is not."""
         if self._probe_sent_at is None:
             self._probe_sent_at = now
-            asyncio.create_task(self._probe_peer())
+            self._probe = asyncio.create_task(self._probe_peer())
         elif now - self._probe_sent_at >= self._ws_pong_timeout:
-            asyncio.create_task(self._end_for_unresponsive_peer())
+            self._probe = asyncio.create_task(self._end_for_unresponsive_peer())
 
     async def _probe_peer(self) -> None:
         """RFC 6455 §5.5.2 — ask whether the peer is still responsive.

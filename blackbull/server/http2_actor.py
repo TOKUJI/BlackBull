@@ -594,7 +594,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         # A live WebSocket handler learns of the end from the recipient below, and
         # its task keeps its place among the live ones until it is done.
         if (task is not None and finished_task in (None, task)
-                and (task.done() or stream_id not in self._ws_stream_ids)):
+                and (stream_id not in self._ws_stream_ids or task.done())):
             self._stream_tasks.pop(stream_id, None)
             self._active_stream_count = max(0, self._active_stream_count - 1)
             if not task.done() and task is not asyncio.current_task():
@@ -623,6 +623,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
             self._release_recipient_credit(None, additional_credit)
 
         if stream_id in self._ws_stream_ids:
+            if sender is not None:
+                sender.end()        # its handler goes on, until its next send
             if stream_id not in self._stream_tasks:
                 self._ws_stream_ids.remove(stream_id)
                 self._ws_stream_count = max(0, self._ws_stream_count - 1)
@@ -1290,6 +1292,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
             recipient.put_disconnect(peer=lost and not answered)
             if cancel:
                 recipient.connection_lost()
+        for stream_id in self._ws_stream_ids & self._senders.keys():
+            sender = self._senders[stream_id]
+            sender.end()
+            sender.retire_stream()      # wakes a send that waits for credit
 
     async def _on_goaway_frame(self, last_stream_id: int) -> None:
         await self.send_frame(self.factory.goaway(last_stream_id))

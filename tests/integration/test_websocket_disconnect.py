@@ -165,9 +165,11 @@ def test_a_handler_that_only_looks_sees_the_end(run, http2, how):
     run(main())
 
 
+@pytest.mark.timeout(20)        # a handler that never waits would stop the event loop
 @LOOPS
-@HTTP2
-def test_a_handler_that_sends_without_a_pause_lets_others_in_once_its_client_left(run, http2):
+@WAYS
+@pytest.mark.parametrize('read', [50, 0], ids=['read', 'unread'])
+def test_a_handler_that_sends_without_a_pause_ends(run, http2, how, read, caplog):
     async def flood(ws):
         while True:
             await ws.send(bytes(4096))
@@ -176,13 +178,20 @@ def test_a_handler_that_sends_without_a_pause_lets_others_in_once_its_client_lef
         app, ends = _app(flood)
         async with served(app) as server:
             ws = await server.websocket(http2=http2)
-            for _ in range(50):
+            for _ in range(read):
                 await ws.recv()
-            await ws.leave('eof')
+            if not read:
+                await asyncio.sleep(3 * TICK)       # until the server can send no more
+            await ws.leave(how)
+            if how == 'close':
+                await _until(ws, CLOSE)
+            assert isinstance(await ends.next(1.5), WebSocketDisconnect)
             assert await _still_serves(server)
-            assert isinstance(await ends.next(), WebSocketDisconnect)
+        assert not ends.errors
 
-    run(main())
+    with caplog.at_level(logging.WARNING, 'blackbull'):
+        run(main())
+    assert not _ours(caplog)
 
 
 @HTTP2
@@ -340,7 +349,7 @@ def test_control_frames_are_answered_whatever_the_handler_does(run, http2, liste
 
 @HTTP2
 @pytest.mark.parametrize('frame', [
-    b'\x89\x01', b'\x89\xfe\x00\x05' + bytes(9), b'\xc9\x80' + bytes(4), b'\x81\xff\x7f' + bytes(7),
+    b'\x89\x01', b'\x89\xfe', b'\xc9\x80' + bytes(4), b'\x81\xff\x7f' + bytes(7),
 ], ids=['not masked', 'a long control frame', 'RSV1', 'over the limit'])
 def test_a_bad_frame_is_refused_while_the_handler_does_not_read(http2, frame):
     async def main():

@@ -124,7 +124,7 @@ class WebSocketDisconnect(Exception):
     """
 
     def __init__(self, code: int = _NO_STATUS, reason: str | None = None):
-        self.code = code
+        self.code = int(code)
         self.reason = reason
         detail = f'{code}' if not reason else f'{code} ({reason})'
         super().__init__(f'WebSocket closed by peer: {detail}')
