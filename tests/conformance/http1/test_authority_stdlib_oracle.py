@@ -201,7 +201,7 @@ class TestThePortMatchesTheStdlibUrlParser:
 
     @pytest.mark.parametrize('port,expected', [
         (b'0' * 4301 + b'80', 80),
-        (b'9' * 4301, 443),
+        (b'9' * 4301, 65536),
     ], ids=['zero-padded', 'unreadably-long'])
     def test_a_port_past_the_digit_limit_never_raises(self, port, expected):
         """Python refuses to convert more than 4300 digits; HTTP/1.1 and

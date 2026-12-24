@@ -316,8 +316,9 @@ Per-worker in-memory response cache for `GET` and `HEAD`.
 Captures the handler's response on the first hit, stores it under the
 method, origin, path and query string, and replays it directly on
 subsequent matching requests until the entry expires. A request that has a
-body always goes to the handler. Behind a proxy, add `Cache` after
-`TrustedProxy`, which changes the origin and the path prefix.
+body always goes to the handler; behind an external ASGI server, a `GET` or
+`HEAD` body over HTTP/2 counts only with a `Content-Length`. Behind a proxy, add
+`Cache` after `TrustedProxy`, which changes the origin and the path prefix.
 
 !!! warning "Shared between clients"
     `Cookie` is not an implicit cache key, and `Set-Cookie` does not prevent

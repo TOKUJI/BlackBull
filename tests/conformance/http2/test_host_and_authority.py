@@ -40,6 +40,8 @@ CASES = {
         b'http', b'a', [b'a:' + b'0' * 4301 + b'80'], 'complete'),
     'a zero-padded other port past the digit limit': (
         b'https', b'a', [b'a:' + b'0' * 4301 + b'80'], RESET),
+    'a port past the digit limit': (
+        b'http', b'a', [b'a:' + b'1' * 4301], RESET),
 }
 
 

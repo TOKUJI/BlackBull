@@ -22,7 +22,8 @@ from ..headers import Headers
 from ..headers import _owned_response_fields
 from ..native import NativeResponse
 from ..protocol.field_grammar import (
-    FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members, split_host)
+    DEFAULT_PORTS, FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members,
+    split_host)
 from .utils import as_middleware
 
 #: Narrower than RFC 9110 §15's heuristically cacheable set: caching an error
@@ -42,8 +43,6 @@ _UNSTORABLE = frozenset((b'no-store', b'private', b'no-cache'))
 #: Cap on the variants one base key holds, so a peer varying an ``Accept-*``
 #: header cannot grow one bucket without bound.
 _MAX_VARIANTS_PER_KEY = 16
-
-_DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 #: A varying request value longer than this is kept as its digest.
 _MAX_KEPT_VALUE = 256
@@ -342,7 +341,7 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
     make a different origin (RFC 9110 §4.3.1).
     """
     scheme = conn.scheme
-    default_port = _DEFAULT_PORTS.get(scheme)
+    default_port = DEFAULT_PORTS.get(scheme)
     if default_port is None:
         return None
     if value := conn.headers.get(b'host'):
@@ -597,14 +596,13 @@ def _variant_key(vary_fields: tuple[bytes, ...], headers: Headers) -> tuple:
 def _varying_value(headers: Headers, name: bytes) -> bytes | tuple[bytes] | None:
     """All lines of one field, ``None`` when absent; a long value as a digest,
     in a tuple so that no value a client sends can equal it."""
-    if name == b'cookie':
-        # Its lines join with ``; `` (RFC 9113 §8.2.3).
-        lines = headers.getlist(name)
-        value = (lines[0][1] if len(lines) == 1 else
-                 b'; '.join([line for _, line in lines]) if lines else None)
-    else:
-        value = headers.get_combined(name)
-    if value is not None and len(value) > _MAX_KEPT_VALUE:
+    lines = headers.getlist(name)
+    if not lines:
+        return None
+    # Kept apart by an LF, which no value holds: the handler can tell
+    # ``a, b`` from two lines.
+    value = lines[0][1] if len(lines) == 1 else b'\n'.join([line for _, line in lines])
+    if len(value) > _MAX_KEPT_VALUE:
         return (hashlib.sha256(value).digest(),)
     return value
 

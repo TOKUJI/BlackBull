@@ -52,12 +52,11 @@ async def test_every_line_of_a_varying_field_counts(client_type):
 
 
 @CLIENTS
-async def test_a_cookie_is_the_same_on_one_line_or_two(client_type):
+async def test_a_cookie_on_two_lines_counts_as_a_whole(client_type):
     app, _ = _app(lambda conn, _: conn.cookies['session'].encode(), vary=b'Cookie')
     split = lambda user: _get((b'cookie', b'theme=dark'), (b'cookie', b'session=' + user))
-    joined = _get((b'cookie', b'theme=dark; session=alice'))
-    assert await _pages(app, client_type, split(b'alice'), split(b'bob'), split(b'alice'),
-                        joined) == [b'alice:1', b'bob:2', b'alice:1', b'alice:1']
+    assert await _pages(app, client_type, split(b'alice'), split(b'bob'),
+                        split(b'alice')) == [b'alice:1', b'bob:2', b'alice:1']
 
 
 @CLIENTS
@@ -68,11 +67,18 @@ async def test_an_absent_field_differs_from_an_empty_one(client_type):
 
 
 @CLIENTS
-async def test_a_field_is_the_same_on_one_line_or_two(client_type):
-    app, _ = _app(lambda *_: b'page', vary=b'Accept-Language')
-    name = b'accept-language'
-    assert await _pages(app, client_type, _get((name, b'fr'), (name, b'en')),
-                        _get((name, b'fr, en'))) == [b'page:1', b'page:1']
+async def test_two_lines_differ_from_one_that_joins_them(client_type):
+    """A handler that reads the first line sees another value."""
+    app, _ = _app(lambda conn, _: conn.headers.get(b'x-tenant'), vary=b'X-Tenant')
+    name = b'x-tenant'
+    assert await _pages(app, client_type, _get((name, b'alice'), (name, b'bob')),
+                        _get((name, b'alice, bob'))) == [b'alice:1', b'alice, bob:2']
+
+
+async def test_an_unreadably_long_port_is_not_the_default_one():
+    app, _ = _app(lambda conn, _: conn.headers.get(b'host')[:4])
+    assert await _pages(app, HTTP1Client, _get((b'host', b'a:' + b'1' * 4301)),
+                        _get((b'host', b'a'))) == [b'a:11:1', b'a:2']
 
 
 @CLIENTS
