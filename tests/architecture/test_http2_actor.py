@@ -661,16 +661,11 @@ async def test_http2_access_log_emitted_per_stream(caplog):
     from blackbull.server.access_log import AccessLogRecord
     from blackbull.protocol.stream import Stream
     from blackbull.server.http2_actor import HTTP2Actor, StreamActor
-    from blackbull.server.sender import AsyncioWriter
+    from blackbull.server.recipient import HTTP2Recipient
+    from blackbull.server.sender import AsyncioWriter, HTTP2Sender
 
     async def app(conn, receive, send):
         pass
-
-    async def noop_send(event, *a, **kw):
-        pass
-
-    async def fake_receive():
-        return {'type': 'http.request', 'body': b'', 'more_body': False}
 
     record = AccessLogRecord(
         client_ip='10.0.0.1', method='GET', path='/h2', http_version='2',
@@ -691,7 +686,8 @@ async def test_http2_access_log_emitted_per_stream(caplog):
 
     with caplog.at_level(logging.INFO):
         await StreamActor(
-            stream=Stream(1, None, 1), conn=conn, receive=fake_receive, send=noop_send,
+            stream=Stream(1, None, 1), conn=conn, receive=HTTP2Recipient(),
+            send=HTTP2Sender(AsyncioWriter(sw), FrameFactory(), 1),
             app=app, aggregator=None, http2_actor=h2, log_record=record,
         ).run()
 

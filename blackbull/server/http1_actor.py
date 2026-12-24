@@ -1,7 +1,6 @@
 """HTTP/1.1 Actor classes for the BlackBull actor model.
 
 HTTP1Actor drives the keep-alive loop for one TCP connection.
-RequestActor owns the lifetime of a single HTTP request.
 """
 import asyncio
 import logging
@@ -16,8 +15,7 @@ from typing import NoReturn
 from ..actor import Actor, Message
 from ..env import get_settings
 from ..event_aggregator import EventAggregator
-from ..connection import (
-    Connection, bind_receive_channel)
+from ..connection import Connection
 from ..headers import Headers
 from ..request import ClientDisconnected
 from ..protocol.framing import _CRLF, _HEAD_END, SERVER_WIDE_ALLOW, method_is
@@ -32,10 +30,11 @@ from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
 from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN,
-                        AbstractReader, HTTP1Recipient, IncompleteReadError,
+                        AbstractReader, HTTP1Channel, HTTP1Recipient, IncompleteReadError,
                         RecipientFactory, _WS_READ_INLINE, drain_body)
-from .sender import AbstractWriter, SenderFactory
-from ..native import NativeSend, ReceiveChannel, warns_app_dicts
+from .sender import AbstractWriter, HTTP1Sender
+from ..native import warns_app_dicts
+from ..utils import in_own_context, start_in_own_context
 from .access_log import (AccessLogRecord as _AccessLogRecord,
                          close_ws_record as _close_ws_record,
                          emit_access_log as _emit_access_log,
@@ -49,12 +48,6 @@ logger = logging.getLogger(__name__)
 _WS_GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'  # RFC 6455 §1.3
 _HTTP_PORT  = 80
 _HTTPS_PORT = 443
-
-# Trailers are always deliverable (the sender switches to chunked).  TLS
-# connections do NOT advertise pathsend: ``loop.sendfile`` raises
-# NotImplementedError on SSL transports (the kernel can't see the plaintext).
-_H1_TLS_EXTENSIONS = {'http.response.trailers': {}}
-_H1_EXTENSIONS = {'http.response.pathsend': {}, **_H1_TLS_EXTENSIONS}
 
 from ..protocol.field_grammar import (
     METHOD_TEXT, URI_SCHEME_RE, VERSION_TEXT, FieldError, connect_target_is_valid,
@@ -95,76 +88,13 @@ def _refuse_connect(target: bytes, raw: list, index: dict, version: bytes) -> No
 
 
 # ---------------------------------------------------------------------------
-# RequestActor — single HTTP request lifetime
-# ---------------------------------------------------------------------------
-
-class RequestActor(Actor):
-    """Owns one request's app boundary: what the app is called with.
-
-    Shared by both protocol actors — H/1 reuses one instance per connection
-    via [`bind`][]; H/2 builds one per stream.  Binds the raw recipient to
-    the [`Connection`][] before any wrapper exists, and calls the app with it.
-
-    The request-lifecycle Level B events are emitted by the application
-    layer (``BlackBull._dispatch`` / ``__call__``) —
-    the cross-transport emission points — not here.  The
-    actor layer emits only the Level B ``error`` event, for exceptions that
-    escape the app call (e.g. a raising global middleware).
-    """
-
-    def __init__(
-        self,
-        conn: Connection,
-        recipient: ReceiveChannel,
-        send: NativeSend,
-        app: Callable[..., Awaitable[None]],
-        # ``None`` for a foreign ASGI app: the actor skips event emission
-        # rather than the caller forking to a second dispatch path.
-        aggregator: EventAggregator | None,
-    ) -> None:
-        super().__init__()
-        self._conn = conn
-        self._recipient = recipient
-        self._send = send
-        self._app = app
-        self._aggregator = aggregator
-
-    def bind(self, conn: Connection, recipient: ReceiveChannel,
-             send: NativeSend) -> 'RequestActor':
-        """Bind the next sequential HTTP/1.1 request; retain per-connection settings.
-
-        Do not share this actor across concurrent HTTP/2 streams.
-        """
-        self._conn = conn
-        self._recipient = recipient
-        self._send = send
-        return self
-
-    async def run(self) -> None:  # override: single-shot, no inbox loop
-        conn = self._conn
-        receive = self._recipient
-        bind_receive_channel(conn, receive)
-        try:
-            await self._app(conn, receive, self._send)
-        except ClientDisconnected:
-            pass  # an answer found the peer gone: an ordinary close
-        except BaseException as e:
-            if self._aggregator is not None:
-                await self._aggregator.on_error(conn, e)
-            raise
-
-    async def _handle(self, msg: Message) -> None:  # never reached
-        raise NotImplementedError
-
-
-# ---------------------------------------------------------------------------
 # HTTP1Actor — keep-alive connection loop
 # ---------------------------------------------------------------------------
 
 class HTTP1Actor(Actor):
     """Drives the HTTP/1.1 keep-alive loop for one connection.
 
-    Supervisor strategy: isolate — an unhandled exception from a RequestActor
+    Supervisor strategy: isolate — an unhandled exception from a request
     closes the connection without crashing sibling connections.
 
     If *aggregator* is ``None`` the actor fires events through
@@ -181,6 +111,8 @@ class HTTP1Actor(Actor):
     # shared by *every* connection, which for the line cache is precisely the
     # cross-connection bleed its design forbids.
     _ssl: bool = False
+    _client: tuple | None = None
+    _server: tuple | None = None
     _line_cache: 'LineCache | None' = None
     #: Body length the current request declares; 0 when it declares none.
     _declared_body_len: int = 0
@@ -212,10 +144,10 @@ class HTTP1Actor(Actor):
         self._aggregator = aggregator
         self._request = b''
         self._peername = peername
-        self._sockname = sockname
+        self._client = None if peername is None else tuple(peername)
+        self._server = None if sockname is None else tuple(sockname)
         self._ssl = ssl
         self._ws_queue_depth = ws_queue_depth
-        self._request_actor: RequestActor | None = None
         self._connection_id = connection_id
         self._deadline = deadline
 
@@ -227,14 +159,15 @@ class HTTP1Actor(Actor):
             self._deadline = Guard()
         dl = self._deadline
         max_body_size = cfg.max_body_size
+        idle_window = cfg.header_timeout
+        head_max, request_timeout = cfg.header_max_total, cfg.request_timeout
         self._writer.warn_dicts = warns_app_dicts(self._app)
         drain = self._drain
-        send = SenderFactory.http1(self._writer, drain=drain)
         # Quantifies the between-request gap (dispatch_done(N) →
         # loop_start(N+1)) on a keep-alive connection.
         _loop_start_perf: float = 0.0
         _loop_start_cpu: float = 0.0
-        inner_receive: HTTP1Recipient | None = None
+        body: HTTP1Recipient | None = None
         keep_alive = False
         try:
             while True:
@@ -244,14 +177,12 @@ class HTTP1Actor(Actor):
                 # Slowloris defence (RFC 9110 §15.5.9 — 408 Request Timeout).
                 # ``header_timeout=0`` disables the deadline — only sound for
                 # trusted local clients.
-                idle_window = (cfg.keep_alive_timeout if keep_alive
-                               else cfg.header_timeout)
                 try:
                     if idle_window > 0:
                         with dl.within(idle_window):
-                            await self._read_headers(cfg.header_max_total)
+                            await self._read_headers(head_max)
                     else:
-                        await self._read_headers(cfg.header_max_total)
+                        await self._read_headers(head_max)
                 except IncompleteReadError:
                     partial_head_before_eof = bool(self._request)
                     if partial_head_before_eof:
@@ -263,7 +194,7 @@ class HTTP1Actor(Actor):
                             len(self._request), self._peername,
                         )
                         await self._send_error_and_close(
-                            send, b'400 Bad Request', HTTPStatus.BAD_REQUEST)
+                            b'400 Bad Request', HTTPStatus.BAD_REQUEST)
                     return
                 except FieldsTooLarge as exc:
                     # RFC 6585 §5.  Close so an attacker cannot keep feeding us
@@ -271,10 +202,10 @@ class HTTP1Actor(Actor):
                     logger.warning('431 Request Header Fields Too Large: %s', exc)
                     log_cap_hit('header_max_total',
                                 requested=len(self._request),
-                                limit=cfg.header_max_total,
+                                limit=head_max,
                                 peer=self._peername, protocol='http1')
                     await self._send_error_and_close(
-                        send, b'431 Request Header Fields Too Large',
+                        b'431 Request Header Fields Too Large',
                         HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)
                     return
                 except MessageError as exc:
@@ -283,7 +214,7 @@ class HTTP1Actor(Actor):
                     # read is the first place that can reach it.
                     logger.warning('400 Bad Request: %s', exc)
                     await self._send_error_and_close(
-                        send, b'400 Bad Request', HTTPStatus.BAD_REQUEST)
+                        b'400 Bad Request', HTTPStatus.BAD_REQUEST)
                     return
                 except (asyncio.TimeoutError, TimeoutError):
                     if keep_alive:
@@ -301,7 +232,7 @@ class HTTP1Actor(Actor):
                                 limit=cfg.header_timeout,
                                 peer=self._peername, protocol='http1')
                     await self._send_error_and_close(
-                        send, b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
+                        b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
                     return
 
                 if keep_alive and self._request == _HEAD_END:
@@ -312,8 +243,6 @@ class HTTP1Actor(Actor):
 
                 try:
                     conn = self._parse(self._request)
-                    # RFC 9110 §15.2 gives a 1xx to HTTP/1.1 clients only.
-                    send.supports_interim = conn.http_version != '1.0'
                 except FieldsTooLarge as exc:
                     # The per-line limit, hit during parse.
                     logger.warning('431 Request Header Fields Too Large: %s', exc)
@@ -322,19 +251,19 @@ class HTTP1Actor(Actor):
                                 limit=cfg.header_max_line,
                                 peer=self._peername, protocol='http1')
                     await self._send_error_and_close(
-                        send, b'431 Request Header Fields Too Large',
+                        b'431 Request Header Fields Too Large',
                         HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)
                     return
                 except Unimplemented as exc:
                     # RFC 9112 §6.1 — nginx parity: 501, then close.
                     logger.warning('501 Not Implemented: %s', exc)
                     await self._send_error_and_close(
-                        send, b'501 Not Implemented', HTTPStatus.NOT_IMPLEMENTED)
+                        b'501 Not Implemented', HTTPStatus.NOT_IMPLEMENTED)
                     return
                 except UnsupportedVersion as exc:
                     logger.warning('505 HTTP Version Not Supported: %s', exc)
                     await self._send_error_and_close(
-                        send, b'505 HTTP Version Not Supported',
+                        b'505 HTTP Version Not Supported',
                         HTTPStatus.HTTP_VERSION_NOT_SUPPORTED)
                     return
                 except MessageError as exc:
@@ -343,12 +272,11 @@ class HTTP1Actor(Actor):
                     # rather than hunting for the next message boundary.
                     logger.warning('400 Bad Request: %s', exc)
                     await self._send_error_and_close(
-                        send, b'400 Bad Request', HTTPStatus.BAD_REQUEST)
+                        b'400 Bad Request', HTTPStatus.BAD_REQUEST)
                     return
-                self._fill_connection_info(conn)
 
                 if conn.type == 'websocket':
-                    await self._handle_upgrade(conn, send)
+                    await self._handle_upgrade(conn, HTTP1Sender(self._writer, drain))
                     return
 
                 # Refuse oversized declared bodies before Expect: 100-continue. Close without
@@ -366,41 +294,43 @@ class HTTP1Actor(Actor):
                                 peer=self._peername,
                                 scope_path=conn.path, protocol='http1')
                     await self._send_error_and_close(
-                        send, b'413 Content Too Large',
+                        b'413 Content Too Large',
                         HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                     return
 
-                # Reusable: reader, body timeout and deadline are all connection
-                # properties.  ``bind`` re-derives the framing from the new head.
-                if inner_receive is None:
-                    inner_receive = RecipientFactory.http1(
-                        self._reader, conn, body_timeout=cfg.body_timeout, deadline=dl,
-                        framing=self._request_framing, writer=self._writer)
+                send = HTTP1Sender(self._writer, drain)
+                if self._request_framing is BODYLESS:
+                    receive = HTTP1Channel(self._reader, self._writer, None)
                 else:
-                    inner_receive.bind(conn, self._request_framing)
-                if self._request_framing is not BODYLESS:
+                    # Reusable: reader, body timeout and deadline are all connection
+                    # properties.  ``bind`` re-derives the framing from the new head.
+                    if body is None:
+                        body = RecipientFactory.http1(
+                            self._reader, conn, body_timeout=cfg.body_timeout, deadline=dl,
+                            framing=self._request_framing)
+                    else:
+                        body.bind(conn, self._request_framing)
+                    receive = HTTP1Channel(self._reader, self._writer, body)
                     # Its head must say whether this body lets the connection go on.
-                    send.request_body = inner_receive
+                    send.request_body = body
 
                 # BB_REQUEST_TIMEOUT, parity with ``HTTP2Actor``'s per-stream
                 # ``asyncio.wait_for``.  A timed-out request ends keep-alive
                 # unless its response was complete.
+                handled = self._dispatch_request(
+                    conn, receive, send, _loop_start_perf, _loop_start_cpu)
                 try:
-                    if cfg.request_timeout > 0:
-                        ok = await asyncio.wait_for(
-                            self._dispatch_request(
-                                conn, send, inner_receive,
-                                _loop_start_perf, _loop_start_cpu),
-                            timeout=cfg.request_timeout,
-                        )
-                    else:
-                        ok = await self._dispatch_request(
-                            conn, send, inner_receive,
-                            _loop_start_perf, _loop_start_cpu)
+                    if request_timeout > 0:
+                        await asyncio.wait_for(in_own_context(handled), request_timeout)
+                    elif (rest := start_in_own_context(handled)) is not None:
+                        await rest
+                    # A response with an open body or trailer section has not reached
+                    # its declared wire boundary, so the next request cannot follow it.
+                    ok = send._completed or not send._response_started
                 except (asyncio.TimeoutError, TimeoutError):
                     log_cap_hit('request_timeout',
-                                requested=cfg.request_timeout,
-                                limit=cfg.request_timeout,
+                                requested=request_timeout,
+                                limit=request_timeout,
                                 peer=self._peername,
                                 scope_path=conn.path,
                                 protocol='http1')
@@ -412,23 +342,25 @@ class HTTP1Actor(Actor):
                         logger.warning(
                             '408 Request Timeout — handler on %s %s exceeded '
                             'BB_REQUEST_TIMEOUT=%.1fs; closing connection',
-                            conn.method, conn.path, cfg.request_timeout)
+                            conn.method, conn.path, request_timeout)
                         if not send._started:
                             await self._send_error_and_close(
-                                send, b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
+                                b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
+                if self._reader.waiting:
+                    await self._reader.evict()      # a task the request left behind
                 if not ok:
                     break  # unhandled error — close connection
 
                 # A request with a body exits keep-alive through the recipient
                 # drain verdict; see the drain invariant.
                 if self._request_framing is not BODYLESS:
-                    verdict = inner_receive.after_dispatch()
-                    if verdict is CONNECTION_MUST_CLOSE:
+                    assert body is not None
+                    if receive.verdict is CONNECTION_MUST_CLOSE:
                         break
-                    if (verdict is CONNECTION_NEEDS_DRAIN
+                    if (receive.verdict is CONNECTION_NEEDS_DRAIN
                             and ((drain is not None and drain.requested)
-                                 or not await drain_body(inner_receive, cfg.keep_alive_timeout)
-                                 or inner_receive.must_close)):
+                                 or not await drain_body(body.next_chunk, cfg.keep_alive_timeout)
+                                 or body.must_close)):
                         break
                     if send.close_announced:
                         self._persistent = False
@@ -440,16 +372,13 @@ class HTTP1Actor(Actor):
                     break
 
                 keep_alive = True
-                # The sender is fresh for every request, error replies before
-                # dispatch included: __init__ for the first, this for the rest.
-                send.reset_per_request_state()
+                idle_window = cfg.keep_alive_timeout
 
         except (IncompleteReadError, ClientDisconnected):
             # Safety net for a lost peer that escaped the explicit catches
             # above (a body-read EOF ``HTTP1Recipient`` did not absorb, or a
-            # server-written response after a write found the peer gone):
-            # drop what is in flight rather than raise on a dead pipe.
-            send.mark_client_gone()
+            # server-written response after a write found the peer gone).
+            pass
         finally:
             if self._request and any(self._request_framing):
                 # The close must not reset a peer still sending this body.
@@ -459,10 +388,9 @@ class HTTP1Actor(Actor):
     # Private helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    async def _send_error_and_close(send, body: bytes, status: HTTPStatus) -> None:
+    async def _send_error_and_close(self, body: bytes, status: HTTPStatus) -> None:
         """Send a plain-text error response with ``Connection: close``."""
-        await send(
+        await HTTP1Sender(self._writer)(
             body, status,
             [(b'connection', b'close'), (b'content-type', b'text/plain')],
         )
@@ -478,8 +406,9 @@ class HTTP1Actor(Actor):
         cache = self._line_cache
         if cache is None:
             cache = self._line_cache = LineCache()
-        (method, path, version), raw, index = parse_head(
+        (token, path, version), raw, index = parse_head(
             data, get_settings().header_max_line, cache, True)
+        method = METHOD_TEXT.get(token) or token.decode('ascii')
 
         # Request-target form dispatch (RFC 9112 §3.2).  Four forms:
         # origin (``/path``), absolute (``http://host/path``), authority
@@ -492,7 +421,7 @@ class HTTP1Actor(Actor):
         if path == b'*':
             # asterisk-form (§3.2.4) — a server-wide request, valid only for
             # OPTIONS.
-            if method != b'OPTIONS':
+            if method != 'OPTIONS':
                 raise MessageError(
                     f'asterisk-form request-target is valid only for OPTIONS, '
                     f'not {method!r}')
@@ -569,8 +498,8 @@ class HTTP1Actor(Actor):
         conn = Connection(
             type='http',
             http_version=VERSION_TEXT.get(version) or version[5:].decode('utf-8'),
-            method=METHOD_TEXT.get(method) or method.decode('utf-8'),
-            scheme='http',
+            method=method,
+            scheme='https' if self._ssl else 'http',
             path=_decoded_path,
             # ASGI: raw_path is the undecoded path component only — the
             # query string is carried in query_string, never here.
@@ -581,18 +510,16 @@ class HTTP1Actor(Actor):
             # middleware sets it, after verifying the peer.
             root_path='',
             headers=headers,
-            client=None,
-            server=None,
-            extensions=_H1_EXTENSIONS if not self._ssl else _H1_TLS_EXTENSIONS,
+            client=self._client,
+            server=(self._server if host_value is None else
+                    split_host(host_value, _HTTPS_PORT if self._ssl else _HTTP_PORT)),
+            # No pathsend over TLS: ``loop.sendfile`` cannot encrypt.
+            extensions=({'http.response.trailers': {}} if self._ssl else
+                        {'http.response.pathsend': {}, 'http.response.trailers': {}}),
         )
 
         if asterisk_form:
             conn._asterisk_form = True
-
-        if host_value is not None:
-            default_port = _HTTPS_PORT if self._ssl else _HTTP_PORT
-            host, port = split_host(host_value, default_port)
-            conn.server = (host, port)
 
         # RFC 9110 §7.8 — a server MAY ignore an Upgrade it does not support
         # and MUST NOT fail the request over it.  Only WebSocket may switch
@@ -607,20 +534,10 @@ class HTTP1Actor(Actor):
             if b'upgrade' not in connection_options(headers):
                 raise MessageError('WebSocket upgrade without Connection: upgrade')
             conn.type = 'websocket'
-            conn.scheme = 'ws'
+            conn.scheme = 'wss' if self._ssl else 'ws'
         else:
             self._persistent = persistent(version, headers)
         return conn
-
-    def _fill_connection_info(self, conn: Connection) -> None:
-        if self._peername is not None:
-            conn.client = tuple(self._peername)
-
-        if conn.server is None and self._sockname is not None:
-            conn.server = tuple(self._sockname)
-
-        if self._ssl:
-            conn.scheme = 'wss' if conn.type == 'websocket' else 'https'
 
     async def _handle_upgrade(self, conn: Connection, send) -> None:
         """Handle WebSocket upgrade, threading the native Connection."""
@@ -716,14 +633,14 @@ class HTTP1Actor(Actor):
     async def _dispatch_request(
         self,
         conn: Connection,
-        send,
-        inner_receive: 'HTTP1Recipient',
+        receive: HTTP1Channel,
+        send: HTTP1Sender,
         loop_start_perf: float,
         loop_start_cpu: float,
-    ) -> bool:
-        """Prepare and run a request; return whether keep-alive may go on.
+    ) -> None:
+        """Prepare and run a request.
 
-        Rewrite HEAD to GET before RequestActor snapshots the compatibility scope.
+        Rewrite HEAD to GET before the application snapshots the compatibility scope.
         Keep the original method for access logs and suppress the response body.
         """
         # Open records only for access logs, phase trace or lifecycle consumers.
@@ -737,16 +654,19 @@ class HTTP1Actor(Actor):
         else:
             log_record = None
 
-        # Ignore Expect on HTTP/1.0. Reset before sending 100; attach capture after it
-        # so the final response record excludes the interim status.
-        if conn.http_version != '1.0' and self._expects_continue:
+        # RFC 9110 §15.2 gives a 1xx to HTTP/1.1 clients only. Attach capture after the
+        # 100 so the final response record excludes the interim status.
+        if conn.http_version == '1.0':
+            send.supports_interim = False
+        elif self._expects_continue:
             await send(b'', HTTPStatus.CONTINUE)
+        if log_record is not None:
+            send._log_record = log_record
 
         # Dispatch HEAD to GET but suppress its body. Preserve the original HEAD
         # in access logs; changing Connection must not materialize an ASGI scope.
-        send._log_record = log_record
-        send._head_mode = method_is(conn.method, 'HEAD')
-        if send._head_mode:
+        if method_is(conn.method, 'HEAD'):
+            send._head_mode = True
             conn.state['_original_method'] = conn.method
             conn.method = 'GET'
 
@@ -755,36 +675,29 @@ class HTTP1Actor(Actor):
             # resource, so it never routes.
             await send(b'', HTTPStatus.NO_CONTENT,
                        [(b'allow', SERVER_WIDE_ALLOW)])
-            return True
+            receive.end()
+            return
 
-        request_actor = self._request_actor
-        if request_actor is None:
-            request_actor = self._request_actor = RequestActor(
-                conn, inner_receive, send,
-                self._app, self._aggregator,
-            )
-        else:
-            request_actor.bind(conn, inner_receive, send)
+        # Never a wrapper that captures conn: that would be a reference cycle.
+        conn._receive = receive
         try:
-            await request_actor.run()
-        except asyncio.CancelledError:
-            # Let BB_REQUEST_TIMEOUT's wait_for see the cancellation;
-            # swallowing it here would convert a timeout into a normal close
-            # without the 408 synthesis.
-            raise
+            try:
+                await self._app(conn, receive, send)
+            except ClientDisconnected:
+                pass  # an answer found the peer gone: an ordinary close
+            except BaseException as exc:
+                if self._aggregator is not None:
+                    await self._aggregator.on_error(conn, exc)
+                raise
         except Exception:
-            # After a complete response the connection goes on as after a
-            # normal return: closing it now would be unannounced.
-            return send._completed
+            # Without a complete response the connection ends, as if one had begun.
+            send._response_started = True
         finally:
+            send.end()
+            receive.end()
             if log_record is not None:
                 log_record.mark('dispatch_done')
                 _emit_access_log(log_record)
-        if send._response_started and not send._completed:
-            # A response with an open body or trailer section has not reached
-            # its declared wire boundary, so the next request cannot reuse it.
-            return False
-        return True
 
     async def _read_headers(self, max_total: int) -> None:
         """Read the next message head into ``self._request``.

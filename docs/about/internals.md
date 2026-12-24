@@ -10,14 +10,15 @@ when changing these records.
 
 ## Actor model
 
-Each mutable state machine has one owner. HTTP/1.1 reuses request work
-sequentially on a connection; HTTP/2 requires separate stream work because
-requests overlap. MQTT coordinates routing and output with serial inboxes.
+Each mutable state machine has one owner. A request's `Connection`, receive
+channel and sender are made for it and ended with it, because a task it leaves
+behind may keep them; HTTP/1.1 reuses only the body reader below the channel.
+MQTT coordinates routing and output with serial inboxes.
 Do not mutate another connection's or stream's state through a backchannel.
 
-Read `ConnectionActor`, `HTTP1Actor`, `RequestActor`, `HTTP2Actor` and
-`StreamActor` in `blackbull/server/`. The HTTP actors drive protocol loops;
-their inherited inbox does not imply that dispatch goes through it.
+Read `ConnectionActor`, `HTTP1Actor`, `HTTP2Actor` and `StreamActor` in
+`blackbull/server/`. The HTTP actors drive protocol loops; their inherited
+inbox does not imply that dispatch goes through it.
 
 ### gRPC: no dedicated actor
 
@@ -183,10 +184,11 @@ Read `blackbull/server/recipient.py` and `blackbull/connection.py`.
 
 ## Keep-alive drain invariant
 
-Before reusing an HTTP/1.1 connection, consume unread request content within
-the drain budget or close. Every answer path, including one bypassing
-routing, reaches this boundary. Never drain after a framing violation:
-the next bytes cannot be distinguished from a smuggled request.
+Before reusing an HTTP/1.1 connection, end the wait of a task still reading
+from it, then consume unread request content within the drain budget or close.
+Every answer path, including one bypassing routing, reaches this boundary.
+Never drain after a framing violation: the next bytes cannot be distinguished
+from a smuggled request.
 
 Decide at the response head, not after the response: a close decided later
 may meet the client's next request. A head whose request body the drain

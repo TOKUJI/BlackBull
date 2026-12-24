@@ -49,7 +49,10 @@ _MAPPING_METHODS = frozenset({
 # ``<path-relative-to-repo>::<function name>``. A registered handler only ever
 # sees a scope dict on the ``BB_FORCE_ASGI_SCOPE`` compat lane; anything listed
 # here must be exercising that lane deliberately.
-_ASGI_LANE_ALLOWLIST: frozenset[str] = frozenset()
+_ASGI_LANE_ALLOWLIST: frozenset[str] = frozenset({
+    # Declares `scope` (BBD012), so it is given a scope dict.
+    'tests/integration/test_request_isolation.py::writes',
+})
 
 
 def _iter_corpus_files():

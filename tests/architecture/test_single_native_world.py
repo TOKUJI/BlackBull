@@ -109,6 +109,8 @@ _REQUEST_DICT_ALLOWED: dict[str, str] = {
     'blackbull/server/recipient.py::HTTP1Recipient.__call__':
         'boundary — the ASGI receive channel, minted per call for whoever '
         'asked for it (a full-form receive(), or an external host)',
+    'blackbull/server/recipient.py::HTTP1Channel.__call__':
+        'boundary — the same channel for a request without a body',
     'blackbull/server/recipient.py::HTTP2Recipient.__call__':
         'boundary — the same channel on H2',
     'blackbull/app.py::_WarmBody.__call__':

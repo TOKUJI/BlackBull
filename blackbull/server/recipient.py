@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from collections import deque
 from http import HTTPStatus
 from time import monotonic as _monotonic
-from typing import Awaitable, Callable, NoReturn, Optional
+from typing import Any, Awaitable, Callable, Coroutine, NoReturn, Optional
 
 from ..protocol.http1 import (ChunkedDecoder, FieldsTooLarge, IncompleteReadError,
                               MessageError)
@@ -27,7 +27,7 @@ from .rate_window import ByteRateFloor, RateWindow
 from ..asgi import ASGIEvent
 from ..env import get_settings
 from ..connection import Connection, disconnected, mark_disconnected
-from ..request import ClientDisconnected
+from ..request import ClientDisconnected, client_gone
 from ..protocol.frame_types import FrameBase, Data, DEFAULT_INITIAL_WINDOW_SIZE, ErrorCodes
 from ..event import Event, EventDispatcher
 import logging
@@ -51,7 +51,8 @@ CONNECTION_MUST_CLOSE = 2
 _MAX_KEEPALIVE_DRAIN = 256 * 1024
 
 
-async def drain_body(recipient: 'HTTP1Recipient | HTTP2Recipient', limit: float) -> bool:
+async def drain_body(next_chunk: Callable[[], Awaitable[bytes | None]],
+                     limit: float) -> bool:
     """Read and discard the body a handler left unread: at most
     ``_MAX_KEEPALIVE_DRAIN`` bytes within *limit* seconds (0: unbounded).
 
@@ -63,7 +64,7 @@ async def drain_body(recipient: 'HTTP1Recipient | HTTP2Recipient', limit: float)
     drained = 0
     try:
         async with asyncio.timeout(limit or None):
-            while (chunk := await recipient.next_chunk()) is not None:
+            while (chunk := await next_chunk()) is not None:
                 drained += len(chunk)
                 if drained > _MAX_KEEPALIVE_DRAIN:
                     return False
@@ -107,6 +108,10 @@ def _body_error(status: HTTPStatus, detail: str):
 # MAL-CHUNK-EXT-64K (CVE-2023-39326 class) — the bound on one chunk-size or
 # trailer line, the BB_HEADER_MAX_LINE default: nothing legitimate needs more.
 _CHUNK_LINE_MAX = 8192
+
+
+class ReadEvicted(Exception):
+    """The request this read belongs to has ended."""
 
 
 class ProtocolError(Exception):
@@ -170,6 +175,13 @@ class AbstractReader(ABC):
 
     @abstractmethod
     async def read(self, n: int) -> bytes: pass
+
+    #: A task is waiting for input.
+    waiting = False
+
+    async def evict(self) -> None:
+        """End the wait of the task that ``waiting`` tells of with
+        [`ReadEvicted`][]; it has consumed nothing."""
 
     def has_buffered(self) -> bool:
         """True when bytes are already buffered, so a read need not block.
@@ -322,17 +334,14 @@ class BaseRecipient(ABC):
     recipient logic is decoupled from asyncio internals.
     """
 
+    # Empty: a slot here would cost every subclass its inline attribute storage.
+    __slots__ = ()
+
     def __init__(self, reader: AbstractReader | None):
         self._reader = reader
 
     @abstractmethod
     async def __call__(self) -> dict: pass
-
-
-class _NoWriter:
-    """The writer of a directly driven recipient: nothing to consult."""
-
-    peer_gone = closed_by_server = False
 
 
 class HTTP1Recipient(BaseRecipient):
@@ -355,12 +364,8 @@ class HTTP1Recipient(BaseRecipient):
                  max_body: int | None = None,
                  min_rate: float | None = None,
                  min_rate_grace: float | None = None,
-                 framing: tuple[int | None, bool],
-                 writer: AbstractWriter | None = None):
+                 framing: tuple[int | None, bool]):
         super().__init__(reader)
-        # The connection's writer, whose ``peer_gone`` a failed response write
-        # sets; it holds no Connection, so no reference cycle.
-        self._peer_writer = writer if writer is not None else _NoWriter
         # ``chunk_size`` slices a chunked body, ``chunk_max`` bounds one
         # transport-paced Content-Length read; see docs/reference/env-vars.md.
         # All five fall back to settings when a caller does not inject them.
@@ -427,30 +432,9 @@ class HTTP1Recipient(BaseRecipient):
         self._body_refused = False
         # A chunked-framing violation; see [`must_close`][].
         self.framing_broken = False
-        self._peer_left = False
+        #: EOF came before the body's end.
+        self.peer_left = False
         return self
-
-    def watch_loss(self, callback: Callable[[], None] | None) -> None:
-        """Call *callback* if the connection is lost, with ``peer_gone``
-        already set; ``None`` stops, before the response ends."""
-        if callback is None:
-            self._reader.watch_loss(None)
-            return
-
-        def lost():
-            self._peer_left = True
-            callback()
-
-        self._reader.watch_loss(lost)
-
-    @property
-    def peer_gone(self) -> bool:
-        """The peer left before this request ended: EOF mid-body, a response
-        write that found it gone, or a loss [`watch_loss`][] was told of.  A
-        body this server refused (timeout, rate floor, size) or a connection
-        it closed itself (a write timeout) is not the peer leaving."""
-        writer = self._peer_writer
-        return (self._peer_left or writer.peer_gone) and not writer.closed_by_server
 
     @property
     def must_close(self) -> bool:
@@ -639,10 +623,12 @@ class HTTP1Recipient(BaseRecipient):
             # request, it would desync the connection.
             self._body_refused = True
             raise ClientDisconnected() from None
+        except ReadEvicted:
+            raise client_gone(_UNREAD) from None
         except EOFError:
             # EOF mid-body — not a cap hit, and no synthetic 408.
             self._done = True
-            self._peer_left = True
+            self.peer_left = True
             raise ClientDisconnected() from None
 
     async def __call__(self) -> dict:
@@ -669,6 +655,84 @@ class HTTP1Recipient(BaseRecipient):
                 'more_body': not self._done}
 
 
+_UNREAD = 'the request ended before its body was read'
+
+
+class HTTP1Channel(BaseRecipient):
+    """What one HTTP/1.1 request receives through, until it ends.
+
+    *body* is the connection's recipient, bound to this request, or ``None``
+    without one.  A task that outlives the request holds only this channel, so
+    it cannot reach the next request's body.
+    """
+
+    __slots__ = ('_reader', '_writer', '_body', '_told', '_peer_left', 'verdict')
+    _head_fallback = True
+
+    def __init__(self, reader: AbstractReader, writer: AbstractWriter,
+                 body: HTTP1Recipient | None):
+        self._reader = reader
+        self._writer = writer
+        self._body = body
+        self._told = False          # receive() has given the empty body
+        self._peer_left = False
+        #: What [`HTTP1Recipient.after_dispatch`][] said when the request ended.
+        self.verdict = CONNECTION_REUSABLE
+
+    def end(self) -> None:
+        """The request is over: what it left unread is the server's to discard,
+        and the connection is the next request's to watch."""
+        body = self._body
+        if body is not None:
+            self.verdict = body.after_dispatch()
+            self._peer_left = self._peer_left or body.peer_left
+            self._body = None
+            self._told = body._done or self.verdict is not CONNECTION_REUSABLE
+        self._reader = None
+
+    def next_chunk(self) -> Coroutine[Any, Any, bytes | None]:
+        body = self._body
+        return body.next_chunk() if body is not None else self._no_chunk()
+
+    async def _no_chunk(self) -> None:
+        if self.verdict is not CONNECTION_REUSABLE:
+            raise client_gone(_UNREAD)
+
+    async def __call__(self) -> dict:
+        body = self._body
+        if body is not None:
+            return await body()
+        if self._told:
+            return {'type': ASGIEvent.HTTP_DISCONNECT}
+        self._told = True
+        return {'type': ASGIEvent.HTTP_REQUEST, 'body': b'', 'more_body': False}
+
+    def watch_loss(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* if the connection is lost, with ``peer_gone``
+        already set; ``None`` stops, before the response ends."""
+        if self._reader is None:
+            return
+        if callback is None:
+            self._reader.watch_loss(None)
+            return
+
+        def lost():
+            self._peer_left = True
+            callback()
+
+        self._reader.watch_loss(lost)
+
+    @property
+    def peer_gone(self) -> bool:
+        """The peer left before this request ended: EOF mid-body, a response
+        write that found it gone, or a loss [`watch_loss`][] was told of.  A
+        body this server refused (timeout, rate floor, size) or a connection
+        it closed itself (a write timeout) is not the peer leaving."""
+        writer, body = self._writer, self._body
+        return ((self._peer_left or writer.peer_gone or (body is not None and body.peer_left))
+                and not writer.closed_by_server)
+
+
 class HTTP2Recipient(BaseRecipient):
     """Deliver HTTP/2 body events from non-blocking put_DATAFrame calls.
 
@@ -684,6 +748,9 @@ class HTTP2Recipient(BaseRecipient):
     _lost = False
     _on_loss: Callable[[], None] | None = None
     _on_disconnect: Callable[[], None] | None = None
+    #: The application is waiting for the peer's next DATA.
+    waiting = False
+    _unread = False
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
@@ -926,6 +993,8 @@ class HTTP2Recipient(BaseRecipient):
         return n
 
     async def __call__(self) -> dict:
+        if self._unread:
+            return {'type': ASGIEvent.HTTP_DISCONNECT}
         # Checked even when a queue exists: ``put_disconnect`` may have raced
         # ahead of the app's first read while the stream still ended cleanly at
         # HEADERS, and the complete (empty) body must precede any disconnect —
@@ -953,7 +1022,15 @@ class HTTP2Recipient(BaseRecipient):
         them: the peer is credited when the app *pops*, whichever channel it
         pops through.
         """
-        item, credit = await self._ensure_queue().get()
+        queue = self._ensure_queue()
+        if queue.empty():
+            self.waiting = True
+            try:
+                item, credit = await queue.get()
+            finally:
+                self.waiting = False
+        else:
+            item, credit = queue.get_nowait()
         if credit and self._credit_cb is not None:
             # Decrement before the (interruptible) send so a racing
             # take_uncredited() can never double-credit; worst case a
@@ -979,13 +1056,23 @@ class HTTP2Recipient(BaseRecipient):
                              exc_info=True)
         return item
 
-    async def next_chunk(self) -> bytes | None:
+    def end(self) -> None:
+        """The request is over: what it left unread is the server's to discard."""
+        self._unread = not (self._done or self._end_of_stream_on_headers)
+
+    def next_chunk(self) -> Coroutine[Any, Any, bytes | None]:
         """The next body chunk, or ``None`` once the stream has ended.
 
         The H2 half of the native receive channel — same contract as
         [`HTTP1Recipient.next_chunk`][HTTP1Recipient.next_chunk], so ``Connection.body()`` /
         ``stream()`` read one protocol and get both.
         """
+        if self._unread:
+            raise client_gone(_UNREAD)
+        return self.read_chunk()
+
+    async def read_chunk(self) -> bytes | None:
+        """[`next_chunk`][], for the server too."""
         if self._end_of_stream_on_headers and not self._initial_consumed:
             self._initial_consumed = True
             self._done = True
@@ -1806,10 +1893,9 @@ class RecipientFactory:
     def http1(reader: AbstractReader, conn: Connection, *,
               body_timeout: float = 0.0,
               deadline: Guard | None = None,
-              framing: tuple[int | None, bool],
-              writer: AbstractWriter | None = None) -> HTTP1Recipient:
+              framing: tuple[int | None, bool]) -> HTTP1Recipient:
         return HTTP1Recipient(reader, conn, body_timeout=body_timeout,
-                              deadline=deadline, framing=framing, writer=writer)
+                              deadline=deadline, framing=framing)
 
     @staticmethod
     def http2(frame: FrameBase | None = None,

@@ -67,6 +67,9 @@ to the emitter or to other observers.
 
 Use observers for telemetry, audit logging, cache warming, and
 other side-effects that the request path should not depend on.
+One that needs the request body must not be the first to read it: the
+[request may be over](requests-and-responses.md#tasks-that-outlive-the-request)
+by then.
 
 ### `blocking=True` — awaited observation
 

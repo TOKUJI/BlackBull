@@ -131,7 +131,7 @@ class TestARefusedBodyEndsTheConnection:
         # yet and the recipient still believes a drain is worth attempting.
         assert r.needs_drain() is True
 
-        assert await drain_body(r, 0.0) is False
+        assert await drain_body(r.next_chunk, 0.0) is False
         assert r.must_close is True
 
     async def test_a_served_request_does_not_close_the_connection(self):

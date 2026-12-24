@@ -145,7 +145,7 @@ async def test_drain_enforces_its_cap_within_one_oversized_chunk(reads):
     src = fed(f'{len(payload):x}\r\n'.encode() + payload + b'\r\n0\r\n\r\n').reader
     r = _recipient(src)
 
-    assert await drain_body(r, 0.0) is False, (
+    assert await drain_body(r.next_chunk, 0.0) is False, (
         'a body over the cap must report False so the actor closes'
     )
     assert max(reads) <= SLICE
