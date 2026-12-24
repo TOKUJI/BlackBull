@@ -147,7 +147,7 @@ a declared chunk size must not select an unbounded allocation.
 
 ### Closing delivers what was written
 
-`ConnectionProtocol.close` ends the output; `ClosingConnections` then keeps
+`LingeringConnection.close` ends the output; `ClosingConnections` then keeps
 three rules, over TLS and cleartext alike:
 
 - What was written reaches a peer that keeps taking `FLOOR_OCTETS` in every

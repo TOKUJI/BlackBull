@@ -445,7 +445,7 @@ def test_a_client_that_pipelines_into_the_end_gets_every_answer(run, tls):
         async with served(app, tls=tls) as s:
             async def stop():
                 await tenth.wait()
-                await s.server.stop(drain_timeout=4)
+                await s.server.stop(drain_timeout=4.0)
 
             stopping = asyncio.ensure_future(stop())
             peer = await Peer.connect(s.server, tls=tls)
@@ -524,7 +524,7 @@ def test_stop_does_not_wait_for_an_idle_client(run, tls):
                 await peer.send(b'GET /ok HTTP/1.1\r\nHost: x\r\n\r\n')
                 assert b'200' in await peer.recv()
                 start = time.monotonic()
-                await s.server.stop(drain_timeout=4)
+                await s.server.stop(drain_timeout=4.0)
                 took = time.monotonic() - start
                 peer.close()
         return took, lines
@@ -543,7 +543,7 @@ def test_stop_waits_for_the_response_a_tls_client_is_still_reading(run):
             await peer.send(b'GET /s HTTP/1.1\r\nHost: x\r\n\r\n')
             reading = asyncio.ensure_future(peer.recv_all(rate=700_000))
             await asyncio.sleep(0.2)
-            await s.server.stop(drain_timeout=6)
+            await s.server.stop(drain_timeout=6.0)
             got, _ = await reading
             peer.close()
             return got

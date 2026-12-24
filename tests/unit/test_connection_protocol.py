@@ -15,7 +15,7 @@ import asyncio
 import pytest
 import pytest_asyncio
 
-from blackbull.server.closing import ClosingConnections
+from blackbull.server.closing import ClosingConnections, LingeringConnection
 from blackbull.server.connection_protocol import ConnectionProtocol
 from blackbull.server.read_buffer import ReadBuffer
 from blackbull.protocol.http1 import ReadLimitExceeded
@@ -397,13 +397,15 @@ class TestClose:
     """Whether the peer is read off (it gets FIN first) or the transport just closes."""
 
     @pytest_asyncio.fixture
-    async def wired(self, wired):
-        wired[0].closings = ClosingConnections(asyncio.get_running_loop(), 30, bool)
-        return wired
+    async def wired(self):
+        proto, transport = LingeringConnection(), _FakeTransport()
+        proto.closings = ClosingConnections(asyncio.get_running_loop(), 30.0, bool)
+        proto.connection_made(transport)
+        return proto, transport
 
-    async def test_a_client_just_closes(self, wired):
-        proto, transport = wired
-        proto.closings = None
+    async def test_a_client_just_closes(self):
+        proto, transport = ConnectionProtocol(), _FakeTransport()
+        proto.connection_made(transport)
         proto.reader.peer_sending = True
         proto.write(b'a request with no answer yet')
         proto.close()

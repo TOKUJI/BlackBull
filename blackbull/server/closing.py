@@ -3,18 +3,17 @@
 [`ClosingConnections`][] looks at every closing connection each ``TICK_S``.  A
 peer keeps its connection while it takes ``FLOOR_OCTETS`` in every timeout.
 """
+from __future__ import annotations
+
 import asyncio
 import logging
 import socket
 import struct
 import sys
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 from .cap_log import log_cap_hit
-
-if TYPE_CHECKING:
-    from .connection_protocol import ConnectionProtocol
+from .connection_protocol import ConnectionProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +33,9 @@ LINGER_BRIEF_S = 0.25
 _TCP_INFO = struct.Struct('=24xI92xQ16xI')
 
 
-def _tcp_info(transport: asyncio.Transport) -> tuple[int, int, int] | None:
+def _tcp_info(protocol: ConnectionProtocol) -> tuple[int, int, int] | None:
     """``None`` where the kernel does not tell: not Linux, or not TCP."""
-    sock = transport.get_extra_info('socket')
+    sock = protocol.get_extra_info('socket')
     if (sys.platform != 'linux' or sock is None
             or sock.family not in (socket.AF_INET, socket.AF_INET6)):
         return None
@@ -65,6 +64,47 @@ class Sink:
         return 0
 
 
+class LingeringConnection(ConnectionProtocol):
+    """A server's connection, which reads a peer that may still be sending off
+    before it closes.
+
+    A plain close would answer what still arrives with a reset, and a peer that
+    gets one can lose what it has not read yet.  The Internals page states the
+    rule.
+    """
+
+    closings: ClosingConnections
+    #: In place of ``_rb`` while the peer is read off.
+    lingering: Sink | None = None
+
+    def close(self) -> None:
+        transport = self.transport
+        if transport is None or self._output is None or self._transport_lost:
+            return
+        self._output = None
+        if not (self._eof or transport.is_closing()) and (
+                self.reader.peer_sending or (self._response_written and (
+                    self.reader.body_open or self._rb.available or not self._arrived))):
+            self.lingering = self._rb = Sink()
+            self.resume_reading()
+            if not self.tls:
+                transport.write_eof()       # the peer sees the end now
+        else:
+            self.shut()
+        if self.lingering is not None or self.tls or transport.get_write_buffer_size():
+            self.closings.add(self)
+
+    def shut(self) -> None:
+        self.lingering = None
+        super().shut()
+
+    def eof_received(self) -> bool:
+        keep_open = super().eof_received()
+        if self.lingering is not None:
+            self.shut()
+        return keep_open
+
+
 class _Closing:
     __slots__ = ('taken', 'taken_at', 'empty', 'delivered_at', 'heard_at')
 
@@ -87,30 +127,28 @@ class ClosingConnections:
         self._loop = loop
         self._timeout = timeout
         self._brief = brief
-        self._closing: dict['ConnectionProtocol', _Closing] = {}
+        self._closing: dict[LingeringConnection, _Closing] = {}
         self._timer: asyncio.TimerHandle | None = None
 
-    def add(self, protocol: 'ConnectionProtocol') -> None:
+    def add(self, protocol: LingeringConnection) -> None:
         self._closing[protocol] = _Closing(self._loop.time())
         if self._timer is None:
             self._timer = self._loop.call_later(TICK_S, self._tick)
 
-    def discard(self, protocol: 'ConnectionProtocol') -> None:
+    def discard(self, protocol: asyncio.BaseProtocol) -> None:
         self._closing.pop(protocol, None)
 
     def _tick(self) -> None:
-        self._timer = None
+        self._timer = self._loop.call_later(TICK_S, self._tick) if self._closing else None
         now = self._loop.time()
         for protocol, state in list(self._closing.items()):
             self._look(protocol, state, now)
-        if self._closing:
-            self._timer = self._loop.call_later(TICK_S, self._tick)
 
-    def _look(self, protocol: 'ConnectionProtocol', state: _Closing, now: float) -> None:
+    def _look(self, protocol: LingeringConnection, state: _Closing, now: float) -> None:
         transport = protocol.transport
         assert transport is not None
         buffered = transport.get_write_buffer_size()    # under TLS, not all of it
-        info = _tcp_info(transport)
+        info = _tcp_info(protocol)
         if info is None:
             taken, unsent, empty = -buffered, buffered, not buffered
         else:
@@ -145,7 +183,7 @@ class ClosingConnections:
                             limit=self._timeout, protocol='transport')
             transport.abort()
 
-    def _lingered(self, protocol: 'ConnectionProtocol', state: _Closing, now: float) -> bool:
+    def _lingered(self, protocol: LingeringConnection, state: _Closing, now: float) -> bool:
         assert state.delivered_at is not None
         since = now - state.delivered_at
         if self._brief():

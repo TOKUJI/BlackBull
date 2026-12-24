@@ -25,11 +25,10 @@ from ..protocol.rsock import (
     somaxconn, unix_accept_queue,
 )
 from .listener import HTTP, InheritedFd, Listener, Tcp, Unix
-from .closing import ClosingConnections
+from .closing import ClosingConnections, LingeringConnection
 from .conn_id import new_connection_id
 from .connection_actor import ConnectionActor
 from .drain import Drain
-from .connection_protocol import ConnectionProtocol
 from .sender import AsyncioWriter, TLSWriter
 from .recipient import (_HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE)
 from .cap_log import CapHitCounter, log_cap_hit
@@ -724,7 +723,7 @@ def _fit_to_open_descriptors(cap: int) -> int:
     return max(1, min(cap, soft - open_now - _CLOSING_RESERVE - _APPLICATION_SPARE))
 
 
-class _ServedConnection(ConnectionProtocol):
+class _ServedConnection(LingeringConnection):
     """The protocol a ``Server`` accepts with; ``served`` is (server, binding, write timeout)."""
 
     admission: _ConnectionAdmission
