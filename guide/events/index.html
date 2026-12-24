@@ -6550,7 +6550,10 @@ block the emitter, and their exceptions are caught, logged on the
 <code>blackbull</code> logger at <code>ERROR</code>, and discarded — they cannot surface
 to the emitter or to other observers.</p>
 <p>Use observers for telemetry, audit logging, cache warming, and
-other side-effects that the request path should not depend on.</p>
+other side-effects that the request path should not depend on.
+One that needs the request body must not be the first to read it: the
+<a href="../requests-and-responses/#tasks-that-outlive-the-request">request may be over</a>
+by then.</p>
 <h3 id="blockingtrue-awaited-observation"><code>blocking=True</code> — awaited observation<a class="headerlink" href="#blockingtrue-awaited-observation" title="Permanent link">&para;</a></h3>
 <p>Pass <code>blocking=True</code> to await the observer in registration order
 <em>before</em> the emit returns, while keeping the isolation of <code>on</code>

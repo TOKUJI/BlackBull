@@ -5482,10 +5482,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.utils.in_own_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in_own_context
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.utils.pop_safe" class="md-nav__link">
     <span class="md-ellipsis">
       
         pop_safe
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.utils.start_in_own_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        start_in_own_context
       
     </span>
   </a>
@@ -6107,10 +6129,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.utils.in_own_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in_own_context
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.utils.pop_safe" class="md-nav__link">
     <span class="md-ellipsis">
       
         pop_safe
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.utils.start_in_own_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        start_in_own_context
       
     </span>
   </a>
@@ -6237,6 +6281,28 @@ be handed to the router.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="blackbull.utils.in_own_context" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">in_own_context</span><span class="p">(</span><span class="n">coro</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.utils.in_own_context" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p><a class="autorefs autorefs-internal" title="start_in_own_context(coro)" href="#blackbull.utils.start_in_own_context"><code>start_in_own_context</code></a>, awaited to its end.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="blackbull.utils.pop_safe" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">pop_safe</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">source</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">new_key</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
@@ -6247,6 +6313,26 @@ be handed to the router.</p>
 
         <p>Move <code>source[key]</code> into <em>target</em> (under <em>new_key</em> if given), if present.</p>
 <p>Returns <em>target</em> unchanged when <em>key</em> is absent from <em>source</em>.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.utils.start_in_own_context" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">start_in_own_context</span><span class="p">(</span><span class="n">coro</span><span class="p">)</span></code>
+
+<a href="#blackbull.utils.start_in_own_context" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Run <em>coro</em>, whose result is dropped, in a copy of the current context.</p>
+<p>It runs at once as far as its first wait.  The caller awaits the rest,
+unless that was the end and this returns <code>None</code>.</p>
 
 
     </div>
