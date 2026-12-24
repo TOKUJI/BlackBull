@@ -1,4 +1,4 @@
-"""Rolling-window count meter.
+"""Fixed-window count meter.
 
 Do not replace this with a token bucket: burst allowance would change the
 meaning of caller limits. Use a separately named primitive for smoothing.
@@ -6,12 +6,13 @@ meaning of caller limits. Use a separately named primitive for smoothing.
 from __future__ import annotations
 
 import time
+from math import inf
 
 
 class RateWindow:
     """Count events per fixed window; report when the budget is spent.
 
-    ``limit`` events are permitted per ``window`` seconds.  A ``limit`` of
+    The first event opens the window. A ``limit`` of
     ``0`` disables the meter entirely — [`hit`][] then never reports an
     overrun, which is how every cap knob in this server spells "off".
 
@@ -27,7 +28,7 @@ class RateWindow:
         self.limit = limit
         self.window = window
         self._count = 0
-        self._started_at = 0.0
+        self._started_at = -inf
 
     @property
     def count(self) -> int:
@@ -54,7 +55,7 @@ class RateWindow:
         """Forget the current window.  For connection reuse, not for callers
         that dislike the answer."""
         self._count = 0
-        self._started_at = 0.0
+        self._started_at = -inf
 
 
 class ByteRateFloor:
