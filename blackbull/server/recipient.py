@@ -1498,7 +1498,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             ))
 
     def _next_has_arrived(self) -> bool:
-        """Whether the next frame, or the end, can be read or refused without waiting."""
+        """Whether the next frame, or the end, can be read or refused without
+        waiting; or is too large to arrive whole before it is read."""
         if self._read_finished:
             return False
         reader, h = self._reader, self._frame
@@ -1522,7 +1523,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 if buffered < start:
                     return False
                 length = int.from_bytes(reader.peek(start)[field:], 'big')
-        return (length > self._max_frame_payload
+        return (length > self._max_frame_payload or reader.full
                 or buffered >= start + length + 4 * self._require_masked)
 
     async def _catch_up(self) -> None:

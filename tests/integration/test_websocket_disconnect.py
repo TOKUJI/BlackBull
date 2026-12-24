@@ -523,6 +523,36 @@ def test_read_ahead_answers_at_once(http2, monkeypatch):
     asyncio.run(main())
 
 
+@LOOPS
+@HTTP2
+def test_a_message_larger_than_the_receive_buffer_is_read_ahead(run, http2):
+    async def idle(ws):
+        await asyncio.sleep(60)
+
+    async def main():
+        app, _ = _app(idle)
+        heard = asyncio.Queue()
+
+        @app.on('websocket_message')
+        async def hear(event):
+            heard.put_nowait(event.detail['bytes'])
+
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            if http2:
+                message, window = bytes(65_530), 65_535     # 8 octets of header go before it
+                await ws.send(2, message, cut=slice(window))
+                while (await read_h2_frame(ws.wire.reader))[::2][:2] != (8, 1):
+                    pass                                    # until the stream has credit again
+                await ws.send(2, message, cut=slice(window, None))
+            else:
+                message = bytes(300_000)
+                await ws.send(2, message)
+            assert await asyncio.wait_for(heard.get(), 3) == message
+
+    run(main())
+
+
 @HTTP2
 @pytest.mark.parametrize('depth,unread,last', [
     (0, [b''] * 255, b''), (0, [bytes(65535)], b'x'), (8, [b''] * 8, b''),
