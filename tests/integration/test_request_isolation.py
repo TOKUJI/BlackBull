@@ -15,7 +15,7 @@ from blackbull.mqtt import Message, MQTTExtension, TapActor
 from blackbull.native import NativeResponse, raw_receive
 from blackbull.request import ClientDisconnected
 from blackbull.testing.mqtt import MQTTTestBroker
-from blackbull.utils import Scheme
+from blackbull.utils import Scheme, in_own_context
 from tests.harness import read_h2_frame, served
 
 pytestmark = pytest.mark.integration
@@ -542,6 +542,23 @@ async def test_a_request_that_times_out_is_cancelled_in_its_context(monkeypatch)
         await wire.send(b'GET / HTTP/1.1\r\nhost: x\r\n\r\n')
         assert (await wire.response()).status == 408
     assert users == ['alice']
+
+
+def test_a_request_the_loop_drops_is_cleaned_up_in_its_context():
+    users = []
+
+    async def handler():
+        token = user.set('alice')
+        try:
+            await asyncio.sleep(0)
+        finally:
+            user.reset(token)       # refuses a token of another context
+            users.append(user.get())
+
+    request = in_own_context(handler())
+    request.send(None)
+    request.close()
+    assert users == ['anonymous']
 
 
 @pytest.mark.asyncio
