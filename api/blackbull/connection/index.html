@@ -6912,7 +6912,7 @@ buffering middleware's writes reach the handler.</p>
     <div class="doc doc-contents ">
 
         <p>Return the complete request body, draining <code>receive</code> at most once.</p>
-<p>Repeated calls (and <a class="autorefs autorefs-internal" title="json()
+<p>Every call (and <a class="autorefs autorefs-internal" title="json()
 
   
       async
@@ -6920,14 +6920,16 @@ buffering middleware's writes reach the handler.</p>
 
   
       async
-  " href="#blackbull.connection.Connection.text"><code>text</code></a>) return the cached
-bytes. A mid-body disconnect raises <a class="autorefs autorefs-internal" href="../request/#blackbull.request.ClientDisconnected"><code>ClientDisconnected</code></a>. Raises
-<code>RuntimeError</code> if <a class="autorefs autorefs-internal" title="stream()
+  " href="#blackbull.connection.Connection.text"><code>text</code></a>) returns all of it: a later
+one, one made while another reads, and one made after another was
+cancelled. A mid-body disconnect raises <a class="autorefs autorefs-internal" href="../request/#blackbull.request.ClientDisconnected"><code>ClientDisconnected</code></a>,
+each time. Raises <code>RuntimeError</code> if <a class="autorefs autorefs-internal" title="stream()
 
   
       async
-  " href="#blackbull.connection.Connection.stream"><code>stream</code></a> already consumed the body — the
-channel is a single drain, so there is nothing left to buffer.</p>
+  " href="#blackbull.connection.Connection.stream"><code>stream</code></a> already consumed
+the body — the channel is a single drain, so there is nothing left to
+buffer.</p>
 
 
     </div>

@@ -6820,7 +6820,10 @@ params and <code>body</code>:</p>
 <p><code>body()</code> drains the receive channel at most once; <code>json()</code> and
 <code>text()</code> share the same cache, and a handler that also declares
 <code>body: bytes</code> (or a dataclass body parameter) receives the same
-cached bytes — the body is never read twice.  Handlers that don't
+cached bytes — the body is never read twice.  Several tasks may call them
+at once, and a call after one that was cancelled (for example by
+<code>asyncio.wait_for</code>) returns the whole body.  A body that failed fails the same
+way on every read.  Handlers that don't
 declare a <code>Connection</code> pay nothing: injection is decided when the route
 is registered, and the full <code>(conn, receive, send)</code> form is
 unaffected.</p>
@@ -6871,7 +6874,8 @@ streaming bodies chunk by chunk.</p>
 <p><code>read_body</code> reads all body chunks until <code>more_body=False</code> and
 returns a single <code>bytes</code> object.  The stream is consumed — call
 at most once per request (typically inside a middleware, not the
-handler itself).</p>
+handler itself).  A call that is cancelled loses what it had read, which
+<code>conn.body()</code> keeps.</p>
 <p>For streaming uploads, iterate <code>conn.stream()</code>: it yields one chunk at a
 time, where <code>read_body</code> buffers them all.  Reading <code>receive()</code> directly is
 deprecated (<a href="../../reference/deprecations/">BBD011</a>).</p>
@@ -6894,7 +6898,8 @@ decision back to the application.  Both are documented in full under
 <p>A handler <em>can</em> still see a 413: when a chunked HTTP/1.1 body crosses
 the cap mid-stream, reading the body raises <code>HTTPException(413)</code>, which the
 dispatcher answers like any other status-carrying error — so an
-<code>@app.on_error(413)</code> handler is honoured.</p>
+<code>@app.on_error(413)</code> handler is honoured.  Do not read the body in that
+handler: it raises again, and the default response goes out instead.</p>
 <h3 id="noticing-that-the-client-left">Noticing that the client left<a class="headerlink" href="#noticing-that-the-client-left" title="Permanent link">&para;</a></h3>
 <p><code>conn.disconnected</code> is <code>True</code> once the client dropped mid-request.  It is
 worth checking in a loop whose result nobody is waiting for any more:</p>

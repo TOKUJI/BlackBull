@@ -4308,6 +4308,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.request.OneReader" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OneReader
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.request.collect_body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        collect_body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.request.cookies_from_headers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6162,6 +6184,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.request.OneReader" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OneReader
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.request.collect_body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        collect_body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.request.cookies_from_headers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6350,6 +6394,76 @@ bytes had arrived before the disconnect.</p>
 
 </div>
 
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="blackbull.request.OneReader" class="doc doc-heading">
+            <code>OneReader</code>
+
+
+<a href="#blackbull.request.OneReader" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+
+
+        <p>A body read by one task at a time; the others wait for the read to end.</p>
+<p>A read sets <code>_reading</code>, and when it ends clears it and calls
+<code>_pass_turn</code> if <code>_turn</code> is set.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.request.collect_body" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">collect_body</span><span class="p">(</span><span class="n">receive</span><span class="p">,</span> <span class="n">chunks</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.request.collect_body" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Add the rest of the body to <em>chunks</em>, which callers may share.</p>
+
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-function">
 
@@ -6430,7 +6544,8 @@ parsing, so both wire formats produce the same result.</p>
         <p>Read the complete request body from <em>receive</em>, native or ASGI.</p>
 <p>Raises <a class="autorefs autorefs-internal" href="#blackbull.request.ClientDisconnected"><code>ClientDisconnected</code></a> if an <code>http.disconnect</code> arrives
 before the body is complete, so a truncated upload is never silently
-returned as if whole.</p>
+returned as if whole.  A call that is cancelled drops what it had read;
+<code>Connection.body()</code> keeps it.</p>
 
 
     </div>

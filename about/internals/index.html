@@ -6621,7 +6621,12 @@ effective limits, deadlines and log records.</p>
 <p>Native body readers return bytes, <code>None</code> for completion, or raise
 <code>ClientDisconnected</code>. Empty bytes are not the completion sentinel.
 Build ASGI events only at the ASGI boundary. Both channels share completion
-state so switching between them cannot await input that will never arrive.
+state so switching between them cannot await input that will never arrive.</p>
+<p>One task reads a body or a WebSocket at a time. A body has one outcome: once a
+read fails, every later one fails the same way and the connection is not
+reused. Before each <code>await</code>, a read keeps what it took from the transport where
+the next read finds it, because an application may cancel it there; a timeout
+ends the read that waits, not the connection's task.
 Read <code>blackbull/server/recipient.py</code> and <code>blackbull/connection.py</code>.</p>
 <h2 id="keep-alive-drain-invariant">Keep-alive drain invariant<a class="headerlink" href="#keep-alive-drain-invariant" title="Permanent link">&para;</a></h2>
 <p>Before reusing an HTTP/1.1 connection, end the wait of a task still reading

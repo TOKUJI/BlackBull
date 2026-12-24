@@ -6501,7 +6501,8 @@ Rules on which the roles differ are in the role policy section below.</p>
 <p><em>wait</em> runs each read as <code>await wait(read, payload)</code>, where <em>payload</em> is
 whether the read returns body octets; a role bounds and meters reads there.
 Lines are bounded by <em>line_max</em>; the trailer section, when <em>trailer_max</em>,
-by that total.  EOF part-way raises <code>EOFError</code>.</p>
+by that total.  EOF part-way raises <code>EOFError</code>.  A call that is cancelled
+loses nothing: the next one goes on where it stopped.</p>
 
 
 
