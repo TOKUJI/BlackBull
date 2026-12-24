@@ -194,6 +194,30 @@ def test_a_handler_that_sends_without_a_pause_ends(run, http2, how, read, caplog
     assert not _ours(caplog)
 
 
+@_ways('eof', 'reset', 'rst_stream')
+def test_close_after_a_failed_send_does_nothing(http2, how, monkeypatch):
+    monkeypatch.setattr(deadline, 'TICK_S', 30.0)       # so that the send learns of it first
+
+    async def tidy(ws):
+        try:
+            while True:
+                await ws.send('tick')
+                await asyncio.sleep(0.01)
+        except WebSocketDisconnect:
+            await ws.close()
+        return 'closed'
+
+    async def main():
+        app, ends = _app(tidy)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            await ws.recv()
+            await ws.leave(how)
+            assert await ends.next() == 'closed'
+
+    asyncio.run(main())
+
+
 @HTTP2
 def test_the_asgi_send_raises_client_disconnected(http2):
     ended = asyncio.Queue()
