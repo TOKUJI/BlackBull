@@ -71,16 +71,15 @@ class HTTP2StreamReader(AbstractReader):
             self._ahead = len(self._buf)
             await self._flush()
             await self._arrival.wait()   # cleared first: arrivals during the flush count
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
-        fresh = n - self._ahead
-        if fresh > 0:
-            self._owed += fresh
-            self._ahead = 0
-        else:
-            self._ahead = -fresh
+        if n > self._ahead:
+            self._owed += n - self._ahead
+            self._ahead = n
         if self._owed * 2 >= self._budget:
             await self._flush()
+        # Taken last: a read cancelled in the flush leaves its octets.
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        self._ahead -= n
         return out
 
     async def read(self, n: int) -> bytes:

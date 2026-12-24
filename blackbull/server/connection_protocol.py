@@ -128,8 +128,11 @@ class BufferReader(AbstractReader):
         """End the wait of the task that ``waiting`` tells of with
         [`ReadEvicted`][]; it has consumed nothing."""
         while self.waiting:
-            self._proto.fail_wait(ReadEvicted())
+            self.fail_wait(ReadEvicted())
             await asyncio.sleep(0)
+
+    def fail_wait(self, exc: BaseException) -> bool:
+        return self._proto.fail_wait(exc)
 
     def watch_wakeups(self, after_wait: Callable[[], Awaitable[None]]):
         """Notify a parked reader without consuming input or cancelling its read."""
@@ -617,10 +620,13 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         if self._exc is not None:
             raise self._exc
 
-    def fail_wait(self, exc: BaseException) -> None:
-        """Raise *exc* from the wait underway, unless input has ended it."""
-        if self._waiter is not None and not self._waiter.done():
-            self._waiter.set_exception(exc)
+    def fail_wait(self, exc: BaseException) -> bool:
+        """Raise *exc* from the wait underway; ``False`` if there is none or
+        input has just ended it."""
+        if self._waiter is None or self._waiter.done():
+            return False
+        self._waiter.set_exception(exc)
+        return True
 
     def _wake(self) -> None:
         waiter, self._waiter = self._waiter, None
