@@ -265,15 +265,15 @@ class Headers:
         """Return all pairs for *name*.  Raises ``KeyError`` if absent."""
         pairs = self._index.get(name)
         if pairs is None:
-            return self._index[name.lower()]
-        return pairs
+            pairs = self._index[name.lower()]
+        return pairs.copy()
 
     def getlist(self, name: bytes) -> list[tuple[bytes, bytes]]:
         """Return all pairs for *name*, or ``[]`` if the header is absent."""
         pairs = self._index.get(name)
         if pairs is None:
             pairs = self._index.get(name.lower())
-        return pairs if pairs is not None else []
+        return pairs.copy() if pairs is not None else []
 
     def get(self, name: bytes, default: bytes = b'') -> bytes:
         """Return the first value for *name*, or *default* if absent.

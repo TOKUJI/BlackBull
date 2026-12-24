@@ -178,12 +178,6 @@ def test_absent_name_answers_identically_in_any_case(h, name):
         _ = h[name]
 
 
-def test_mixed_case_lookup_returns_the_same_object_as_lowercase(h):
-    # The cold path must reach the identical bucket, not a copy of it.
-    assert h.getlist(b'Content-Type') is h.getlist(b'content-type')
-    assert h[b'CONTENT-TYPE'] is h[b'content-type']
-
-
 def test_stored_mixed_case_name_is_found_by_lowercase_probe():
     # Input casing is preserved on iteration but indexed lowercased, so the
     # hot probe (a lowercase literal) must still find a mixed-case field.

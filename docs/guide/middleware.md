@@ -393,14 +393,16 @@ client.  A response with `Vary: *` is passed through unstored
 
 `Vary: Cookie` separates incoming cookie values; clients without `Cookie`
 still share one variant. It does not make a cookie-issuing response private.
+The values compared are those `Cache` receives, not what a middleware inside it
+makes of them.
 
 Constructor arguments:
 
 | Argument               | Default                | Notes                                                                  |
 |------------------------|------------------------|------------------------------------------------------------------------|
 | `max_age`              | `300`                  | TTL in seconds when the response does not specify its own.            |
-| `max_entries`          | `1024`                 | Shared LRU cap on method/origin/path/query buckets across all origins; each bucket separately bounds its Vary variants. |
-| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. Other methods with `If-None-Match` always go to the handler for precondition checks before updates. |
+| `max_entries`          | `1024`                 | Shared LRU cap on method/origin/`root_path`/`path`/`raw_path`/query buckets across all origins; each bucket separately bounds its Vary variants. |
+| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. With a method other than GET or HEAD, a request that has a body or `If-None-Match` always goes to the handler. |
 | `cacheable_statuses`   | `{200, 203, 300, 301, 308, 404, 410, 414, 451}` | Status codes eligible for caching. |
 | `cache_authenticated`  | `False`                | When `False`, requests with `Authorization` bypass the cache (RFC 9111 §3.5). |
 | `generate_etag`        | `True`                 | Auto-generate `ETag` when the handler omits it.                        |

@@ -792,7 +792,7 @@ class TestCapture:
         conn = _scope()
         base_key = (conn.method, ('http', 'testserver', 80), conn.path,
                     conn.query_string)
-        return _Capture(mw, conn, send, base_key), sent
+        return _Capture(mw, conn, send, base_key, (), ()), sent
 
     @staticmethod
     def _entry(mw):
@@ -1173,17 +1173,6 @@ class TestVaryHelpers:
     def test_vary_star_is_none(self):
         from blackbull.middleware.cache import _vary_fields
         assert _vary_fields([(b'vary', b'*')]) is None
-
-    def test_variant_key_pulls_request_values(self):
-        from blackbull.headers import Headers
-        from blackbull.middleware.cache import _variant_key
-        req = Headers([(b'accept-encoding', b'br')])
-        assert _variant_key((b'accept-encoding',), req) == (b'br',)
-
-    def test_variant_key_missing_header_is_empty(self):
-        from blackbull.headers import Headers
-        from blackbull.middleware.cache import _variant_key
-        assert _variant_key((b'accept-encoding',), Headers([])) == (b'',)
 
 
 # ---------------------------------------------------------------------------
