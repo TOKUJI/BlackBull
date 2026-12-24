@@ -88,7 +88,6 @@
  "unit/test_asyncio_writer.py": 8,
  "unit/test_body_rate_limit.py": 20,
  "unit/test_body_read_sizing.py": 11,
- "unit/test_body_size_cap.py": 4,
  "unit/test_cache_middleware.py": 25,
  "unit/test_cap_log.py": 3,
  "unit/test_cleanup.py": 1,

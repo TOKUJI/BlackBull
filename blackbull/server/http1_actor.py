@@ -306,7 +306,7 @@ class HTTP1Actor(Actor):
                     # properties.  ``bind`` re-derives the framing from the new head.
                     if body is None:
                         body = RecipientFactory.http1(
-                            self._reader, conn, body_timeout=cfg.body_timeout, deadline=dl,
+                            self._reader, conn, body_timeout=cfg.body_timeout,
                             framing=self._request_framing)
                     else:
                         body.bind(conn, self._request_framing)

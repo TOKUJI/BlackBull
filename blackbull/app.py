@@ -20,8 +20,8 @@ from .event_aggregator import emit_scope_end, handler_event, request_received_ev
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
 from .validation import ValidationError
-from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError
-from .request import ClientDisconnected
+from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError, _RequestBodyError
+from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
 from .protocol.field_grammar import FieldError, media_type
@@ -95,15 +95,13 @@ class _WarmBody:
                 'more_body': False}
 
 
-class _HostBody:
+class _HostBody(OneReader):
     """An external host's ASGI ``receive`` as a native body channel.
 
     A deprecated ``receive()`` reader still gets the host's dicts.  An
     ``http.disconnect`` before the body ends is the client leaving; after it,
     the spec also sends one once the response is out, so it is not.
     """
-
-    __slots__ = ('_receive', '_done', '_left')
 
     def __init__(self, receive) -> None:
         self._receive = receive
@@ -132,11 +130,22 @@ class _HostBody:
         return getattr(self._receive, '_head_fallback', False) is True
 
     async def next_chunk(self) -> bytes | None:
-        if self._done:
-            return None
-        event = await self._receive()
+        while True:
+            if self._done:
+                return None
+            if self._left:
+                raise ClientDisconnected()
+            if not self._reading:
+                break
+            await self._next_turn()
+        self._reading = True
+        try:
+            event = await self._receive()
+        finally:
+            self._reading = False
+            self._pass_turn()
         if event.get('type') == ASGIEvent.HTTP_DISCONNECT:
-            self._left = self._done = True
+            self._left = True
             raise ClientDisconnected()
         body = event.get('body', b'')
         if event.get('more_body', False):
@@ -145,12 +154,13 @@ class _HostBody:
         return body or None
 
     async def __call__(self):
+        if self._left:
+            return {'type': ASGIEvent.HTTP_DISCONNECT}
         event = await self._receive()
         kind = event.get('type')
         if kind == ASGIEvent.HTTP_DISCONNECT:
             if not self._done:
                 self._left = True
-            self._done = True
         elif kind == ASGIEvent.HTTP_REQUEST and not event.get('more_body', False):
             self._done = True
         return event
@@ -693,7 +703,11 @@ class BlackBull(EventHooks):
             })
             handler = self._error_router.resolve(type(exc), err_status)
             if handler is not None:
-                await handler(conn, receive, send)
+                try:
+                    await handler(conn, receive, send)
+                except _RequestBodyError:
+                    # It read the body that had failed: the default answer goes out.
+                    await _default_error_handler(conn, receive, send)
 
     def _build_chain(self):
         chain = self._dispatch

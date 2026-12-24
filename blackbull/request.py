@@ -4,6 +4,7 @@ read_body buffers; use streaming for bodies that should not accumulate.
 read_json returns None for an empty or invalid body. Request is a deprecated
 Connection alias, not an independent request model.
 """
+import asyncio
 import json
 from typing import Any, AsyncIterator
 
@@ -34,14 +35,43 @@ def client_gone(reason: str) -> ClientDisconnected:
     return exc
 
 
+class OneReader:
+    """A body read by one task at a time; the others wait for the read to end.
+
+    A read sets ``_reading``, and when it ends clears it and calls
+    ``_pass_turn`` if ``_turn`` is set.
+    """
+
+    _reading = False
+    _turn: asyncio.Future | None = None
+
+    async def _next_turn(self) -> None:
+        """Wait until the read underway ends; another may begin before this returns."""
+        if self._turn is None:
+            self._turn = asyncio.get_running_loop().create_future()
+        await asyncio.shield(self._turn)
+
+    def _pass_turn(self) -> None:
+        turn, self._turn = self._turn, None
+        if turn is not None:
+            turn.set_result(None)
+
+
 async def read_body(receive: ReceiveChannel) -> bytes:
     """Read the complete request body from *receive*, native or ASGI.
 
     Raises [`ClientDisconnected`][] if an ``http.disconnect`` arrives
     before the body is complete, so a truncated upload is never silently
-    returned as if whole.
+    returned as if whole.  A call that is cancelled drops what it had read;
+    ``Connection.body()`` keeps it.
     """
     chunks: list[bytes] = []
+    await collect_body(receive, chunks)
+    return chunks[0] if len(chunks) == 1 else b''.join(chunks)
+
+
+async def collect_body(receive: ReceiveChannel, chunks: list[bytes]) -> None:
+    """Add the rest of the body to *chunks*, which callers may share."""
     receive = raw_receive(receive)
     next_chunk = getattr(receive, 'next_chunk', None)
     if next_chunk is not None:
@@ -69,11 +99,6 @@ async def read_body(receive: ReceiveChannel) -> bytes:
                 chunks.append(chunk)
             if not event.get('more_body', False):
                 break
-    if not chunks:
-        return b''
-    if len(chunks) == 1:
-        return chunks[0]
-    return b''.join(chunks)
 
 
 async def stream_body(receive: ReceiveChannel) -> AsyncIterator[bytes]:

@@ -188,6 +188,12 @@ Native body readers return bytes, `None` for completion, or raise
 `ClientDisconnected`. Empty bytes are not the completion sentinel.
 Build ASGI events only at the ASGI boundary. Both channels share completion
 state so switching between them cannot await input that will never arrive.
+
+One task reads a body or a WebSocket at a time. A body has one outcome: once a
+read fails, every later one fails the same way and the connection is not
+reused. Before each `await`, a read keeps what it took from the transport where
+the next read finds it, because an application may cancel it there; a timeout
+ends the read that waits, not the connection's task.
 Read `blackbull/server/recipient.py` and `blackbull/connection.py`.
 
 ## Keep-alive drain invariant
