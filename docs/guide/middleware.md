@@ -313,9 +313,11 @@ secret resolution, and session-clearing semantics.
 ### `Cache`
 
 Per-worker in-memory response cache for `GET` and `HEAD`.
-Captures the handler's response on the first hit, stores it under
-`(method, origin, path, query_string)`, and replays it directly on
-subsequent matching requests until the entry expires.
+Captures the handler's response on the first hit, stores it under the
+method, origin, path and query string, and replays it directly on
+subsequent matching requests until the entry expires. A request that has a
+body always goes to the handler. Behind a proxy, add `Cache` after
+`TrustedProxy`, which changes the origin and the path prefix.
 
 !!! warning "Shared between clients"
     `Cookie` is not an implicit cache key, and `Set-Cookie` does not prevent
@@ -402,7 +404,7 @@ Constructor arguments:
 |------------------------|------------------------|------------------------------------------------------------------------|
 | `max_age`              | `300`                  | TTL in seconds when the response does not specify its own.            |
 | `max_entries`          | `1024`                 | Shared LRU cap on method/origin/`root_path`/`path`/`raw_path`/query buckets across all origins; each bucket separately bounds its Vary variants. |
-| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. With a method other than GET or HEAD, a request that has a body or `If-None-Match` always goes to the handler. |
+| `cacheable_methods`    | `{'GET', 'HEAD'}`      | Methods eligible for caching. With a method other than GET or HEAD, a request that has `If-None-Match` always goes to the handler. |
 | `cacheable_statuses`   | `{200, 203, 300, 301, 308, 404, 410, 414, 451}` | Status codes eligible for caching. |
 | `cache_authenticated`  | `False`                | When `False`, requests with `Authorization` bypass the cache (RFC 9111 §3.5). |
 | `generate_etag`        | `True`                 | Auto-generate `ETag` when the handler omits it.                        |

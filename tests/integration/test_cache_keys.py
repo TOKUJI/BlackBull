@@ -68,7 +68,15 @@ async def test_an_absent_field_differs_from_an_empty_one(client_type):
 
 
 @CLIENTS
-@pytest.mark.parametrize('method', ['POST', 'QUERY'])
+async def test_a_field_is_the_same_on_one_line_or_two(client_type):
+    app, _ = _app(lambda *_: b'page', vary=b'Accept-Language')
+    name = b'accept-language'
+    assert await _pages(app, client_type, _get((name, b'fr'), (name, b'en')),
+                        _get((name, b'fr, en'))) == [b'page:1', b'page:1']
+
+
+@CLIENTS
+@pytest.mark.parametrize('method', ['GET', 'POST', 'QUERY'])
 async def test_a_request_with_a_body_always_reaches_the_handler(client_type, method):
     app, _ = _app(lambda _, body: body or b'none', methods=[method],
                   cacheable_methods={'GET', method})
@@ -84,6 +92,26 @@ async def test_http2_can_tell_that_there_is_no_body_without_a_length(monkeypatch
     app, _ = _app(lambda _, body: body, methods=['POST'], cacheable_methods={'POST'})
     assert await _pages(app, HTTP2Client, ('POST', '/r', [], b''), ('POST', '/r', [], b'x'),
                         ('POST', '/r', [], b'')) == [b':1', b'x:2', b':1']
+
+
+@CLIENTS
+async def test_a_body_read_by_an_outer_middleware_still_counts(client_type):
+    app = BlackBull()
+
+    @as_middleware
+    async def reads(conn, receive, send, call_next):
+        await conn.body()
+        await call_next(conn, receive, send)
+
+    app.use(reads)
+    app.use(Cache(max_age=60, cacheable_methods={'POST'}))
+
+    @app.route(path='/r', methods=['POST'])
+    async def echo(conn):
+        return await conn.body()
+
+    post = lambda body: ('POST', '/r', [], body)
+    assert await _pages(app, client_type, post(b'alice'), post(b'bob')) == [b'alice', b'bob']
 
 
 async def test_a_chunked_request_always_reaches_the_handler():
@@ -163,8 +191,9 @@ async def test_long_varying_values_are_not_kept(monkeypatch):
 
 @CLIENTS
 @pytest.mark.parametrize('edit', [
+    lambda lines: lines.pop(),
     lambda lines: lines.reverse(), lambda lines: lines.sort(reverse=True), lambda lines: lines.clear(),
-], ids=['reverse', 'sort', 'clear'])
+], ids=['pop', 'reverse', 'sort', 'clear'])
 @pytest.mark.parametrize('read', [
     lambda headers, name: headers.getlist(name), lambda headers, name: headers[name],
 ], ids=['getlist', 'index'])

@@ -464,6 +464,11 @@ class HTTP1Recipient(BaseRecipient):
         """
         return self.framing_broken or self._body_refused
 
+    @property
+    def has_body(self) -> bool:
+        """The request has content, read or not."""
+        return bool(self._chunked or self._content_length or self._body_seen)
+
     def needs_drain(self) -> bool:
         """True if a declared request body may still be buffered unread.
 
@@ -745,6 +750,11 @@ class HTTP2Recipient(BaseRecipient):
             maxsize = 0 if self._credit_cb is not None else self._queue_depth
             self._queue = asyncio.Queue(maxsize=maxsize)
         return self._queue
+
+    @property
+    def has_body(self) -> bool:
+        """The request did not end with its HEADERS."""
+        return not self._end_of_stream_on_headers
 
     def mark_end_of_stream_on_headers(self) -> None:
         """Mark this stream as ended on HEADERS (no body to deliver)."""

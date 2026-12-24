@@ -16,14 +16,13 @@ from collections.abc import Iterable
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import NamedTuple
-from urllib.parse import urlsplit
 
 from ..connection import Connection
 from ..headers import Headers
 from ..headers import _owned_response_fields
 from ..native import NativeResponse
 from ..protocol.field_grammar import (
-    FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members)
+    FIELD_VALUE_ALLOWED_SET, TCHAR_SET, if_none_match_hit, list_members, split_host)
 from .utils import as_middleware
 
 #: Narrower than RFC 9110 §15's heuristically cacheable set: caching an error
@@ -43,6 +42,8 @@ _UNSTORABLE = frozenset((b'no-store', b'private', b'no-cache'))
 #: Cap on the variants one base key holds, so a peer varying an ``Accept-*``
 #: header cannot grow one bucket without bound.
 _MAX_VARIANTS_PER_KEY = 16
+
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 #: A varying request value longer than this is kept as its digest.
 _MAX_KEPT_VALUE = 256
@@ -136,8 +137,9 @@ class Cache:
         # every middleware sees a native Connection: the only requests to
         # decline here are the non-HTTP ones.
         if (conn.type != 'http' or conn.method not in self._cacheable_methods
+                or _may_have_body(conn)
                 or (conn.method not in _DEFAULT_CACHEABLE_METHODS
-                    and (b'if-none-match' in conn.headers or _may_have_body(conn)))):
+                    and b'if-none-match' in conn.headers)):
             await call_next(conn, receive, send)
             return
         if not self._cache_authenticated and b'authorization' in conn.headers:
@@ -237,7 +239,7 @@ class _Capture:
     [`Cache.__call__`][blackbull.middleware.cache.Cache] the hit/miss decision
     alone.
     """
-    __slots__ = ('_cache', '_request_fields', '_if_none_match', '_send', '_base_key',
+    __slots__ = ('_cache', '_request_fields', '_send', '_base_key',
                  '_looked_up_fields', '_variant_key', '_held',
                  '_status', '_headers', '_directives', '_vary_fields', '_released')
 
@@ -246,7 +248,6 @@ class _Capture:
         self._cache = cache
         # What the client sent: the layers inside may change ``conn.headers``.
         self._request_fields = list(conn.headers)
-        self._if_none_match = conn.headers.get_combined(b'if-none-match')
         self._send = send
         self._base_key = base_key
         #: The key the lookup used, and the ``Vary`` fields it is made from.
@@ -320,7 +321,8 @@ class _Capture:
             entry = self._cache._remember(self._base_key, key,
                                           self._vary_fields, self._status,
                                           self._headers, self._directives, body, etag)
-            inm = self._if_none_match
+            inm = b', '.join([value for name, value in self._request_fields
+                              if name == b'if-none-match'])
             if inm and (reply := entry.response(inm, conditional_only=True)) is not None:
                 self._held.clear()
                 self._released = True
@@ -340,33 +342,24 @@ def _origin(conn: Connection) -> tuple[str, str, int] | None:
     make a different origin (RFC 9110 §4.3.1).
     """
     scheme = conn.scheme
-    default_port = {'http': 80, 'https': 443}.get(scheme)
+    default_port = _DEFAULT_PORTS.get(scheme)
     if default_port is None:
         return None
-    host_field = conn.headers.get(b'host')
-    if host_field:
-        authority = host_field.decode('ascii')
+    if value := conn.headers.get(b'host'):
+        host, port = split_host(value, default_port)
+        literal = value.startswith(b'[')
     elif conn.server is not None:
         host, port = conn.server
-        # ASGI server tuples use an unbracketed IPv6 address; URI
-        # authority syntax needs brackets to distinguish it from a port.
-        authority = (f'[{host}]'
-                     if ':' in host and not host.startswith('[') else host)
-        if port is not None:
-            authority += f':{port}'
+        if port is None:
+            port = default_port
+        # An ASGI server tuple states an IPv6 address without its brackets.
+        literal = ':' in host and not host.startswith('[')
     else:
         return None
-    try:
-        parts = urlsplit('//' + authority)
-        host, port = parts.hostname, parts.port
-    except ValueError:  # a port beyond 65535
+    if not host or port > 65535 or '/' in host:     # a Unix socket's path is no authority
         return None
-    if not host:
-        return None
-    # urlsplit lowercases the hostname; brackets keep an IP literal distinct
-    # from a registered name.
-    return (scheme, f'[{host}]' if authority.startswith('[') else host,
-            default_port if port is None else port)
+    # Brackets keep an IP literal distinct from a registered name.
+    return scheme, f'[{host.lower()}]' if literal else host.lower(), port
 
 
 def _must_not_store(directives: list[tuple[bytes, bytes | None]] | None) -> bool:
@@ -607,7 +600,8 @@ def _varying_value(headers: Headers, name: bytes) -> bytes | tuple[bytes] | None
     if name == b'cookie':
         # Its lines join with ``; `` (RFC 9113 §8.2.3).
         lines = headers.getlist(name)
-        value = b'; '.join([line for _, line in lines]) if lines else None
+        value = (lines[0][1] if len(lines) == 1 else
+                 b'; '.join([line for _, line in lines]) if lines else None)
     else:
         value = headers.get_combined(name)
     if value is not None and len(value) > _MAX_KEPT_VALUE:
@@ -616,13 +610,15 @@ def _varying_value(headers: Headers, name: bytes) -> bytes | tuple[bytes] | None
 
 
 def _may_have_body(conn: Connection) -> bool:
-    """Whether the request has content, or cannot be known to have none."""
-    if b'transfer-encoding' in conn.headers:
-        return True
-    length = conn.headers.get(b'content-length')
-    if length or conn.http_version.startswith('1'):
-        return length not in (b'', b'0')
-    return getattr(conn._receive, '_end_of_stream_on_headers', False) is not True
+    """Whether the request has content.  An external ASGI host may not say:
+    then a GET or HEAD is taken to have none, any other method to have some."""
+    if (has_body := getattr(conn._receive, 'has_body', None)) is not None:
+        return has_body
+    if length := conn.headers.get(b'content-length'):
+        return length != b'0'
+    if conn.http_version.startswith('1'):
+        return b'transfer-encoding' in conn.headers
+    return conn.method not in _DEFAULT_CACHEABLE_METHODS
 
 
 def _response_etag(fields: Iterable[tuple[bytes, bytes]]) -> bytes | None:
