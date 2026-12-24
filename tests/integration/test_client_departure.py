@@ -12,7 +12,8 @@ import sys
 import pytest
 from hpack import Encoder
 
-from blackbull import ASGIApp, BlackBull, EventSourceResponse, StreamingResponse
+from blackbull import (
+    ASGIApp, BlackBull, ClientDisconnected, EventSourceResponse, StreamingResponse)
 from blackbull.grpc import GrpcServiceRegistry
 from blackbull.server import connection_protocol
 from blackbull.server.listener import Listener, Unix
@@ -263,13 +264,34 @@ async def test_a_clients_goaway_ends_no_open_http2_stream():
     assert events == ['request_completed']
 
 
+async def test_a_request_behind_the_clients_goaway_is_not_served():
+    app, served_paths = BlackBull(), []
+
+    @app.route(path='/')
+    async def answer(conn, receive, send):
+        served_paths.append(conn.path)
+        await send(b'')
+
+    async with served(app) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + frame(7, 0, 0, bytes(8))
+                        + headers(5, (':method', 'GET')))
+        kinds = []
+        with pytest.raises(asyncio.IncompleteReadError):        # the end of the connection
+            while True:
+                kinds.append((await read_h2_frame(wire.reader))[0])
+    assert 1 not in kinds and kinds[-1] == 7
+    assert not served_paths
+
+
 @pytest.mark.parametrize('how', ['close', 'half-close', 'goaway'])
 async def test_an_http2_response_that_waits_for_credit_ends_with_its_connection(how, caplog):
     app, events = BlackBull(), []
 
     @app.route(path='/')
-    async def big():
-        return bytes(1_000_000)
+    async def big(conn, receive, send):
+        with pytest.raises(ClientDisconnected):
+            await send(bytes(1_000_000))
 
     for name in ('request_completed', 'request_disconnected', 'error'):
         @app.on(name, blocking=True)

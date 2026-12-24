@@ -263,25 +263,6 @@ class TestGoAwayHandling:
 
         assert app.call_count == 0
 
-    async def test_goaway_stops_processing_further_frames(self):
-        """After GOAWAY, no further frames should be dispatched to the app."""
-        encoder = Encoder()
-        block = encoder.encode([(b':method', b'GET'), (b':path', b'/'),
-                                 (b':scheme', b'https'), (b':authority', b'example.com')])
-        h_frame = _make_h2_frame(FrameTypes.HEADERS,
-                                 HeaderFrameFlags.END_HEADERS | HeaderFrameFlags.END_STREAM, 1, block)
-        goaway = self._make_goaway_frame(last_stream_id=0, error_code=0x0)
-
-        app = AsyncMock()
-        handler = _make_handler(app)
-        # GOAWAY arrives before a HEADERS request
-        handler.receive = AsyncMock(side_effect=[goaway, h_frame, None])
-
-        await handler.run()
-
-        # App must not be called after GOAWAY terminated the connection
-        assert app.call_count == 0
-
 
 # ---------------------------------------------------------------------------
 # Legacy commented-out tests (kept for reference)
