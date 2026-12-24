@@ -171,10 +171,11 @@ async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, c
     ours, _ = pki
     server = Server(_app(), **_files(ours)) if context == 'built' else Server(
         _app(), ssl_context=_context(ours))
-    ctx = _client()
-    ctx.minimum_version = ctx.maximum_version = version
+    before, certified = _client(), _client(ours)
+    for ctx in before, certified:
+        ctx.minimum_version = ctx.maximum_version = version
 
-    def ask(session=None):
+    def ask(ctx, session=None):
         with socket.create_connection(('127.0.0.1', server.port), timeout=5) as sock:
             try:
                 with ctx.wrap_socket(sock, session=session) as wrapped:
@@ -184,11 +185,28 @@ async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, c
                 return b'', None
 
     async with _running(server):
-        answer, session = await asyncio.to_thread(ask)
+        answer, session = await asyncio.to_thread(ask, before)
         assert answer == _ANSWER['https']
         server.configure_mtls(str(ours / 'ca.pem'))
-        answer, _ = await asyncio.to_thread(ask, session)
+        answer, _ = await asyncio.to_thread(ask, before, session)
         assert answer == b''
+        answer, session = await asyncio.to_thread(ask, certified)
+        assert answer == _ANSWER['https']
+        answer, _ = await asyncio.to_thread(ask, certified, session)
+        assert answer == _ANSWER['https']
+
+
+async def test_a_context_chosen_by_name_does_not_ask_for_what_the_handshake_did_not(pki):
+    ours, _ = pki
+    context, chosen = _context(ours), _context(ours)
+    chosen.load_verify_locations(ours / 'ca.pem')
+    chosen.verify_mode = ssl.CERT_REQUIRED
+
+    def choose(ssl_object, name, _context):
+        ssl_object.context = chosen
+    context.sni_callback = choose
+    async with _running(Server(_app(), ssl_context=context)) as server:
+        assert await _ask(server, 'https') == _certificate(ours)
 
 
 async def test_a_raw_port_cannot_lose_its_tls(pki):

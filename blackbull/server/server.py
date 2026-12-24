@@ -869,7 +869,7 @@ class Server:
     @property
     def ssl_context(self):
         """The context of the server's own ports: HTTP, and each raw protocol
-        with ``tls=True``.
+        with ``tls=True``, for which certfile and keyfile make one without ALPN.
 
         Assigning it changes them all at any time, for the connections that
         follow.  A listener the caller stated keeps its own.
@@ -957,7 +957,8 @@ class Server:
 
     def configure_mtls(self, ca_cert: str) -> None:
         """Require a client certificate signed by *ca_cert* on every port that
-        uses ``ssl_context``, also after another context is assigned or loaded.
+        uses ``ssl_context``, for the connections that follow, also after
+        another context is assigned or loaded.
 
         TLS must already be configured; on a plaintext server this raises
         ``RuntimeError`` rather than silently serving without mTLS.
@@ -1004,9 +1005,11 @@ class Server:
             peername = (_unix_address(peername), None)
         ssl_object = transport.get_extra_info('ssl_object')
         ssl_flag = ssl_object is not None
-        if (ssl_object is not None and ssl_object.context.verify_mode is ssl.CERT_REQUIRED
+        # The listener's context, as its handshake was: sni_callback may change the other.
+        if (ssl_object is not None
+                and transport.get_extra_info('sslcontext').verify_mode is ssl.CERT_REQUIRED
                 and not ssl_object.getpeercert(True)):
-            logger.info('refused %s: its TLS session is older than configure_mtls()', peername)
+            logger.info('refused %s: its TLS session began before configure_mtls()', peername)
             return
         alpn = ssl_object.selected_alpn_protocol() if ssl_object else None
 
