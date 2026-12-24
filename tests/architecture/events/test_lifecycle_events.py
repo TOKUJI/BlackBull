@@ -8,6 +8,7 @@ from hpack import Encoder
 from websockets.asyncio.client import connect
 
 from blackbull import BlackBull, Response, StreamingResponse
+from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.connection import Connection
 from blackbull.event import Event
 from blackbull.middleware import Compression
@@ -115,7 +116,13 @@ async def test_a_raising_handler_still_completes_with_500():
     assert _counts(seen) == dict.fromkeys(HTTP_EVENTS, 1)
 
 
-async def test_an_exception_escaping_the_app_is_an_error_event():
+class Stop(BaseException):
+    """No ``Exception``, and neither is the group a ``TaskGroup`` makes of it."""
+
+
+@pytest.mark.parametrize('client_type', [HTTP1Client, HTTP2Client], ids=['h1', 'h2'])
+@pytest.mark.parametrize('raised', [RuntimeError, Stop])
+async def test_an_exception_escaping_the_app_is_an_error_event(client_type, raised):
     app, _ = _app()
     errors = []
 
@@ -124,16 +131,15 @@ async def test_an_exception_escaping_the_app_is_an_error_event():
         errors.append(event.detail)
 
     async def boom(scope, receive, send, call_next):
-        raise RuntimeError('middleware')
+        raise raised
 
     app.use(boom)
-    async with served(app) as s:
-        w = await s.wire()
-        await w.send(_get())
-        assert await w.closed()
+    async with served(app) as s, client_type('127.0.0.1', s.server.port) as client:
+        with pytest.raises(Exception):
+            await client.request('GET', '/hello')
         await asyncio.sleep(SETTLE)
     [d] = errors
-    assert _conn(d).path == '/hello' and isinstance(d['exception'], RuntimeError)
+    assert _conn(d).path == '/hello' and isinstance(d['exception'], raised)
 
 
 async def test_an_unrouted_request_completes_with_404():
