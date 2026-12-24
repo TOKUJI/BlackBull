@@ -6693,10 +6693,10 @@ outside tchar, or a value with a CTL.</p>
 
         <p>Split a Host header value into <code>(host, port)</code>; never raises.</p>
 <p>Handles the RFC 3986 §3.2.2 IPv6 bracket form <code>[::1]:8100</code>, where a naive
-<code>value.split(b':')</code> yields <code>int(b'')</code> → <code>ValueError</code>.  A missing,
-non-numeric or unreadably long port falls back to <em>default_port</em>; the
-reg-name path cuts the host at the first <code>:</code> (§3.2.2 — a reg-name carries
-none), so no port text survives in the host.</p>
+<code>value.split(b':')</code> yields <code>int(b'')</code> → <code>ValueError</code>.  A missing
+or non-numeric port falls back to <em>default_port</em>; the reg-name path cuts the
+host at the first <code>:</code> (§3.2.2 — a reg-name carries none), so no port text
+survives in the host.</p>
 
 
     </div>

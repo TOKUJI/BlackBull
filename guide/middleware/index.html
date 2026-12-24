@@ -6824,9 +6824,12 @@ See the <code>blackbull-session</code> README for cookie attributes,
 secret resolution, and session-clearing semantics.</p>
 <h3 id="cache"><code>Cache</code><a class="headerlink" href="#cache" title="Permanent link">&para;</a></h3>
 <p>Per-worker in-memory response cache for <code>GET</code> and <code>HEAD</code>.
-Captures the handler's response on the first hit, stores it under
-<code>(method, origin, path, query_string)</code>, and replays it directly on
-subsequent matching requests until the entry expires.</p>
+Captures the handler's response on the first hit, stores it under the
+method, origin, path and query string, and replays it directly on
+subsequent matching requests until the entry expires. A request that has a
+body always goes to the handler; behind an external ASGI server, a <code>GET</code> or
+<code>HEAD</code> body over HTTP/2 counts only with a <code>Content-Length</code>. Behind a proxy, add
+<code>Cache</code> after <code>TrustedProxy</code>, which changes the origin and the path prefix.</p>
 <div class="admonition warning">
 <p class="admonition-title">Shared between clients</p>
 <p><code>Cookie</code> is not an implicit cache key, and <code>Set-Cookie</code> does not prevent
@@ -6894,7 +6897,9 @@ cache key, so a brotli variant is never replayed to an <code>identity</code>
 client.  A response with <code>Vary: *</code> is passed through unstored
 (RFC 9110 §12.5.5).</p>
 <p><code>Vary: Cookie</code> separates incoming cookie values; clients without <code>Cookie</code>
-still share one variant. It does not make a cookie-issuing response private.</p>
+still share one variant. It does not make a cookie-issuing response private.
+The values compared are those <code>Cache</code> receives, not what a middleware inside it
+makes of them.</p>
 <p>Constructor arguments:</p>
 <table>
 <thead>
@@ -6913,12 +6918,12 @@ still share one variant. It does not make a cookie-issuing response private.</p>
 <tr>
 <td><code>max_entries</code></td>
 <td><code>1024</code></td>
-<td>Shared LRU cap on method/origin/path/query buckets across all origins; each bucket separately bounds its Vary variants.</td>
+<td>Shared LRU cap on method/origin/<code>root_path</code>/<code>path</code>/<code>raw_path</code>/query buckets across all origins; each bucket separately bounds its Vary variants.</td>
 </tr>
 <tr>
 <td><code>cacheable_methods</code></td>
 <td><code>{'GET', 'HEAD'}</code></td>
-<td>Methods eligible for caching. Other methods with <code>If-None-Match</code> always go to the handler for precondition checks before updates.</td>
+<td>Methods eligible for caching. With a method other than GET or HEAD, a request that has <code>If-None-Match</code> always goes to the handler.</td>
 </tr>
 <tr>
 <td><code>cacheable_statuses</code></td>
