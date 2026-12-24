@@ -883,6 +883,7 @@ class Server:
             raise TypeError('certfile and keyfile go together; pass both or neither.')
 
         self._client_ca: str | None = None
+        self._ssl_context = self._raw_ssl_context = None
         self.ssl_context = ssl_context
         self.keyfile = keyfile
         self.certfile = certfile
@@ -911,26 +912,38 @@ class Server:
 
     @ssl_context.setter
     def ssl_context(self, value):
-        self._use_tls(value, value)
+        if value is not self._ssl_context:
+            self._use_tls(value, value)
 
     def _use_tls(self, http: ssl.SSLContext | None, raw: ssl.SSLContext | None) -> None:
-        self._ssl_context, self._raw_ssl_context = http, raw
-        self.bound_listeners = [(self._with_tls(listener), socks)
-                                for listener, socks in self.bound_listeners]
+        bound = [(self._with_tls(listener, http, raw), socks)
+                 for listener, socks in self.bound_listeners]
+        if http is not None and self._client_ca is not None:
+            _require_client_certificate({http, raw}, self._client_ca)
+        self._ssl_context, self._raw_ssl_context, self.bound_listeners = http, raw, bound
         tls = {sock: listener.tls for listener, socks in self.bound_listeners for sock in socks}
         for entry in self._running_servers:
             entry.tls = tls.get(entry.sock)
 
-    def _with_tls(self, listener: Listener) -> Listener:
-        """*listener* with the server's present context, unless the caller stated it."""
+    def _with_tls(self, listener: Listener, http: ssl.SSLContext | None,
+                  raw: ssl.SSLContext | None) -> Listener:
+        """*listener* with the one of these contexts it uses, unless the caller stated it."""
         if any(listener is stated for stated in self._stated):
             return listener
-        return replace(listener, tls=self._own_tls(listener.speaks))
+        return replace(listener, tls=self._own_tls(listener.speaks, http, raw))
 
-    def _own_tls(self, speaks: str) -> ssl.SSLContext | None:
+    def _own_tls(self, speaks: str, http: ssl.SSLContext | None,
+                 raw: ssl.SSLContext | None) -> ssl.SSLContext | None:
         if speaks == HTTP:
-            return self._ssl_context
-        return self._raw_ssl_context if self._protocol_registry.raw_bindings[speaks].tls else None
+            return http
+        if not self._protocol_registry.raw_bindings[speaks].tls:
+            return None
+        if raw is None:
+            raise RuntimeError(
+                f'Raw protocol binding {speaks!r} requires TLS '
+                f'(tls=True) but the server has no certificate configured '
+                f'— pass certfile/keyfile or an ssl_context.')
+        return raw
 
     @property
     def keyfile(self):
@@ -973,15 +986,12 @@ class Server:
             # rather than raise, so the half-configured state is not an error.
             return
         # No ALPN on a raw port: it must not claim to speak HTTP.
-        contexts = (_http_tls_context(self.certfile, self.keyfile),
-                    _tls_context(self.certfile, self.keyfile))
-        if self._client_ca is not None:
-            _require_client_certificate(contexts, self._client_ca)
-        self._use_tls(*contexts)
+        self._use_tls(_http_tls_context(self.certfile, self.keyfile),
+                      _tls_context(self.certfile, self.keyfile))
 
     def configure_mtls(self, ca_cert: str) -> None:
         """Require a client certificate signed by *ca_cert* on every port that
-        uses ``ssl_context``.
+        uses ``ssl_context``, also after another context is assigned or loaded.
 
         TLS must already be configured; on a plaintext server this raises
         ``RuntimeError`` rather than silently serving without mTLS.
@@ -1028,6 +1038,10 @@ class Server:
             peername = (_unix_address(peername), None)
         ssl_object = transport.get_extra_info('ssl_object')
         ssl_flag = ssl_object is not None
+        if (ssl_object is not None and ssl_object.context.verify_mode is ssl.CERT_REQUIRED
+                and not ssl_object.getpeercert(True)):
+            logger.info('refused %s: its TLS session is older than configure_mtls()', peername)
+            return
         alpn = ssl_object.selected_alpn_protocol() if ssl_object else None
 
         # No setsockopt on this path, by design: SO_SNDBUF / SO_RCVBUF /
@@ -1102,8 +1116,9 @@ class Server:
 
             if not acquired:
                 for listener in listeners:
-                    acquired.append((self._with_tls(listener),
-                                     self._bind_listener(listener, _cfg)))
+                    acquired.append((
+                        self._with_tls(listener, self._ssl_context, self._raw_ssl_context),
+                        self._bind_listener(listener, _cfg)))
 
             if not replacement:
                 self._bind_protocol_sockets(
@@ -1177,13 +1192,8 @@ class Server:
         for binding in self._protocol_registry.raw_bindings.values():
             if binding.port is None:
                 continue
-            if binding.tls and self.ssl_context is None:
-                raise RuntimeError(
-                    f'Raw protocol binding {binding.name!r} requires TLS '
-                    f'(tls=True) but the server has no certificate configured '
-                    f'— pass certfile/keyfile or an ssl_context.')
-            yield Listener(Tcp(binding.port), speaks=binding.name,
-                           tls=self._own_tls(binding.name))
+            tls = self._own_tls(binding.name, self._ssl_context, self._raw_ssl_context)
+            yield Listener(Tcp(binding.port), speaks=binding.name, tls=tls)
 
     def _bind_protocol_sockets(self, _cfg, *, acquired, protocol_ports):
         """Bind each port-bound protocol without SO_REUSEPORT."""

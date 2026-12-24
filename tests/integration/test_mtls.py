@@ -86,14 +86,19 @@ async def _running(server):
         await task
 
 
+def _client(certificate=None):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    ctx.set_alpn_protocols(['http/1.1'])
+    if certificate is not None:
+        ctx.load_cert_chain(certificate / 'client.pem', certificate / 'client.key')
+    return ctx
+
+
 async def _ask(server, port, *, client=None, tls=True):
-    """The certificate *port* shows and what it answers, or ``None`` if refused."""
+    """The certificate *port* shows, or ``None`` if it refuses the client."""
     def ask():
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-        ctx.set_alpn_protocols(['http/1.1'])
-        if client is not None:
-            ctx.load_cert_chain(client / 'client.pem', client / 'client.key')
+        ctx = _client(client)
         number = server.port if port == 'https' else server.protocol_ports[port]
         with socket.create_connection(('127.0.0.1', number), timeout=5) as sock:
             try:
@@ -118,7 +123,8 @@ def _certificate(d):
 
 
 @pytest.mark.parametrize('port', _ASK)
-@pytest.mark.parametrize('when', ['before binding', 'after binding', 'before a new certificate'])
+@pytest.mark.parametrize('when', ['before binding', 'after binding', 'before a new certificate',
+                                  'before a new context'])
 async def test_every_port_asks_for_the_client_certificate(pki, port, when):
     ours, other = pki
     server = Server(_app(), **_files(ours))
@@ -127,6 +133,8 @@ async def test_every_port_asks_for_the_client_certificate(pki, port, when):
     server.configure_mtls(str(ours / 'ca.pem'))
     if when == 'before a new certificate':
         server.make_ssl_context()
+    if when == 'before a new context':
+        server.ssl_context = _context(ours)
     async with _running(server):
         assert await _ask(server, port) is None
         assert await _ask(server, port, client=other) is None
@@ -155,6 +163,42 @@ async def test_every_port_shows_the_new_certificate(pki, change, when):
             assert await _ask(server, 'raw') == _certificate(ours)
             replace()
         assert {await _ask(server, port) for port in _ASK} == {_certificate(other)}
+
+
+@pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
+@pytest.mark.parametrize('context', ['built', 'given'])
+async def test_a_client_from_before_mtls_needs_a_certificate_too(pki, version, context):
+    ours, _ = pki
+    server = Server(_app(), **_files(ours)) if context == 'built' else Server(
+        _app(), ssl_context=_context(ours))
+    ctx = _client()
+    ctx.minimum_version = ctx.maximum_version = version
+
+    def ask(session=None):
+        with socket.create_connection(('127.0.0.1', server.port), timeout=5) as sock:
+            try:
+                with ctx.wrap_socket(sock, session=session) as wrapped:
+                    wrapped.sendall(_ASK['https'])
+                    return wrapped.recv(12), wrapped.session
+            except (ssl.SSLError, ConnectionError):
+                return b'', None
+
+    async with _running(server):
+        answer, session = await asyncio.to_thread(ask)
+        assert answer == _ANSWER['https']
+        server.configure_mtls(str(ours / 'ca.pem'))
+        answer, _ = await asyncio.to_thread(ask, session)
+        assert answer == b''
+
+
+async def test_a_raw_port_cannot_lose_its_tls(pki):
+    server = Server(_app(), **_files(pki[0]))
+    server.open_socket()
+    with pytest.raises(RuntimeError, match='requires TLS'):
+        server.ssl_context = None
+    server.ssl_context = server.ssl_context
+    async with _running(server):
+        assert {await _ask(server, port) for port in _ASK} == {_certificate(pki[0])}
 
 
 async def test_a_cleartext_port_stays_cleartext(pki):

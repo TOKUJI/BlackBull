@@ -76,8 +76,7 @@ HTTP/2; everyone else gets HTTP/1.1.
 ## Mutual TLS (mTLS)
 
 mTLS requires clients to present a certificate signed by a
-trusted CA.  Set it up before starting the server, because a client it has
-already served can resume its session without a certificate:
+trusted CA.  Set it up before starting the server:
 
 ```python
 import asyncio
