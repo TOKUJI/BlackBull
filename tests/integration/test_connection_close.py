@@ -260,9 +260,10 @@ def _streaming_app(size):
 @pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
 @pytest.mark.parametrize('ask', [b'GET /%d HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n', ASK_WS],
                          ids=['http', 'websocket'])
-def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout):
+def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout, monkeypatch):
     """The body is a little more than the kernel takes, so closing waits for the
     kernel to have room again, which takes longer than BB_WRITE_TIMEOUT."""
+    monkeypatch.setenv('BB_SOCKET_SNDBUF', '200000')     # the same for both peers
     write_timeout(0.5)
     app, piece, sent = BlackBull(), bytes(8192), []
 
@@ -293,7 +294,7 @@ def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout):
             count = sent[0] - 3
             slow = await Peer.connect(s.server, tls=tls, rcvbuf=65536)
             await slow.send(ask.replace(b'%d', b'%d' % count))
-            got, tail = await slow.recv_all(rate=1_200_000)
+            got, tail = await slow.recv_all(rate=250_000)
             stopped.close()
             slow.close()
             return got > count * len(piece), tail
