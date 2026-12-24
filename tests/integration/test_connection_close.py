@@ -169,7 +169,7 @@ def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout, monkeypatch):
     """The body is a little more than the kernel takes, so closing waits for the
     kernel to have room again, which takes longer than BB_WRITE_TIMEOUT."""
     monkeypatch.setenv('BB_SOCKET_SNDBUF', '200000')     # the same for both peers
-    write_timeout(0.5)
+    write_timeout(1)
     app, piece, sent = BlackBull(), bytes(8192), []
 
     async def pieces(count):
@@ -199,7 +199,8 @@ def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout, monkeypatch):
             count = sent[0] - 3
             slow = await s.lazy_wire(rcvbuf=16384)
             await slow.send(ask.replace(b'%d', b'%d' % count))
-            return count * len(piece), await slow.recv_all(rate=170_000)
+            got = await slow.recv_all(rate=80_000, until=300_000)
+            return count * len(piece), got + await slow.recv_all()
 
     size, got = run(main())
     assert len(got) > size and got.endswith(b'\x88\x02\x0f\xa0' if ask is ASK_WS else b'0\r\n\r\n')
