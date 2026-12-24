@@ -319,7 +319,7 @@ class WebSocket(_Messages):
 
         A handler that does nothing on the socket still sees it.
         """
-        return self._disconnected or getattr(self._receive, 'peer_gone', False) is True
+        return self._disconnected or self._conn.disconnected
 
     @property
     def close_code(self) -> int | None:
@@ -477,9 +477,9 @@ class WebSocket(_Messages):
             raise RuntimeError('WebSocket.send_*() called after close()')
 
     def _left(self) -> WebSocketDisconnect:
+        mark_disconnected(self._conn)
         if getattr(self._receive, 'next_message', None) is None:
             self._disconnected = True       # otherwise what came before can still be read
-            mark_disconnected(self._conn)
         code: int = getattr(self._receive, 'terminal_code', None) or _ABNORMAL
         self._close_code = code
         return WebSocketDisconnect(code)

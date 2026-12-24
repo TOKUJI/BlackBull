@@ -1102,8 +1102,6 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                  on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
                  has_listeners: Callable[[], bool] | None = None,
                  on_end: Callable[[], Awaitable[None]] | None = None,
-                 on_overdue: Callable[[], None] | None = None,
-                 leave_timeout: float = 0.0,
                  ws_idle_timeout: float | None = None,
                  ws_pong_timeout: float | None = None,
                  frame_cap_name: str = 'ws_max_frame_payload',
@@ -1163,9 +1161,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._has_listeners = has_listeners
         #: Awaited once, when the session is over.
         self._on_end = on_end
-        #: Called when the app has made no progress for *leave_timeout* since then.
-        self._on_overdue = on_overdue
-        self._leave_timeout = leave_timeout
+        self._on_overdue: Callable[[], None] | None = None
+        self._leave_timeout = 0.0
         # The frame a cancelled receive() had begun to read: its header, and
         # its length once that is known.
         self._frame: WSFrameHeader | None = None
@@ -1178,6 +1175,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._ws_idle_timeout: float = ws_idle_timeout or 0.0
         self._ws_pong_timeout: float = ws_pong_timeout or 30.0
         self._inbound_seq: int = 0
+        #: When the handshake must be answered; ``None`` once it is.
+        self._answer_by: float | None = None
         #: What the last tick found, and since when it is unchanged.
         self._heard: tuple | None = None
         self._heard_at: float = 0.0
@@ -1540,13 +1539,21 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             if self._turn is not None:
                 self._pass_turn()
 
+    def watch(self, on_overdue: Callable[[], None], *, answer: float, leave: float) -> None:
+        """Call *on_overdue* when the app has not opened the session within
+        *answer* seconds (``0``: no limit), or has made no progress for *leave*
+        seconds since the session, or the connection, was over."""
+        self._on_overdue, self._leave_timeout = on_overdue, leave
+        self._answer_by = asyncio.get_running_loop().time() + (answer or float('inf'))
+        self._watchdog = Deadline(self._on_tick)
+        self._watchdog.arm(_deadline.TICK_S)
+
     def opened(self) -> None:
         """The handshake is complete: from here on frames are read also while
         the app does not read."""
+        self._answer_by = None
         if self._ws_queue_depth and self._event_queue is None:
             self._start_reader()
-        self._watchdog = Deadline(self._on_tick)
-        self._watchdog.arm(_deadline.TICK_S)
 
     def _start_reader(self) -> None:
         self._event_queue = asyncio.Queue(self._ws_queue_depth)
@@ -1562,13 +1569,17 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         if heard != self._heard:
             self._heard, self._heard_at, self._probe_sent_at = heard, now, None
         elif over:
-            if self._on_overdue is not None and now - self._heard_at >= self._leave_timeout:
+            if now - self._heard_at >= self._leave_timeout:
                 self._heard_at = now
                 self._on_overdue()
-        elif (0 < self._ws_idle_timeout <= now - self._heard_at
+        elif (0 < self._ws_idle_timeout <= now - self._heard_at and self._answer_by is None
               and not reader.full):     # else its silence is this side's doing
             self._check_liveness(now)
-        if queue is None and not self._reading and self._can_read_ahead():
+        if self._answer_by is not None:
+            if now >= self._answer_by:
+                self._answer_by = float('inf')      # once
+                self._on_overdue()
+        elif queue is None and not self._reading and self._can_read_ahead():
             self._reader_task = asyncio.create_task(self._catch_up())
 
     def _check_liveness(self, now: float) -> None:
@@ -1635,7 +1646,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 except asyncio.CancelledError:
                     pass  # Expected: the task was cancelled intentionally.
         # Each refers back, to this recipient or to its actor.
-        self._watchdog = self._on_message = self._on_end = self._on_overdue = None
+        self._watchdog = self._on_message = self._on_end = self._on_overdue = self._conn = None
         if self.terminal_code is None:
             self.terminal_code = close_code or WSCloseCode.ABNORMAL
             if close_code is not None and not self._read_finished:
@@ -1783,9 +1794,7 @@ class RecipientFactory:
                   decompressor=None,
                   on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
                   has_listeners: Callable[[], bool] | None = None,
-                  on_end: Callable[[], Awaitable[None]] | None = None,
-                  on_overdue: Callable[[], None] | None = None,
-                  leave_timeout: float = 0.0) -> WebSocketRecipient:
+                  on_end: Callable[[], Awaitable[None]] | None = None) -> WebSocketRecipient:
         if not isinstance(writer, AbstractWriter):
             writer = AsyncioWriter(writer)
         # The liveness probe is read here, not in the recipient: this factory is
@@ -1796,6 +1805,5 @@ class RecipientFactory:
                                   ws_queue_depth=ws_queue_depth,
                                   decompressor=decompressor, on_message=on_message,
                                   has_listeners=has_listeners, on_end=on_end,
-                                  on_overdue=on_overdue, leave_timeout=leave_timeout,
                                   ws_idle_timeout=_cfg.ws_idle_timeout,
                                   ws_pong_timeout=_cfg.ws_pong_timeout)

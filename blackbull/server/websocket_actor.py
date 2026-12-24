@@ -17,7 +17,6 @@ from .conn_id import new_connection_id
 from .constants import WSCloseCode
 from ..headers import _MinimalResponseHeaders, _as_response_fields
 from ..request import ClientDisconnected, client_gone
-from .deadline import Deadline
 from .permessage_deflate import (
     DeflateParams, InboundDecompressor, OutboundCompressor,
 )
@@ -102,7 +101,6 @@ class WebSocketActor(Actor):
         self._task: asyncio.Task | None = None
         self._overdue = False
         self._request_timeout = get_settings().request_timeout
-        self._answer_due: Deadline | None = None
         self._http_send = http_send
         self._abort_denial = abort_denial
         self._accepted = False
@@ -139,8 +137,6 @@ class WebSocketActor(Actor):
             on_message=partial(aggregator.on_websocket_message, conn),
             has_listeners=aggregator.has_websocket_message_listeners,
             on_end=self._on_end,
-            on_overdue=self._cancel_overdue,
-            leave_timeout=self._request_timeout or LEAVE_S,
         )
         self._ws_send = SenderFactory.websocket(writer, compressor=compressor)
 
@@ -160,7 +156,7 @@ class WebSocketActor(Actor):
         """End a handler that does not: its client left, or it never answered."""
         if self._task is None or self._ws_send.close_sent or self._denied:
             return
-        if self._accepted:
+        if self._accepted or self._reader.ended:
             logger.warning('cancelled the WebSocket handler on %s, which went on '
                            'after its client left', self._conn.path)
         else:
@@ -204,9 +200,9 @@ class WebSocketActor(Actor):
                 return
             status = 403
             self._task = asyncio.current_task()
-            if self._request_timeout > 0:
-                self._answer_due = Deadline(self._cancel_overdue)
-                self._answer_due.arm(self._request_timeout)
+            self._conn._receive = self._ws_receive
+            self._ws_receive.watch(self._cancel_overdue, answer=self._request_timeout,
+                                   leave=self._request_timeout or LEAVE_S)
             try:
                 await self._app(self._conn, self._ws_receive, app_send)
                 if self.denial_status is not None and not self._denied:
@@ -221,7 +217,6 @@ class WebSocketActor(Actor):
                 await self._aggregator.on_error(self._conn, exc)
             finally:
                 self._task = None
-                self._answered()
             if not self._accepted:
                 await self._refuse_unanswered(status)
         finally:
@@ -246,11 +241,6 @@ class WebSocketActor(Actor):
                             await self._abort_denial()
                         else:
                             await self._close()
-
-    def _answered(self) -> None:
-        if self._answer_due is not None:
-            self._answer_due.disarm()
-            self._answer_due = None         # it refers back to this actor
 
     async def _refuse_unanswered(self, status: int = 403) -> None:
         if self._http_send is None or self._accepted or self.denial_status is not None:
@@ -320,7 +310,6 @@ class WebSocketActor(Actor):
             if send_101:
                 offered = offered or self._listed_offer()
                 await send_101(offered, app_headers)
-            self._answered()
             self._ws_receive.opened()
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the

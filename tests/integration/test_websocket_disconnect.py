@@ -14,7 +14,7 @@ from blackbull.env import reset_settings_cache
 from blackbull.server import deadline, websocket_actor
 from blackbull.server.recipient import WebSocketRecipient
 from blackbull.utils import Scheme
-from tests.harness import read_h2_frame, served
+from tests.harness import WebSocketWire, read_h2_frame, served
 from tests.integration.test_connection_close import LOOPS, _freed
 
 pytestmark = pytest.mark.integration
@@ -23,10 +23,15 @@ CLOSE, PING, PONG = 8, 9, 10
 TICK = 0.05
 
 HTTP2 = pytest.mark.parametrize('http2', [False, True], ids=['http1', 'http2'])
-WAYS = pytest.mark.parametrize('http2,how', [
-    (False, 'close'), (False, 'eof'), (False, 'reset'),
-    (True, 'close'), (True, 'eof'), (True, 'reset'), (True, 'rst_stream'),
-], ids=lambda v: v if isinstance(v, str) else f'http{1 + v}')
+
+
+def _ways(*every):
+    return pytest.mark.parametrize('http2,how', [
+        (http2, how) for http2 in (False, True) for how in every if http2 or how != 'rst_stream'
+    ], ids=lambda v: v if isinstance(v, str) else f'http{1 + v}')
+
+
+WAYS = _ways('close', 'eof', 'reset', 'rst_stream')
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +54,7 @@ class Ends:
     def __init__(self):
         self._ends = asyncio.Queue()
         self.codes = []         # of the websocket_disconnected events
+        self.errors = []        # of the handler, as the error event reports them
 
     def record(self, handler):
         async def recorded(ws: WebSocket):
@@ -76,6 +82,11 @@ def _app(handler, *, listener=False):
     @app.on('websocket_disconnected')
     async def disconnected(event):
         ends.codes.append(event.detail['code'])
+
+    @app.on('error')
+    async def failed(event):
+        if event.detail['conn']:
+            ends.errors.append(event.detail['exception'])
 
     if listener:
         @app.on('websocket_message')
@@ -128,6 +139,7 @@ def test_a_handler_that_only_sends_ends(run, http2, how, every, caplog):
             assert end.code == (1000 if how == 'close' else 1006)
             if how != 'rst_stream' and not (http2 and how == 'close'):
                 assert await _freed(server.server, 2.0) is not None
+        assert not ends.errors
 
     with caplog.at_level(logging.WARNING):
         run(main())
@@ -225,7 +237,7 @@ def test_receive_reports_every_way_to_leave(run, http2, how, depth, cut):
             end = await ends.next()
             assert isinstance(end, WebSocketDisconnect)
             assert end.code == (1000 if how == 'close' else 1006)
-        assert ends.codes == [end.code]
+        assert ends.codes == [end.code] and not ends.errors
 
     run(main())
 
@@ -623,6 +635,38 @@ def test_a_handler_that_ignores_the_end_is_cancelled(run, http2, how, monkeypatc
     assert ['/ws' in message for message in _ours(caplog)] == [True]
 
 
+@LOOPS
+@_ways('eof', 'reset', 'rst_stream')        # a CLOSE is not read before the WebSocket is open
+def test_a_handler_that_has_not_accepted_when_its_client_leaves_is_cancelled(
+        run, http2, how, monkeypatch, caplog):
+    monkeypatch.setattr(websocket_actor, 'LEAVE_S', 0.4)
+
+    async def main():
+        app, began, ended = BlackBull(), asyncio.Event(), asyncio.Event()
+
+        @app.route(path='/ws', scheme=Scheme.websocket)
+        async def undecided(ws: WebSocket):
+            began.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                ended.set()
+                raise
+
+        async with served(app) as server:
+            ws = WebSocketWire(await server.wire(), http2)
+            await ws.ask('/ws')
+            await asyncio.wait_for(began.wait(), 3)
+            await ws.leave(how)
+            await asyncio.wait_for(ended.wait(), 2)
+            if how != 'rst_stream':
+                assert await _freed(server.server, 2.0) is not None
+
+    with caplog.at_level(logging.WARNING, 'blackbull'):
+        run(main())
+    assert ['/ws' in message for message in _ours(caplog)] == [True]
+
+
 @HTTP2
 def test_a_handler_still_reading_what_came_before_the_end_is_not_cancelled(http2, monkeypatch):
     monkeypatch.setattr(websocket_actor, 'LEAVE_S', 0.4)
@@ -681,7 +725,6 @@ def test_the_request_timeout_ends_a_handler_that_does_not_answer(http2, settings
             await asyncio.sleep(60)
 
         async with served(app) as server:
-            from tests.harness import WebSocketWire
             ws = WebSocketWire(await server.wire(), http2)
             assert await ws.open('/ws') == 408
 

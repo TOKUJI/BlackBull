@@ -591,14 +591,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
         a done-callback cannot await it and that write outlives the stream.
         """
         task = self._stream_tasks.get(stream_id)
-        if finished_task is not None and task is not finished_task:
-            task = None
-        elif (task is not None and stream_id in self._ws_stream_ids
-              and not task.done()):
-            # Its handler learns of the end from the recipient below, and the
-            # task keeps its place among the live ones until it is done.
-            task = None
-        elif task is not None:
+        # A live WebSocket handler learns of the end from the recipient below, and
+        # its task keeps its place among the live ones until it is done.
+        if (task is not None and finished_task in (None, task)
+                and (task.done() or stream_id not in self._ws_stream_ids)):
             self._stream_tasks.pop(stream_id, None)
             self._active_stream_count = max(0, self._active_stream_count - 1)
             if not task.done() and task is not asyncio.current_task():

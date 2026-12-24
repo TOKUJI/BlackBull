@@ -146,17 +146,22 @@ class WebSocketWire:
         self._buf = bytearray()
         self._ended = False
 
-    async def open(self, path: str) -> int:
-        """Ask for the WebSocket; the status of the answer."""
+    async def ask(self, path: str) -> None:
+        """Send the handshake, and do not wait for its answer."""
         if not self.http2:
-            await self.wire.send(
+            return await self.wire.send(
                 f'GET {path} HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
                 .encode())
-            return (await self.wire.response(head=True)).status
         fields = Encoder().encode({**dict(self.H2_FIELDS), ':path': path})
         await self.wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + self.h2_frame(4, 0, 0)
                              + self.h2_frame(1, 4, 1, fields))
+
+    async def open(self, path: str) -> int:
+        """Ask for the WebSocket; the status of the answer."""
+        await self.ask(path)
+        if not self.http2:
+            return (await self.wire.response(head=True)).status
         while True:
             kind, _, stream, payload = await read_h2_frame(self.wire.reader)
             if kind == 1 and stream == 1:
