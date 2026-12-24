@@ -1831,6 +1831,12 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             return _WS_CLOSED
         return self._pending.popleft()
 
+    def _deliver_end(self) -> None:
+        self._terminal_delivered = True
+        queue = self._event_queue
+        if queue is not None and queue.empty():
+            queue.put_nowait(_WS_CLOSED)    # for a reader already waiting on it
+
     async def await_connect(self) -> None:
         """Consume the opening handshake on the native channel.
 
@@ -1866,10 +1872,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             self._mark_connect_sent()
         item = await self._next_item()
         if item is _WS_CLOSED:
-            self._terminal_delivered = True
+            self._deliver_end()
             raise _ws_disconnect(self._terminal_code)
         if isinstance(item, Exception):
-            self._terminal_delivered = True
+            self._deliver_end()
             raise item
         return item
 
@@ -1886,11 +1892,11 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             return {'type': ASGIEvent.WS_CONNECT}
         item = await self._next_item()
         if item is _WS_CLOSED:
-            self._terminal_delivered = True
+            self._deliver_end()
             return {'type': ASGIEvent.WS_DISCONNECT,
                     'code': self._terminal_code or WSCloseCode.ABNORMAL}
         if isinstance(item, Exception):
-            self._terminal_delivered = True
+            self._deliver_end()
             raise item
         if isinstance(item, str):
             return {'type': ASGIEvent.WS_RECEIVE, 'text': item, 'bytes': None}

@@ -3,6 +3,7 @@
 Every case runs against a real server through both clients; the session
 speaks the server ``WebSocket``'s names and types.
 """
+import asyncio
 import json
 import ssl
 from contextlib import asynccontextmanager
@@ -104,6 +105,15 @@ async def _close(ws):
         await ws.send_text('late')
 
 
+async def _close_beside_a_reader(ws):
+    reading = asyncio.ensure_future(ws.receive())
+    await asyncio.sleep(0)
+    async with asyncio.timeout(2):
+        await ws.close()
+    with pytest.raises(WebSocketDisconnect):
+        await reading
+
+
 CASES = {
     'text': ('/echo', _text),
     'bytes': ('/echo', _bytes),
@@ -114,6 +124,7 @@ CASES = {
     'peer-close': ('/bye', _peer_close),
     'async-for': ('/bye', _iterate),
     'close': ('/echo', _close),
+    'close-beside-a-reader': ('/echo', _close_beside_a_reader),
 }
 
 
