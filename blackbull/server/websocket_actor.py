@@ -111,6 +111,7 @@ class WebSocketActor(Actor):
                 reset_per_message=deflate.server_no_context_takeover,
             ) if deflate else None
         )
+        self._reader = reader
         self._ws_receive = RecipientFactory.websocket(
             reader, writer,
             # Only the cap-hit log reads this on the actor path (every other
@@ -202,6 +203,7 @@ class WebSocketActor(Actor):
                         if self.denial_status is not None and self._abort_denial:
                             await self._abort_denial()
                         else:
+                            self._reader.peer_sending = not self._ws_receive.close_received
                             await self._writer.close()
 
     async def _refuse_unanswered(self) -> None:

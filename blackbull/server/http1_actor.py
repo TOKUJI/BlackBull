@@ -355,20 +355,20 @@ class HTTP1Actor(Actor):
                 # drain verdict; see the drain invariant.
                 if self._request_framing is not BODYLESS:
                     assert body is not None
-                    if receive.verdict is CONNECTION_MUST_CLOSE:
+                    if send.close_announced or receive.verdict is CONNECTION_MUST_CLOSE:
                         break
                     if (receive.verdict is CONNECTION_NEEDS_DRAIN
                             and ((drain is not None and drain.requested)
                                  or not await drain_body(body.next_chunk, cfg.keep_alive_timeout)
                                  or body.must_close)):
                         break
-                    if send.close_announced:
-                        self._persistent = False
                 # Cleared once its body is settled: the close below reads it.
                 self._request = b''
 
                 # Shutdown may have started after the response head went out.
                 if not self._persistent or (drain is not None and drain.requested):
+                    # A client that did not ask for the close may have sent more.
+                    self._reader.peer_sending = self._persistent
                     break
 
                 keep_alive = True
@@ -380,8 +380,8 @@ class HTTP1Actor(Actor):
             # server-written response after a write found the peer gone).
             pass
         finally:
-            if self._request and any(self._request_framing):
-                # The close must not reset a peer still sending this body.
+            if self._request and (self._persistent or any(self._request_framing)):
+                # The close must not reset a peer still sending.
                 self._reader.peer_sending = True
 
     # ------------------------------------------------------------------
@@ -390,6 +390,7 @@ class HTTP1Actor(Actor):
 
     async def _send_error_and_close(self, body: bytes, status: HTTPStatus) -> None:
         """Send a plain-text error response with ``Connection: close``."""
+        self._reader.peer_sending = True
         await HTTP1Sender(self._writer)(
             body, status,
             [(b'connection', b'close'), (b'content-type', b'text/plain')],

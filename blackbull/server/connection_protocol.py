@@ -12,6 +12,7 @@ import socket
 import sys
 from collections.abc import Awaitable, Callable
 
+from .closing import ClosingConnections, Sink
 from .deadline import Deadline
 from .read_buffer import ReadBuffer
 from ..protocol.http1 import IncompleteReadError, ReadLimitExceeded
@@ -52,7 +53,8 @@ class BufferReader(AbstractReader):
     __slots__ = ('_buf', '_proto', '_release_count', 'waiting', 'read_offer')
 
     #: The connection is ending while the peer may still be sending, so the
-    #: close lingers: a request body still arriving, or a retirement.
+    #: close lingers: a request still arriving, a WebSocket, a raw protocol or
+    #: a retirement.
     peer_sending = False
 
     def __init__(self, buf: ReadBuffer, proto: ConnectionProtocol) -> None:
@@ -235,35 +237,6 @@ class BufferReader(AbstractReader):
             scan_from = max(0, self._buf.available - len(sep) + 1)
             await self.wait_for_data()
 
-    async def discard(self, max_bytes: int, deadline: float) -> int:
-        """Read and throw away up to *max_bytes*, until EOF or *deadline*.
-
-        The read side of the lingering close.  Both bounds are the caller's to
-        set and neither is optional; ``docs/about/internals.md`` §Rejecting
-        requires lingering says what each one refuses.
-
-        Returns the number of bytes discarded.  Errors are the caller's to
-        absorb: this runs on the teardown path, where the response is already
-        on the wire.
-        """
-        loop = asyncio.get_running_loop()
-        discarded = self._buf.available
-        self._buf.consume(discarded)
-        self._consumed()
-        while not self._proto.peer_closed and discarded < max_bytes:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            try:
-                await asyncio.wait_for(self.wait_for_data(), remaining)
-            except (TimeoutError, Exception):
-                break
-            n = self._buf.available
-            self._buf.consume(n)
-            discarded += n
-            self._consumed()
-        return discarded
-
     def has_buffered(self) -> bool:
         return self._buf.available > 0
 
@@ -347,6 +320,10 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     _transport_lost = False
     _on_loss: Callable[[], None] | None = None
     _half_close_check: Deadline | None = None
+    #: In place of ``_rb`` while the ending connection reads the peer off.
+    lingering: Sink | None = None
+    #: Bounds the end of a server's connection.  A client's just closes.
+    closings: ClosingConnections | None = None
 
     def __init__(self, served=None) -> None:
         #: What a subclass needs to serve this connection; opaque here.
@@ -354,12 +331,13 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         self._rb = ReadBuffer()
         self.reader = BufferReader(self._rb, self)
         self.transport: asyncio.Transport | None = None
+        #: The transport until this side ends the connection.
+        self._output: asyncio.Transport | None = None
         self._waiter: asyncio.Future[None] | None = None
         self._eof = False
         self._exc: BaseException | None = None
         self._response_written = False
         self._arrived = False
-        self._linger_decided = False
         #: Whether the transport carries TLS; cleartext until connection_made.
         self.tls = False
         #: The transport is not reading.  Written only by [`pause_reading`][]
@@ -398,7 +376,7 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     # -- transport callbacks ----------------------------------------------
 
     def connection_made(self, transport) -> None:
-        self.transport = transport
+        self.transport = self._output = transport
         self.tls = transport.get_extra_info('ssl_object') is not None
 
     def get_buffer(self, sizehint: int) -> memoryview:
@@ -421,7 +399,9 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     def eof_received(self) -> bool:
         self._eof = True
         self._wake()
-        if self._on_loss is not None and not self.tls:
+        if self.lingering is not None:
+            self.shut()
+        elif self._on_loss is not None and not self.tls:
             self._check_half_close()
         # Cleartext half-close keeps output open until the response is sent.
         # TLS transports close on EOF regardless of this return value.
@@ -503,8 +483,8 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
     def write(self, data) -> None:
         if data:
             self._response_written = True
-        if self.transport is not None:
-            self.transport.write(data)
+        if self._output is not None:
+            self._output.write(data)
 
     def writelines(self, parts) -> None:
         """Vectored write — the upper branch of the send-path size gate.
@@ -515,8 +495,8 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         """
         if any(parts):
             self._response_written = True
-        if self.transport is not None:
-            self.transport.writelines(parts)
+        if self._output is not None:
+            self._output.writelines(parts)
 
     async def drain(self) -> None:
         """Wait only while the transport is above its write high-water mark.
@@ -547,48 +527,42 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
         return self.transport.get_extra_info(name, default)
 
     def is_closing(self) -> bool:
-        return self.transport is None or self.transport.is_closing()
+        return self._output is None or self._output.is_closing()
 
     def close(self) -> None:
-        if self.transport is not None:
-            self.transport.close()
+        """End the connection, once what was written has gone out.
 
-    async def linger_close(self, max_bytes: int = 65536,
-                           timeout: float = 0.25) -> None:
-        """Close after briefly discarding whatever the peer is still sending.
-
-        Reads and discards up to *max_bytes* for at most *timeout* seconds,
-        then closes.  A connection whose peer may still be sending
-        (``reader.peer_sending``), or that wrote a response and may still have
-        unread bytes — resident, or nothing arrived and no EOF — lingers once;
-        otherwise its buffer and EOF decide.
-        The Internals page explains why a rejection has to close this way and
-        why both bounds are needed.  nginx calls it ``lingering_close``.
+        A plain close would answer what still arrives with a reset, and a peer
+        that gets one can lose what it has not read yet.  If the peer may
+        still be sending, a server reads that and throws it away first; the
+        Internals page states the rule.
         """
-        if self.transport is None:
+        transport = self.transport
+        if transport is None or self._output is None or self._transport_lost:
             return
-        if self._linger_decided:
-            self.close()
+        self._output = None
+        if self.closings is None:
+            self.shut()
             return
-        self._linger_decided = True
-        owed = (self.reader.peer_sending
-                or (self._response_written
-                    and (self._rb.available or not (self._arrived or self._eof))))
-        if not owed and (self._eof or not self._rb.available):
-            self.close()
-            return
-        try:
-            # FIN tells the peer we are done writing, so it stops waiting and
-            # closes its end.  Discarding what it still sends is *reading*, so
-            # that half belongs to the reader, bounds and all.
-            if self.transport.can_write_eof():
-                self.transport.write_eof()
-            loop = asyncio.get_running_loop()
-            await self.reader.discard(max_bytes, loop.time() + timeout)
-        except Exception:
-            pass  # best-effort: the response is on the wire; the close matters
-        finally:
-            self.close()
+        if not (self._eof or transport.is_closing()) and (
+                self.reader.peer_sending or self._rb.available
+                or (self._response_written and not self._arrived)):
+            self.lingering = self._rb = Sink()
+            self.resume_reading()
+            if not self.tls:
+                transport.write_eof()       # the peer sees the end now
+        else:
+            self.shut()
+        if self.lingering is not None or self.tls or transport.get_write_buffer_size():
+            self.closings.add(self)
+
+    def shut(self) -> None:
+        """Close the transport, which first sends what it holds."""
+        self.lingering = None
+        # Once only: a second close() leaves an asyncio TLS transport that
+        # abort() no longer reaches.
+        if not self.transport.is_closing():
+            self.transport.close()
 
     # -- waiting -----------------------------------------------------------
 

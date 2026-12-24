@@ -78,13 +78,6 @@ class _FakeTransport:
     def is_closing(self): return self.closed
     def get_extra_info(self, name, default=None): return default
 
-    # The lingering close writes FIN before draining.  Modelled because a fake
-    # that lacks it raises inside ``linger_close``'s own ``except Exception``,
-    # which silently skipped the drain the tests below are about.
-    def can_write_eof(self): return True
-
-    def write_eof(self): self.eof_written = True
-
 
 @pytest.fixture
 def wired():
@@ -611,54 +604,3 @@ class TestTheProtocolOwnsNoReceiveWork:
             'the reader reported EOF while it still holds bytes to serve')
         assert await proto.reader.read(4) == b'tail'
         assert proto.reader.at_eof() is True
-
-    async def test_discarding_is_a_read_and_takes_a_reads_decisions(self, wired):
-        """The lingering close throws bytes away, which is still reading.
-
-        So it belongs to the reader and makes the decisions every other read
-        makes — here, releasing a pause the discarded bytes had armed.  Doing
-        it on the protocol with a direct ``consume`` skipped all of them.
-        """
-        proto, transport = wired
-        _deliver(proto, b'z' * (1024 * 1024))
-        assert transport.paused, 'the delivery did not arm backpressure'
-
-        loop = asyncio.get_running_loop()
-        await proto.reader.discard(max_bytes=1024 * 1024,
-                                   deadline=loop.time() + 0.05)
-
-        assert not transport.paused, (
-            'discarding drained the buffer without releasing the pause — the '
-            'discard bypassed the reader\'s consuming decisions')
-
-    async def test_the_protocol_does_not_read_on_its_own(self, wired):
-        """``linger_close`` delegates the draining and keeps the socket half.
-
-        A Reader that refuses to discard proves the protocol has no second,
-        private read path: if the bytes still go away, the protocol read them
-        itself.
-        """
-        proto, transport = wired
-        _deliver(proto, b'z' * 4096)
-        resident = proto.reader.buffered_len()
-
-        class _RefusingReader:
-            def __init__(self, inner):
-                self._inner = inner
-                self.asked = 0
-
-            def __getattr__(self, name):
-                return getattr(self._inner, name)
-
-            async def discard(self, max_bytes, deadline):
-                self.asked += 1
-
-        proto.reader = _RefusingReader(proto.reader)
-        await proto.linger_close()
-
-        assert proto.reader.asked == 1, (
-            'linger_close did not ask the reader to discard')
-        assert proto.reader.buffered_len() == resident, (
-            'the bytes were consumed anyway — the protocol still has its own '
-            'read path into the buffer')
-        assert transport.closed, 'linger_close must still close the socket'

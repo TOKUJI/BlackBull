@@ -11,10 +11,11 @@ unblock rather than hang, does a reader that already has bytes avoid
 suspending at all, and does an upgrade hand its surplus over intact.
 """
 import asyncio
-import time
 
 import pytest
+import pytest_asyncio
 
+from blackbull.server.closing import ClosingConnections
 from blackbull.server.connection_protocol import ConnectionProtocol
 from blackbull.server.read_buffer import ReadBuffer
 from blackbull.protocol.http1 import ReadLimitExceeded
@@ -37,9 +38,6 @@ class _FakeTransport:
         for part in parts:
             self.written += part
 
-    def can_write_eof(self):
-        return True
-
     def write_eof(self):
         self.eofs += 1
 
@@ -48,6 +46,9 @@ class _FakeTransport:
 
     def resume_reading(self):
         self.paused = False
+
+    def get_write_buffer_size(self):
+        return 0
 
     def get_extra_info(self, name, default=None):
         return {'peername': ('127.0.0.1', 1234),
@@ -392,64 +393,79 @@ class TestWriteSide:
             await asyncio.wait_for(task, timeout=1)
 
 
-class TestLingerClose:
-    """Repeated close calls must not open a second discard window."""
+class TestClose:
+    """Whether the peer is read off (it gets FIN first) or the transport just closes."""
 
-    async def test_cancelled_discard_still_closes_transport(self, wired):
+    @pytest_asyncio.fixture
+    async def wired(self, wired):
+        wired[0].closings = ClosingConnections(asyncio.get_running_loop(), 30, bool)
+        return wired
+
+    async def test_a_client_just_closes(self, wired):
         proto, transport = wired
-        proto.write(b'HTTP/1.1 503 Service Unavailable\r\n\r\n')
-        task = asyncio.create_task(proto.linger_close(timeout=10.0))
-        await asyncio.sleep(0)
-        assert transport.eofs == 1
-        assert not transport.closed
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert transport.closed
+        proto.closings = None
+        proto.reader.peer_sending = True
+        proto.write(b'a request with no answer yet')
+        proto.close()
+        assert (transport.eofs, transport.closed) == (0, True)
 
-    async def test_the_linger_decision_is_taken_once_per_connection(self, wired):
-        proto, transport = wired
-        proto.write(b'HTTP/1.1 503 Service Unavailable\r\n\r\n')
-        window = 0.1
-        await proto.linger_close(timeout=window)
-        assert transport.eofs == 1, 'the first call opened no window'
-
-        started = time.perf_counter()
-        await proto.linger_close(timeout=window)
-        elapsed = time.perf_counter() - started
-
-        assert transport.eofs == 1, 'the second call opened a second window'
-        assert elapsed < window / 2, (
-            f'the second call waited {elapsed:.3f}s: the decision was remade')
-
-    async def test_a_vectored_response_owes_the_window_too(self, wired):
-        """The other write entry point arms the same state, not just ``write``."""
-        proto, transport = wired
-        proto.writelines([b'HTTP/1.1 503 Service Unavailable\r\n\r\n', b'x' * 64])
-        await proto.linger_close(timeout=0.05)
-        assert transport.eofs == 1, 'writelines left the window unarmed'
-
-    async def test_a_body_still_arriving_owes_the_window(self, wired):
-        """All that arrived was read, but the request body has not ended."""
+    async def test_the_peer_that_goes_on_sending_is_read_off_until_it_ends(self, wired):
         proto, transport = wired
         _deliver(proto, b'part of a body')
         await proto.reader.read()
         proto.reader.peer_sending = True
         proto.write(b'HTTP/1.1 413 Content Too Large\r\n\r\n')
-        await proto.linger_close(timeout=0.05)
-        assert transport.eofs == 1, 'closed under a peer still sending'
+        proto.close()
+        assert (transport.eofs, transport.closed) == (1, False)
+        _deliver(proto, b'more of it')
+        assert not transport.closed
+        proto.eof_received()
+        assert transport.closed
 
-    async def test_a_consumed_request_owes_nothing(self, wired):
+    async def test_closing_again_changes_nothing(self, wired):
+        proto, transport = wired
+        proto.write(b'HTTP/1.1 503 Service Unavailable\r\n\r\n')
+        proto.close()
+        proto.close()
+        assert (transport.eofs, transport.closed) == (1, False)
+
+    async def test_a_vectored_response_to_a_silent_peer_reads_it_off_too(self, wired):
+        proto, transport = wired
+        proto.writelines([b'HTTP/1.1 503 Service Unavailable\r\n\r\n', b'x' * 64])
+        proto.close()
+        assert (transport.eofs, transport.closed) == (1, False)
+
+    async def test_reading_resumes_to_read_the_peer_off(self, wired):
+        proto, transport = wired
+        _deliver(proto, b'z' * (1024 * 1024))
+        assert transport.paused
+        proto.close()
+        assert not transport.paused
+
+    async def test_a_transport_already_ending_is_left_to_it(self, wired):
+        """The peer's reset closed it: uvloop's then refuses write_eof()."""
+        proto, transport = wired
+        proto.reader.peer_sending = True
+        transport.close()
+        proto.close()
+        assert transport.eofs == 0
+
+    async def test_nothing_is_written_once_it_ends(self, wired):
+        proto, transport = wired
+        proto.reader.peer_sending = True
+        proto.close()
+        written = len(transport.written)
+        proto.write(b'late')
+        proto.writelines([b'late'])
+        assert len(transport.written) == written
+
+    @pytest.mark.parametrize('write', [
+        lambda proto: proto.write(b'HTTP/1.1 200 OK\r\n\r\n'),
+        lambda proto: (proto.write(b''), proto.writelines([]))], ids=['answered', 'silent'])
+    async def test_a_peer_that_owes_nothing_is_closed_at_once(self, wired, write):
         proto, transport = wired
         _deliver(proto, b'a whole request')
         await proto.reader.read()
-        proto.write(b'HTTP/1.1 200 OK\r\n\r\n')
-        await proto.linger_close(timeout=0.05)
-        assert transport.eofs == 0
-
-    async def test_an_empty_write_owes_nothing(self, wired):
-        proto, transport = wired
-        proto.write(b'')
-        proto.writelines([])
-        await proto.linger_close(timeout=0.05)
-        assert transport.eofs == 0, 'a write of no bytes armed the window'
+        write(proto)
+        proto.close()
+        assert (transport.eofs, transport.closed) == (0, True)

@@ -5,31 +5,13 @@ import pytest
 from blackbull import BlackBull, Response
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse
-from blackbull.server.connection_protocol import ConnectionProtocol
 from blackbull.server.connection_actor import ConnectionActor
+from blackbull.server.connection_protocol import ConnectionProtocol
 from tests.caps._drive import make_app
 from tests.harness import served
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.timeout(30)]
-
-
-async def test_normal_service_lingers_once(monkeypatch):
-    linger = ConnectionProtocol.linger_close
-    calls = 0
-
-    async def counted_close(conn, *args, **kwargs):
-        nonlocal calls
-        calls += 1
-        await linger(conn, *args, **kwargs)
-
-    monkeypatch.setattr(ConnectionProtocol, 'linger_close', counted_close)
-    async with served(make_app()) as s:
-        wire = await s.wire()
-        await wire.send(b'GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n')
-        assert (await wire.response()).status == 200
-        assert await wire.closed()
-    assert calls == 1
 
 
 @pytest.mark.parametrize('error', [RuntimeError, asyncio.CancelledError])
