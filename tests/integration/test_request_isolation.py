@@ -1,5 +1,6 @@
 """Requests on one connection share nothing: behind a proxy each may be another user's."""
 import asyncio
+import contextlib
 import importlib.util
 import logging
 from contextvars import ContextVar
@@ -11,7 +12,7 @@ from blackbull import BlackBull, Response, StreamingResponse
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.middleware import as_middleware
 from blackbull.mqtt import Message, MQTTExtension, TapActor
-from blackbull.native import NativeResponse
+from blackbull.native import NativeResponse, raw_receive
 from blackbull.request import ClientDisconnected
 from blackbull.testing.mqtt import MQTTTestBroker
 from blackbull.utils import Scheme
@@ -205,6 +206,46 @@ async def test_a_task_left_behind_keeps_the_next_request_watched():
         await asyncio.wait(left, timeout=2)
         await wire.aclose()
         await asyncio.wait_for(stopped.wait(), 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reads_it, got', [(True, None), (False, 'ended')])
+@pytest.mark.parametrize('client_type, body_of', [
+    (HTTP1Client, lambda receive, send: raw_receive(receive)),
+    (HTTP2Client, lambda receive, send: raw_receive(receive)),
+    (HTTP1Client, lambda receive, send: send.request_body)], ids=['h1', 'h2', 'h1-sender'])
+async def test_a_read_prepared_in_a_request_takes_nothing_from_the_next(
+        client_type, body_of, reads_it, got):
+    app = BlackBull()
+    second_runs, left = asyncio.Event(), []
+
+    async def read(chunk):
+        await second_runs.wait()
+        try:
+            return await chunk
+        except ClientDisconnected:
+            return 'ended'
+
+    @app.use
+    @as_middleware
+    async def keeps(conn, receive, send, call_next):
+        if conn.path == '/first':
+            left.append(asyncio.create_task(read(body_of(receive, send).next_chunk())))
+        await call_next(conn, receive, send)
+
+    @app.route(path='/first', methods=['POST'])
+    async def first(conn):
+        return await conn.body() if reads_it else b''
+
+    @app.route(path='/second', methods=['POST'])
+    async def second(conn):
+        second_runs.set()
+        await asyncio.wait(left, timeout=2)
+        return await conn.body()
+
+    assert (await _bodies(app, client_type, ('POST', '/first', b'one'),
+                          ('POST', '/second', b'two')))[1] == b'two'
+    assert await asyncio.wait_for(left[0], 1) == got
 
 
 # A POST with 5 of the 10 octets it declares; the rest follows the answer.
@@ -432,6 +473,24 @@ def test_a_context_variable_ends_with_its_request(loop, waits):
     assert _run(loop, main) == ([b'alice alice yes', b'anonymous anonymous yes',
                                  b'bob bob yes', b'anonymous anonymous yes'],
                                 b'\x81\x09anonymous')
+
+
+@CLIENTS
+@pytest.mark.asyncio
+async def test_an_exception_a_handler_dealt_with_is_not_the_context_of_the_next(client_type):
+    app = BlackBull()
+
+    @app.route(path='/')
+    async def page():
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.001):
+                await asyncio.sleep(1)
+        try:
+            raise ValueError
+        except ValueError as exc:
+            return repr(exc.__context__)
+
+    assert await _bodies(app, client_type, ('GET', '/', b'')) == [b'None']
 
 
 @CLIENTS

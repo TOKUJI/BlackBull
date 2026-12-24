@@ -38,18 +38,23 @@ def start_in_own_context(coro) -> Any:
 @types.coroutine
 def _continue(run, steps, waited):
     while waited is not _FINISHED:
+        thrown = None
         try:
             yield waited
         except BaseException as exc:
-            waited = None
-            try:
-                waited = run(steps.throw, exc)
-            except StopIteration:
-                return
-        else:
-            # Its exception's traceback will hold this frame: a reference cycle.
-            waited = None
-            waited = run(next, steps, _FINISHED)
+            thrown = [exc]
+        # Let go of both before the step: a traceback through this frame would
+        # make a reference cycle.
+        waited = None
+        # After the except block, or the step would run as that exception's handler.
+        waited = run(_throw, steps, thrown) if thrown else run(next, steps, _FINISHED)
+
+
+def _throw(steps, thrown):
+    try:
+        return steps.throw(thrown.pop())
+    except StopIteration:
+        return _FINISHED
 
 
 async def in_own_context(coro) -> None:

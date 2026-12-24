@@ -312,7 +312,7 @@ class HTTP1Actor(Actor):
                         body.bind(conn, self._request_framing)
                     receive = HTTP1Channel(self._reader, self._writer, body)
                     # Its head must say whether this body lets the connection go on.
-                    send.request_body = body
+                    send.request_body = receive
 
                 # BB_REQUEST_TIMEOUT, parity with ``HTTP2Actor``'s per-stream
                 # ``asyncio.wait_for``.  A timed-out request ends keep-alive

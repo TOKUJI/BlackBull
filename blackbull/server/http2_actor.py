@@ -1143,7 +1143,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         limit = get_settings().keep_alive_timeout
         # A task the request left waiting for the body would take what is drained.
         if ((not limit or recipient.waiting
-             or not await drain_body(recipient.read_chunk, limit))
+             or not await drain_body(lambda: recipient.next_chunk(draining=True), limit))
                 and stream.state is _OPEN
                 and self.root_stream.children.get(stream.stream_id) is stream):
             await self._end_request(stream.stream_id)

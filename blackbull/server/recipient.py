@@ -176,12 +176,8 @@ class AbstractReader(ABC):
     @abstractmethod
     async def read(self, n: int) -> bytes: pass
 
-    #: A task is waiting for input.
+    #: A task is waiting for input.  A reader that sets this has ``evict``.
     waiting = False
-
-    async def evict(self) -> None:
-        """End the wait of the task that ``waiting`` tells of with
-        [`ReadEvicted`][]; it has consumed nothing."""
 
     def has_buffered(self) -> bool:
         """True when bytes are already buffered, so a read need not block.
@@ -334,9 +330,6 @@ class BaseRecipient(ABC):
     recipient logic is decoupled from asyncio internals.
     """
 
-    # Empty: a slot here would cost every subclass its inline attribute storage.
-    __slots__ = ()
-
     def __init__(self, reader: AbstractReader | None):
         self._reader = reader
 
@@ -351,8 +344,6 @@ class HTTP1Recipient(BaseRecipient):
     is read by it, not by the headers again. After the terminal body event,
     subsequent calls return http.disconnect.
     """
-
-    _head_fallback = True
 
     _reader: AbstractReader  # narrows BaseRecipient._reader from AbstractReader | None
 
@@ -574,8 +565,9 @@ class HTTP1Recipient(BaseRecipient):
             if t0 is not None:
                 self._body_wait += _monotonic() - t0
 
-    async def next_chunk(self) -> bytes | None:
-        """The next body chunk, or ``None`` once the body is complete.
+    async def next_chunk(self, channel: 'HTTP1Channel | None' = None) -> bytes | None:
+        """The next body chunk, or ``None`` once the body is complete, for the
+        request of *channel* or for the server.
 
         ``None``, not ``b''`` — an empty body is a real body.  Asking again past the end keeps answering ``None``.  A peer that
         vanishes mid-body raises [`ClientDisconnected`][] — a truncated
@@ -584,6 +576,8 @@ class HTTP1Recipient(BaseRecipient):
 
         The Internals page states the receive-path invariant this implements.
         """
+        if channel is not None and channel._body is None:   # ended before this first step
+            return await channel._no_chunk()
         if self._done:
             return None
         try:
@@ -658,7 +652,7 @@ class HTTP1Recipient(BaseRecipient):
 _UNREAD = 'the request ended before its body was read'
 
 
-class HTTP1Channel(BaseRecipient):
+class HTTP1Channel:
     """What one HTTP/1.1 request receives through, until it ends.
 
     *body* is the connection's recipient, bound to this request, or ``None``
@@ -692,7 +686,10 @@ class HTTP1Channel(BaseRecipient):
 
     def next_chunk(self) -> Coroutine[Any, Any, bytes | None]:
         body = self._body
-        return body.next_chunk() if body is not None else self._no_chunk()
+        return body.next_chunk(self) if body is not None else self._no_chunk()
+
+    def drain_settles(self) -> bool:
+        return self._body is None or self._body.drain_settles()
 
     async def _no_chunk(self) -> None:
         if self.verdict is not CONNECTION_REUSABLE:
@@ -1060,19 +1057,15 @@ class HTTP2Recipient(BaseRecipient):
         """The request is over: what it left unread is the server's to discard."""
         self._unread = not (self._done or self._end_of_stream_on_headers)
 
-    def next_chunk(self) -> Coroutine[Any, Any, bytes | None]:
+    async def next_chunk(self, draining: bool = False) -> bytes | None:
         """The next body chunk, or ``None`` once the stream has ended.
 
         The H2 half of the native receive channel — same contract as
         [`HTTP1Recipient.next_chunk`][HTTP1Recipient.next_chunk], so ``Connection.body()`` /
         ``stream()`` read one protocol and get both.
         """
-        if self._unread:
+        if self._unread and not draining:
             raise client_gone(_UNREAD)
-        return self.read_chunk()
-
-    async def read_chunk(self) -> bytes | None:
-        """[`next_chunk`][], for the server too."""
         if self._end_of_stream_on_headers and not self._initial_consumed:
             self._initial_consumed = True
             self._done = True

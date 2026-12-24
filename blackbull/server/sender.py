@@ -582,9 +582,7 @@ class HTTP1Sender(BaseSender):
     _raise_when_gone = True
 
     def __init__(self, writer: AbstractWriter, drain: Drain | None = None):
-        # As BaseSender.__init__; every request makes one of these.
-        self._writer = writer
-        self._closed = self._ended = self._peer_lost = False
+        super().__init__(writer)
         self._drain = drain
         self.supports_interim = True
         self._buffered_status: int | None = None
@@ -617,7 +615,7 @@ class HTTP1Sender(BaseSender):
         self._head_mode: bool = False
         # None disables per-request access capture.
         self._log_record = None
-        #: The recipient of the current request when it has a body; set by
+        #: The channel of the request when it has a body; set by
         #: HTTP1Actor.  Every head of the request asks it again, so a head
         #: refused before the wire leaves its replacement the same answer.
         self.request_body = None

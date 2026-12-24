@@ -125,6 +125,8 @@ class BufferReader(AbstractReader):
             self.waiting = False
 
     async def evict(self) -> None:
+        """End the wait of the task that ``waiting`` tells of with
+        [`ReadEvicted`][]; it has consumed nothing."""
         while self.waiting:
             self._proto.fail_wait(ReadEvicted())
             await asyncio.sleep(0)
