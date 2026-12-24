@@ -4,7 +4,7 @@ import tracemalloc
 
 import pytest
 
-from blackbull import BlackBull, Response
+from blackbull import BlackBull, Connection, Response
 from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.env import reset_settings_cache
 from blackbull.headers import Headers
@@ -13,6 +13,12 @@ from tests.harness import exchange, served
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 CLIENTS = pytest.mark.parametrize('client_type', [HTTP1Client, HTTP2Client], ids=['h1', 'h2'])
+
+
+@pytest.fixture(params=['0', '1'], ids=['native', 'asgi-scope'])
+def scope_lane(request, monkeypatch):
+    monkeypatch.setenv('BB_FORCE_ASGI_SCOPE', request.param)
+    reset_settings_cache()
 
 
 def _app(render, *inner, path='/r', methods=('GET',), vary=None, **cache):
@@ -99,19 +105,24 @@ async def test_a_request_with_a_body_always_reaches_the_handler(client_type, met
                         send(b'')) == [b'none:1', b'alice:2', b'bob:3', b'alice:4', b'none:1']
 
 
-async def test_http2_can_tell_that_there_is_no_body_without_a_length(monkeypatch):
-    monkeypatch.setenv('BB_FORCE_ASGI_SCOPE', '0')      # an ASGI host does not say
-    reset_settings_cache()
+@pytest.mark.usefixtures('scope_lane')
+async def test_http2_can_tell_that_there_is_no_body_without_a_length():
     app, _ = _app(lambda _, body: body, methods=['POST'], cacheable_methods={'POST'})
     assert await _pages(app, HTTP2Client, ('POST', '/r', [], b''), ('POST', '/r', [], b'x'),
                         ('POST', '/r', [], b'')) == [b':1', b'x:2', b':1']
 
 
+async def test_a_warm_up_body_always_reaches_the_handler():
+    app, rendered = _app(lambda _, body: body, methods=['POST'], cacheable_methods={'POST'})
+    conn = Connection(method='POST', path='/r', raw_path=b'/r', headers=Headers([(b'host', b'a')]))
+    await app.warm_request(conn, body=b'x', n=2)
+    assert len(rendered) == 2
+
+
 @CLIENTS
+@pytest.mark.usefixtures('scope_lane')
 @pytest.mark.parametrize('outer', ['reads the body', 'drops its length'])
-async def test_a_body_an_outer_middleware_handled_still_counts(client_type, outer, monkeypatch):
-    monkeypatch.setenv('BB_FORCE_ASGI_SCOPE', '0')      # an ASGI host does not say
-    reset_settings_cache()
+async def test_a_body_an_outer_middleware_handled_still_counts(client_type, outer):
     app = BlackBull()
 
     @as_middleware

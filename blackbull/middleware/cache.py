@@ -609,8 +609,9 @@ def _varying_value(headers: Headers, name: bytes) -> bytes | tuple[bytes] | None
 
 
 def _may_have_body(conn: Connection) -> bool:
-    """Whether the request has content.  An external ASGI host may not say:
-    then a GET or HEAD is taken to have none, any other method to have some."""
+    """Whether the request has content.  An external ASGI host does not say:
+    then an HTTP/1.x request's framing fields decide, and otherwise a GET or
+    HEAD is taken to have none, any other method to have some."""
     if (has_body := getattr(conn._receive, 'has_body', None)) is not None:
         return has_body
     if length := conn.headers.get(b'content-length'):
