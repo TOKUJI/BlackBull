@@ -40,7 +40,9 @@ _READ_LOOP_JOIN_TIMEOUT = 5.0
 # Defaults behind BB_STREAM_QUEUE_DEPTH / BB_WS_QUEUE_DEPTH (see
 # docs/reference/env-vars.md); ``WebSocketRecipient`` documents the two modes.
 _HTTP2_STREAM_QUEUE_DEPTH = 64
-_WS_EVENT_QUEUE_DEPTH = 256     # a deferred reader's depth when the knob is 0
+_WS_EVENT_QUEUE_DEPTH = 256
+# Messages read while the handler does not read stop here, or at the depth above.
+_WS_AHEAD_OCTETS = 64 * 1024
 _WS_READ_INLINE = 0
 
 CONNECTION_REUSABLE = 0
@@ -83,7 +85,7 @@ async def drain_body(next_chunk: Callable[[], Awaitable[bytes | None]],
 # zero/tiny-frame flood (CVE-2019-9518) no byte budget can see.
 _EVENT_CAP_MULTIPLIER = 16
 
-# WebSocket end sentinel; its close code is stored in _terminal_code.
+# WebSocket end sentinel; its close code is ``terminal_code``.
 _WS_CLOSED = object()
 
 
@@ -179,18 +181,18 @@ class AbstractReader(ABC):
     #: A task is waiting for input.  A reader that sets this has ``evict``.
     waiting = False
 
+    #: Nothing more will arrive; what did may still be buffered.
+    ended = False
+
+    #: The peer can send no more until something is read.
+    full = False
+
     #: Raises an exception from that wait; ``None`` for a reader that cannot.
     fail_wait: Callable[[BaseException], bool] | None = None
 
     def has_buffered(self) -> bool:
         """True when bytes are already buffered, so a read need not block.
-
-        The WebSocket control-frame watchdog probes this to decide whether it
-        can service a frame without blocking the caller's path.  Default
-        ``False`` — a reader that cannot report buffering is treated as
-        "nothing available", which only disables proactive servicing, never
-        correctness (control frames are still serviced at the next read).
-        """
+        Default: a reader that cannot tell says ``False``."""
         return False
 
     def buffered_len(self) -> int:
@@ -1077,11 +1079,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
     """Receive complete WebSocket messages, after an initial connect event.
 
     require_masked=True receives client frames; False receives server frames.
-    ws_queue_depth=0 reads inline when the app calls receive(); a positive depth
-    uses a bounded read-ahead queue. Both deliver the same events, but inline
-    PING/CLOSE servicing waits for a read or the control watchdog. Registering
-    a websocket_message observer uses the deferred-reader path described in
-    docs/guide/websockets.md; it does not enable eager read-ahead.
+    ws_queue_depth=0 reads inline when the app calls receive(), and each
+    ``TICK_S`` reads the frames that arrived while it did not; a positive depth
+    uses a bounded read-ahead queue. Both deliver the same events.
     """
 
     _MAX_FRAME_PAYLOAD: int = 64 * 1024 * 1024
@@ -1100,7 +1100,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                  max_frame_payload: int | None = None,
                  max_message_size: int | None = None,
                  on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
-                 read_ahead_needed: Callable[[], bool] | None = None,
+                 has_listeners: Callable[[], bool] | None = None,
+                 on_end: Callable[[], Awaitable[None]] | None = None,
+                 on_overdue: Callable[[], None] | None = None,
+                 leave_timeout: float = 0.0,
                  ws_idle_timeout: float | None = None,
                  ws_pong_timeout: float | None = None,
                  frame_cap_name: str = 'ws_max_frame_payload',
@@ -1143,16 +1146,13 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._ws_queue_depth = ws_queue_depth
         self._event_queue: asyncio.Queue | None = None
         self._reader_task: asyncio.Task | None = None
-        # Inline mode's handoff slot, not a queue: it holds at most one item,
-        # because the inline driver stops as soon as a frame produces something.
-        # The bounded read-ahead the depth knob describes is eager mode only.
+        # Inline mode: what was read and the app has not taken.
         self._pending: deque = deque()
         # Stops the inline driver from touching a dead transport.
         self._read_finished = False
-        # Post-terminal behaviour, identical in both modes: once the terminal
-        # event is handed to the app, receive() keeps answering a disconnect with
-        # this code instead of blocking forever.
-        self._terminal_code: int | None = None
+        #: The close code, once the session is over: nothing is sent after it.
+        self.terminal_code: int | None = None
+        # The app has been told; receive() keeps answering a disconnect.
         self._terminal_delivered = False
         # ``None`` disables permessage-deflate, which makes any inbound RSV1=1
         # frame a protocol violation.
@@ -1160,28 +1160,17 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         # Read-time emit adapter for ``websocket_message`` (server path); the
         # dispatcher/conn pair below is the equivalent for a direct drive.
         self._on_message = on_message
-        self._read_ahead_needed = read_ahead_needed
-        # Wire ownership: exactly one of {inline receive, reader task, watchdog
-        # servicing} drives the wire at a time.  The reader task and the watchdog
-        # both yield on these two flags.
-        self._reading = False
-        self._servicing = False
+        self._has_listeners = has_listeners
+        #: Awaited once, when the session is over.
+        self._on_end = on_end
+        #: Called when the app has made no progress for *leave_timeout* since then.
+        self._on_overdue = on_overdue
+        self._leave_timeout = leave_timeout
         # The frame a cancelled receive() had begun to read: its header, and
         # its length once that is known.
         self._frame: WSFrameHeader | None = None
         self._frame_length: int | None = None
-        # A control frame has been read or peeked on this connection.  Gates the
-        # per-message watchdog work, which before the first one is pure overhead
-        # — an echo workload pays one bool check per message instead.
-        self._saw_control_frame = False
-        self._listeners = False
-        # A listener needs read-ahead but the reader task has not started; the
-        # idle watchdog starts it if the app goes quiet.
-        self._deferred_pending = False
-        # Created lazily on the first touch(), so constructing a recipient never
-        # requires a running loop.
         self._watchdog: Deadline | None = None
-        self._closed = False
         # The *time* column for a WebSocket connection (env-vars.md,
         # ``BB_WS_IDLE_TIMEOUT``).  Off unless a caller asks: this class is the
         # read side of both roles, and ``RecipientFactory.websocket`` — the
@@ -1189,15 +1178,20 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._ws_idle_timeout: float = ws_idle_timeout or 0.0
         self._ws_pong_timeout: float = ws_pong_timeout or 30.0
         self._inbound_seq: int = 0
-        self._seq_at_last_check: int = 0
-        self._last_inbound_at: float = 0.0
+        #: What the last tick found, and since when it is unchanged.
+        self._heard: tuple | None = None
+        self._heard_at: float = 0.0
         self._probe_sent_at: float | None = None
 
     @property
-    def terminal_code(self) -> int | None:
-        """Return the close code once the read side finishes.
-        """
-        return self._terminal_code
+    def peer_gone(self) -> bool:
+        """Read by ``Connection.disconnected``."""
+        return self.terminal_code is not None
+
+    def _end(self, code: int) -> None:
+        """The session is over; the first reason given is the one that counts."""
+        if self.terminal_code is None:
+            self.terminal_code = code
 
     async def _emit(self, item) -> None:
         """Hand one ASGI event (or an exception to re-raise app-side) to the app.
@@ -1206,19 +1200,11 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         bounded queue, which is what applies backpressure to a fast peer; inline
         mode drops it in the handoff slot, where the caller one frame up the
         stack is already waiting for it.
-
-        The terminal code is recorded here so a receive() past the terminal event
-        keeps answering a disconnect with the same code.
         """
-        if isinstance(item, ProtocolError):
-            self._terminal_code = item.close_code
-            item = self._receive_error(item)
-        elif isinstance(item, Exception):
-            self._terminal_code = WSCloseCode.ABNORMAL
-        if self._event_queue is not None:
-            await self._event_queue.put(item)
-        else:
+        if self._event_queue is None:
             self._pending.append(item)
+        elif not self._terminal_delivered:      # else nobody takes it out again
+            await self._event_queue.put(item)
 
     async def _or_keep(self, work: Awaitable[None], item) -> None:
         """Await *work*, due before the app gets *item*; if the receive() that
@@ -1228,7 +1214,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         except asyncio.CancelledError:
             if self._event_queue is None:
                 await self._emit(item)
-                self._read_finished = self._terminal_code is not None
+                self._read_finished = self.terminal_code is not None
             raise
 
     def _receive_error(self, error: ProtocolError) -> Exception:
@@ -1237,10 +1223,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
     async def _read_step(self) -> bool:
         """Process one frame; return True only when the read side is finished.
         """
-        h = self._frame
-        if h is None:
-            h = await self._next_frame()
         try:
+            h = self._frame
+            if h is None:
+                h = await self._next_frame()
             length = self._frame_length
             if length is None:
                 length = self._frame_length = await read_extended_length(
@@ -1259,6 +1245,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             ) from exc
         except InvalidFrameLength as exc:
             raise ProtocolError(str(exc)) from exc
+        except OSError as exc:      # a lost connection ends like one closed without CLOSE
+            raise IncompleteReadError(b'') from exc
         self._frame = None
 
         match h.opcode:
@@ -1282,7 +1270,6 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             raise ProtocolError('unmasked client frame' if self._require_masked
                                 else 'masked server frame')
         self._inbound_seq += 1
-        self._probe_sent_at = None
 
         # RFC 6455 §5.5 — control frames MUST have payload ≤125 and
         # MUST NOT be fragmented.  Reject without reading the body.
@@ -1338,15 +1325,18 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             await self._close_channel(WSCloseCode.ABNORMAL)
             return True
         except ProtocolError as exc:
-            await self._or_keep(self._send_close(exc.close_code), exc)
+            self._end(exc.close_code)
+            error = self._receive_error(exc)
+            await self._or_keep(self._send_close(exc.close_code), error)
             await self._emit_disconnected(exc.close_code)
             # Any exception in the read loop is raised back to the app on its
             # next receive(); the close frame has already gone out.
-            await self._emit(exc)
+            await self._finish(error)
             return True
         except Exception as exc:
+            self._end(WSCloseCode.ABNORMAL)
             await self._or_keep(self._send_close(WSCloseCode.INTERNAL_ERROR), exc)
-            await self._emit(exc)
+            await self._finish(exc)
             return True
 
     async def _read_loop(self) -> None:
@@ -1417,12 +1407,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         else:
             message = full_payload
         # ``websocket_message`` fires HERE, when the message is read, in every
-        # mode.  The guard is re-evaluated per message rather than read from the
-        # receive-cycle cache: a listener registered while the app's
-        # ``receive()`` was blocked on the wire is only visible to a fresh check.
+        # mode.  Asked for each message: a listener may be registered at any time.
         if (self._on_message is not None
-                and (self._read_ahead_needed is None
-                     or self._read_ahead_needed())):
+                and (self._has_listeners is None or self._has_listeners())):
             await self._or_keep(self._on_message(message), message)
         elif self._dispatcher is not None and self._conn is not None:
             is_text = isinstance(message, str)
@@ -1446,19 +1433,20 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             code, reason_ok = _parse_close_payload(payload)
             if not reason_ok:
                 code = WSCloseCode.PROTOCOL_ERROR
-            self._terminal_code = code
+            self._end(code)
             await self._or_keep(self._send_close(code), _WS_CLOSED)
             await self._close_channel(code)
             return True
         if opcode == WSOpcode.PING:
             pong = self._encode_frame(payload, WSOpcode.PONG)
-            await self._writer.write(pong)
+            with contextlib.suppress(OSError):      # the next read finds the loss
+                await self._writer.write(pong)
         # PONG: unsolicited pong — silently drop
         return False
 
     async def _handle_unknown_opcode(self) -> None:
         """Send a CLOSE frame and emit a disconnect event for an unknown opcode."""
-        self._terminal_code = WSCloseCode.PROTOCOL_ERROR
+        self._end(WSCloseCode.PROTOCOL_ERROR)
         await self._or_keep(self._send_close(WSCloseCode.PROTOCOL_ERROR), _WS_CLOSED)
         await self._close_channel(WSCloseCode.PROTOCOL_ERROR)
 
@@ -1474,14 +1462,16 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             await self._writer.write(close)
 
     async def _close_channel(self, code: int) -> None:
-        """Fire ``websocket_disconnected`` and end the channel with *code*.
-
-        The close code is recorded once here and both channels read it from
-        there; passing it twice would be one place for the two to disagree.
-        """
+        """Fire ``websocket_disconnected`` and end the channel with *code*."""
+        self._end(code)
         await self._emit_disconnected(code)
-        self._terminal_code = code
-        await self._emit(_WS_CLOSED)
+        await self._finish(_WS_CLOSED)
+
+    async def _finish(self, item) -> None:
+        """The read side is done, and *item* is the last the app gets."""
+        if self._on_end is not None:
+            await self._on_end()        # first: a full queue holds up the item
+        await self._emit(item)
 
     async def _emit_disconnected(self, code: int) -> None:
         """Emit websocket_disconnected exactly once per connection.
@@ -1507,174 +1497,92 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 },
             ))
 
-    def _read_ahead_observed(self) -> bool:
-        if self._read_ahead_needed is not None:
-            return self._listeners
-        return (self._dispatcher is not None
-                and self._dispatcher.has_listeners('websocket_message'))
-
-    def _start_reader(self, depth: int) -> None:
-        """Create the read-ahead queue and its task, carrying over the handoff.
-
-        Once the queue exists the app reads from it alone, so anything left in
-        ``_pending`` must move across or it is never delivered.  It holds at most
-        one item, so the bounded queue cannot overflow here.
-        """
-        queue: asyncio.Queue = asyncio.Queue(maxsize=depth)
-        while self._pending:
-            queue.put_nowait(self._pending.popleft())
-        self._event_queue = queue
-        self._reader_task = asyncio.create_task(self._read_loop())
-        self._deferred_pending = False
-
-    def _ensure_reader_started(self) -> None:
-        """Start the read-ahead task, or mark it deferred.
-
-        A positive ``ws_queue_depth`` is an explicit opt-in and starts the reader
-        now.  A listener that merely *needs* read-ahead does not: the contract it
-        depends on is that the message is read, not that it is read ahead, and a
-        consuming handler is already reading (env-vars.md, ``BB_WS_QUEUE_DEPTH``).
-        """
-        if self._event_queue is not None or self._read_finished:
-            return
-        if self._ws_queue_depth > 0:
-            self._start_reader(self._ws_queue_depth)
-        elif self._read_ahead_observed():
-            self._deferred_pending = True
-
-    def start_deferred_reader(self) -> None:
-        """Start the deferred reader task.
-
-        Idempotent and safe: refuses while a reader already owns the wire,
-        while the app is mid-read, or after the read side terminated.
-
-        A listener can need read-ahead with the depth left at 0, so the queue
-        falls back to the standard depth — a 0-maxsize queue is unbounded,
-        which would drop the backpressure bound.
-        """
-        if (not self._deferred_pending or self._event_queue is not None
-                or self._reader_task is not None or self._reading
-                or self._read_finished):
-            return
-        self._start_reader(self._ws_queue_depth or _WS_EVENT_QUEUE_DEPTH)
-
-    def _frame_bytes_needed(self, head: bytes) -> int | None:
-        """Bytes needed to process or reject the next frame; None if unavailable.
-
-        The non-blocking guarantee of
-        [`service_available_control_frames`][] rests on this."""
-        buffered = self._reader.buffered_len()
-        if buffered < 2:
-            return None
-        masked = bool(head[1] & 0x80)
-        if masked != self._require_masked:
-            return 2
-        len_code = head[1] & 0x7F
-        ext = 2 if len_code == 126 else (8 if len_code == 127 else 0)
-        header_size = 2 + ext + (4 if masked else 0)
-        if buffered < header_size:
-            return None
-        if ext:
-            payload_len = int.from_bytes(self._reader.peek(2 + ext)[2:], 'big')
+    def _can_read_ahead(self) -> bool:
+        """Whether there is room for a message, and the next frame can be read,
+        or refused, without waiting."""
+        if (self._read_finished or len(self._pending) >= _WS_EVENT_QUEUE_DEPTH
+                or sum(map(len, self._pending)) >= _WS_AHEAD_OCTETS):
+            return False
+        reader, h = self._reader, self._frame
+        if reader.ended:
+            return True
+        buffered = reader.buffered_len()
+        if h is None:
+            if buffered < 2:
+                return False
+            start, second = 2, reader.peek(2)[1]
+            if bool(second & 0x80) != self._require_masked:
+                return True
+            code, length = second & 0x7F, None
         else:
-            payload_len = len_code
-        total = header_size + payload_len
-        return total if buffered >= total else None
+            start, code, length = 0, h.length, self._frame_length
+        if length is None:
+            length = code
+            if code >= 126:
+                field = start
+                start += 2 if code == 126 else 8
+                if buffered < start:
+                    return False
+                length = int.from_bytes(reader.peek(start)[field:], 'big')
+        return (length > self._max_frame_payload
+                or buffered >= start + length + 4 * self._require_masked)
 
-    async def service_available_control_frames(self) -> bool:
-        """Non-blocking control-frame processing from buffered bytes.
-
-        Answers PINGs and echoes CLOSE that arrived while the handler was
-        doing something other than ``receive()`` (send-time servicing) or
-        after it went quiet (the idle watchdog).  Reads only complete frames
-        or headers sufficient to reject them. It never blocks or steals the wire
-        from an inline ``receive()`` (guarded by ``_reading`` / ``_servicing``). A
-        data frame stops the loop without being consumed — the app or a
-        reader owns it.  Returns True if any frame was serviced.
-        """
-        if (self._servicing or self._reading or self._read_finished
-                or self._event_queue is not None or self._frame is not None):
-            # A reader task owns the wire when ``_event_queue`` is set — it
-            # services control frames itself; the watchdog must not race it.
-            # With ``_frame`` set the next octets are payload.
-            return False
-        if not self._reader.has_buffered():
-            return False
-        self._servicing = True
+    async def _catch_up(self) -> None:
+        """Read what arrived while the app does not read."""
+        if self._reading:
+            return
+        self._reading = True
         try:
-            serviced = False
-            while (not self._read_finished and not self._reading
-                   and self._reader.has_buffered()):
-                head = self._reader.peek(2)
-                if (head[0] & 0x0F) not in _WS_CONTROL_OPS:
-                    break                     # data frame — owned by app/reader
-                if self._frame_bytes_needed(head) is None:
-                    break
+            while self._can_read_ahead():
                 self._read_finished = await self._drive_once()
-                serviced = True
-            return serviced
         finally:
-            self._servicing = False
+            self._reading = False
+            if self._turn is not None:
+                self._pass_turn()
 
-    def _on_idle_tick(self) -> None:
-        """Watchdog callback: the connection has been quiet for a tick.
+    def opened(self) -> None:
+        """The handshake is complete: from here on frames are read also while
+        the app does not read."""
+        if self._ws_queue_depth and self._event_queue is None:
+            self._start_reader()
+        self._watchdog = Deadline(self._on_tick)
+        self._watchdog.arm(_deadline.TICK_S)
 
-        Runs from the scanner's timer context — cheap checks only, then a task
-        for any actual work.  Only a pure inline connection needs the servicing
-        help; a reader that owns the wire does it itself.
+    def _start_reader(self) -> None:
+        self._event_queue = asyncio.Queue(self._ws_queue_depth)
+        self._reader_task = asyncio.create_task(self._read_loop())
 
-        Liveness runs **first and unconditionally**, because it asks a different
-        question: servicing is about a connection whose handler has gone quiet,
-        liveness about one whose *peer* has.  A reader parked on the wire is the
-        normal shape of a silent peer, so the guards below would exempt exactly
-        the case the probe exists for.
-        """
-        self._check_liveness()
-        if self._read_finished or self._reading or self._closed:
-            return
-        if self._event_queue is not None:
-            return
-        if self._deferred_pending:
-            self.start_deferred_reader()
-        elif self._reader.has_buffered() and self.has_control_frames_buffered():
-            asyncio.get_running_loop().create_task(
-                self.service_available_control_frames())
+    def _on_tick(self) -> None:
+        self._watchdog.arm(_deadline.TICK_S)
+        reader, queue = self._reader, self._event_queue
+        now = asyncio.get_running_loop().time()
+        over = self.terminal_code is not None or reader.ended
+        heard = (over, self._inbound_seq, reader.buffered_len(),
+                 len(self._pending) if queue is None else queue.qsize())
+        if heard != self._heard:
+            self._heard, self._heard_at, self._probe_sent_at = heard, now, None
+        elif over:
+            if self._on_overdue is not None and now - self._heard_at >= self._leave_timeout:
+                self._heard_at = now
+                self._on_overdue()
+        elif (0 < self._ws_idle_timeout <= now - self._heard_at
+              and not reader.full):     # else its silence is this side's doing
+            self._check_liveness(now)
+        if queue is None and not self._reading and self._can_read_ahead():
+            self._reader_task = asyncio.create_task(self._catch_up())
 
-    def _check_liveness(self) -> None:
-        """Ask a silent peer whether it is there; close it if it is not.
-
-        One clock read per idle connection per scanner tick, and none on the
-        receive path: ``_inbound_seq`` moving is what "activity" means, and
-        this is the only place it is turned into a time.
-        """
-        if self._ws_idle_timeout <= 0 or self._closed or self._read_finished:
-            return
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        if self._inbound_seq != self._seq_at_last_check:
-            # Frames arrived since the last tick; the read path has already
-            # cleared any outstanding probe.
-            self._seq_at_last_check = self._inbound_seq
-            self._last_inbound_at = now
-            return
-        if self._last_inbound_at == 0.0:
-            # First quiet tick: the clock starts here rather than at
-            # construction, so a connection that was busy before the watchdog
-            # armed is not judged on time it never spent idle.
-            self._last_inbound_at = now
-            return
-        if self._probe_sent_at is not None:
-            if now - self._probe_sent_at >= self._ws_pong_timeout:
-                loop.create_task(self._end_for_unresponsive_peer())
-            return
-        if now - self._last_inbound_at >= self._ws_idle_timeout:
+    def _check_liveness(self, now: float) -> None:
+        """Ask a silent peer whether it is there; close it if it is not."""
+        if self._probe_sent_at is None:
             self._probe_sent_at = now
-            loop.create_task(self._probe_peer())
+            asyncio.create_task(self._probe_peer())
+        elif now - self._probe_sent_at >= self._ws_pong_timeout:
+            asyncio.create_task(self._end_for_unresponsive_peer())
 
     async def _probe_peer(self) -> None:
         """RFC 6455 §5.5.2 — ask whether the peer is still responsive.
 
-        §5.5.3 obliges a PONG in reply, but any inbound frame clears the
+        §5.5.3 obliges a PONG in reply, but anything that arrives clears the
         probe: a peer that is talking to us is alive, and requiring the
         specific answer would close a connection that is merely busy.
         """
@@ -1684,85 +1592,27 @@ class WebSocketRecipient(OneReader, BaseRecipient):
 
     async def _end_for_unresponsive_peer(self) -> None:
         """Close an unanswered liveness probe with Going Away (1001).
+
+        *on_end* closes the connection, which ends the wait of whoever reads.
         """
-        if self._closed or self._read_finished:
+        if self.terminal_code is not None:
             return
         logger.info('WebSocket peer did not answer the liveness PING in '
                     '%.1fs — closing 1001', self._ws_pong_timeout)
+        self._end(WSCloseCode.GOING_AWAY)
         await self._send_close(WSCloseCode.GOING_AWAY)
-        self.disarm_watchdog()
-        await self._close_channel(WSCloseCode.GOING_AWAY)
-
-    def has_buffered(self) -> bool:
-        """True when inbound bytes are already buffered (a read won't block).
-
-        The actor's send-time servicing probes this so it skips the servicing
-        call entirely on the common empty-buffer path.
-        """
-        return self._reader.has_buffered()
-
-    def has_control_frames_buffered(self) -> bool:
-        """True when a control frame leads the inbound buffer.
-
-        Data frames belong to the app/reader, so skip the servicing coroutine.
-        Observing a control frame also activates the watchdog work.
-        """
-        if self._reader.buffered_len() < 2:
-            return False
-        is_ctrl = (self._reader.peek(2)[0] & 0x0F) in _WS_CONTROL_OPS
-        if is_ctrl:
-            self._saw_control_frame = True
-        return is_ctrl
-
-    def send_touch(self) -> None:
-        """Mark send activity for the idle watchdog.
-
-        Does nothing until control frames matter or a listener needs the
-        deferred reader; ``touch()`` re-arms a missing watchdog, so a send
-        before the connect receive is still safe.  There is deliberately no
-        send-time servicing fast path — the watchdog alone bounds PONG latency
-        to ~one scanner tick, which is the documented contract.
-        """
-        if self._deferred_pending or self._saw_control_frame:
-            self.touch()
-
-    def _ensure_watchdog(self) -> None:
-        if self._watchdog is None:
-            self._watchdog = Deadline(self._on_watchdog)
-
-    def _on_watchdog(self) -> None:
-        """Quiet for a tick: service deferred work, and keep watching."""
-        self._watchdog.arm(_deadline.TICK_S)
-        self._on_idle_tick()
-
-    def _ensure_watchdog_armed(self) -> None:
-        """Create + register the watchdog once (requires a running loop).
-
-        Arming must not depend on a touch: the zero-listener echo never touches,
-        yet an idle connection with a buffered control frame must still be
-        serviced.
-        """
-        if self._watchdog is None:
-            self._ensure_watchdog()
-            self._watchdog.arm(_deadline.TICK_S)
-
-    def touch(self) -> None:
-        """Mark connection activity (receive or send) for the idle watchdog."""
-        self._ensure_watchdog()
-        self._watchdog.arm(_deadline.TICK_S)
-
-    def disarm_watchdog(self) -> None:
-        if self._watchdog is not None:
-            self._watchdog.disarm()
+        if self._on_end is not None:
+            await self._on_end()
 
     async def shutdown(self, *, close_code: int | None = None) -> None:
-        """Disarm the watchdog and cancel the read loop, waiting up to 5 seconds.
+        """Stop the watchdog and the read loop, waiting up to 5 seconds, and
+        end the session.
 
         Safe to call repeatedly or before reading starts; never joins itself.
         The caller closes the transport even if the reader does not stop.
         """
-        self._closed = True
-        self.disarm_watchdog()
+        if self._watchdog is not None:
+            self._watchdog.disarm()
         task = self._reader_task
         self._reader_task = None
         if (task is not None and task is not asyncio.current_task()
@@ -1784,23 +1634,13 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                     task.result()
                 except asyncio.CancelledError:
                     pass  # Expected: the task was cancelled intentionally.
-        # Both refer back: the watchdog to this recipient, on_message to its actor.
-        self.disarm_watchdog()
-        self._watchdog = self._on_message = None
-        if close_code is not None and self._terminal_code is None and not self._read_finished:
-            self._terminal_code = close_code
-            await self._send_close(close_code)
-
-    def _mark_connect_sent(self) -> None:
-        """Claim the handshake read and arm timers once, shared by both channels.
-        """
-        self._connect_sent = True
-        self._ensure_watchdog_armed()
-        self._ensure_reader_started()
-
-    def _refresh_listeners(self) -> None:
-        ra = self._read_ahead_needed
-        self._listeners = (ra is None) or ra()
+        # Each refers back, to this recipient or to its actor.
+        self._watchdog = self._on_message = self._on_end = self._on_overdue = None
+        if self.terminal_code is None:
+            self.terminal_code = close_code or WSCloseCode.ABNORMAL
+            if close_code is not None and not self._read_finished:
+                await self._send_close(close_code)
+        self._deliver_end()
 
     async def _next_item(self):
         """Pop the next thing the read side produced, or ``_WS_CLOSED``.
@@ -1809,17 +1649,15 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         ``bytes``), an exception to re-raise app-side, or the close marker.
         Everything above this is encoding; everything below it is the wire.
         """
-        if self._deferred_pending or self._saw_control_frame:
-            self.touch()
-        self._ensure_reader_started()
         if self._terminal_delivered:
             return _WS_CLOSED
+        if self._ws_queue_depth:
+            if self._event_queue is None:
+                self._start_reader()
+            return await self._event_queue.get()
+        # Only one reader may own the wire across awaits.
         while self._reading:
             await self._next_turn()
-        if self._event_queue is not None:
-            return await self._event_queue.get()
-        # Only one reader may own the wire across awaits. Inline mode services control
-        # frames at the application read cadence.
         self._reading = True
         try:
             while not self._pending and not self._read_finished:
@@ -1850,14 +1688,13 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         gave up mid-handshake raises [`WebSocketDisconnect`][], the same
         signal [`next_message`][] gives.
         """
-        self._refresh_listeners()
         if not self._connect_sent:
-            self._mark_connect_sent()
+            self._connect_sent = True
             return
         # Already consumed — the caller is re-entering; surface the terminal
         # state rather than silently eating the client's first message.
         if self._terminal_delivered or self._read_finished:
-            raise _ws_disconnect(self._terminal_code)
+            raise _ws_disconnect(self.terminal_code)
 
     async def next_message(self) -> str | bytes:
         """The next complete application message: ``str`` text, ``bytes`` binary.
@@ -1871,13 +1708,12 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         closes, carrying the RFC 6455 §7.4 status code, and re-raises a
         [`ProtocolError`][] the read side recorded.
         """
-        self._refresh_listeners()
         if not self._connect_sent:
-            self._mark_connect_sent()
+            self._connect_sent = True
         item = await self._next_item()
         if item is _WS_CLOSED:
             self._deliver_end()
-            raise _ws_disconnect(self._terminal_code)
+            raise _ws_disconnect(self.terminal_code)
         if isinstance(item, Exception):
             self._deliver_end()
             raise item
@@ -1890,15 +1726,14 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         wants that encoding — a raw ``(conn, receive, send)`` handler, or an
         external host.  The object form is [`next_message`][].
         """
-        self._refresh_listeners()
         if not self._connect_sent:
-            self._mark_connect_sent()
+            self._connect_sent = True
             return {'type': ASGIEvent.WS_CONNECT}
         item = await self._next_item()
         if item is _WS_CLOSED:
             self._deliver_end()
             return {'type': ASGIEvent.WS_DISCONNECT,
-                    'code': self._terminal_code or WSCloseCode.ABNORMAL}
+                    'code': self.terminal_code or WSCloseCode.ABNORMAL}
         if isinstance(item, Exception):
             self._deliver_end()
             raise item
@@ -1947,7 +1782,10 @@ class RecipientFactory:
                   ws_queue_depth: int = _WS_READ_INLINE,
                   decompressor=None,
                   on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
-                  read_ahead_needed: Callable[[], bool] | None = None) -> WebSocketRecipient:
+                  has_listeners: Callable[[], bool] | None = None,
+                  on_end: Callable[[], Awaitable[None]] | None = None,
+                  on_overdue: Callable[[], None] | None = None,
+                  leave_timeout: float = 0.0) -> WebSocketRecipient:
         if not isinstance(writer, AbstractWriter):
             writer = AsyncioWriter(writer)
         # The liveness probe is read here, not in the recipient: this factory is
@@ -1956,8 +1794,8 @@ class RecipientFactory:
         _cfg = get_settings()
         return WebSocketRecipient(reader, writer, dispatcher=dispatcher, conn=conn,
                                   ws_queue_depth=ws_queue_depth,
-                                  decompressor=decompressor,
-                                  on_message=on_message,
-                                  read_ahead_needed=read_ahead_needed,
+                                  decompressor=decompressor, on_message=on_message,
+                                  has_listeners=has_listeners, on_end=on_end,
+                                  on_overdue=on_overdue, leave_timeout=leave_timeout,
                                   ws_idle_timeout=_cfg.ws_idle_timeout,
                                   ws_pong_timeout=_cfg.ws_pong_timeout)

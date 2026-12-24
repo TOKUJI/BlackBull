@@ -78,6 +78,10 @@ def make_app() -> BlackBull:
         while (await receive())['type'] != 'websocket.disconnect':
             pass
 
+    @app.route(path='/ws-hold', scheme=Scheme.websocket)
+    async def ws_hold(conn, receive, send):
+        await asyncio.sleep(2)
+
     return app
 
 

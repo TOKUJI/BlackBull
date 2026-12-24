@@ -1,6 +1,9 @@
 """Owns WebSocket handshake decisions and the frame loop."""
 import asyncio
+import contextlib
+import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 
 from ..actor import Actor, Message
 from ..native import NativeResponse, NativeWSMessage, report_dict, warns_app_dicts
@@ -8,10 +11,13 @@ from ..connection import Connection
 from ..event_aggregator import EventAggregator
 from ..asgi import (ASGIEvent, WebSocketAcceptEvent, WebSocketCloseEvent,
                     WebSocketSendEvent)
+from ..env import get_settings
+from .cap_log import log_cap_hit
 from .conn_id import new_connection_id
 from .constants import WSCloseCode
 from ..headers import _MinimalResponseHeaders, _as_response_fields
-from ..request import ClientDisconnected
+from ..request import ClientDisconnected, client_gone
+from .deadline import Deadline
 from .permessage_deflate import (
     DeflateParams, InboundDecompressor, OutboundCompressor,
 )
@@ -19,8 +25,12 @@ from .recipient import AbstractReader, RecipientFactory, _WS_READ_INLINE
 from .drain import Drain
 from .sender import AbstractWriter, SenderFactory
 
+logger = logging.getLogger(__name__)
 
 _DISCONNECT_HOOK_TIMEOUT = 5.0
+#: How long a handler may go on after its client left, while it takes no message
+#: that came before; BB_REQUEST_TIMEOUT replaces it when set.
+LEAVE_S = 10.0
 
 #: RFC 6455 §4.4: the version a refused handshake names.
 WS_VERSION = (b'sec-websocket-version', b'13')
@@ -88,6 +98,11 @@ class WebSocketActor(Actor):
         self._app = app
         self._warn_dicts = warns_app_dicts(app)
         self._aggregator = aggregator
+        #: The task that runs the app, while it does.
+        self._task: asyncio.Task | None = None
+        self._overdue = False
+        self._request_timeout = get_settings().request_timeout
+        self._answer_due: Deadline | None = None
         self._http_send = http_send
         self._abort_denial = abort_denial
         self._accepted = False
@@ -121,8 +136,11 @@ class WebSocketActor(Actor):
             conn=conn,
             ws_queue_depth=ws_queue_depth,
             decompressor=decompressor,
-            on_message=self._emit_websocket_message,
-            read_ahead_needed=self._aggregator.has_websocket_message_listeners,
+            on_message=partial(aggregator.on_websocket_message, conn),
+            has_listeners=aggregator.has_websocket_message_listeners,
+            on_end=self._on_end,
+            on_overdue=self._cancel_overdue,
+            leave_timeout=self._request_timeout or LEAVE_S,
         )
         self._ws_send = SenderFactory.websocket(writer, compressor=compressor)
 
@@ -130,15 +148,27 @@ class WebSocketActor(Actor):
     def _disconnect_code(self) -> int:
         return self._ws_receive.terminal_code or WSCloseCode.ABNORMAL
 
-    async def _emit_websocket_message(self, message: str | bytes) -> None:
-        """Emit at recipient read time, before the handler consumes the message.
+    async def _on_end(self) -> None:
+        if self._accepted:      # else the handshake is still to be refused
+            await self._close()
 
-        Re-check listeners for each message so registration after connection setup
-        still takes effect.
-        """
-        if not self._aggregator.has_websocket_message_listeners():
+    async def _close(self) -> None:
+        self._reader.peer_sending = not self._ws_receive.close_received
+        await self._writer.close()
+
+    def _cancel_overdue(self) -> None:
+        """End a handler that does not: its client left, or it never answered."""
+        if self._task is None or self._ws_send.close_sent or self._denied:
             return
-        await self._aggregator.on_websocket_message(self._conn, message)
+        if self._accepted:
+            logger.warning('cancelled the WebSocket handler on %s, which went on '
+                           'after its client left', self._conn.path)
+        else:
+            log_cap_hit('request_timeout', requested=self._request_timeout,
+                        limit=self._request_timeout, scope_path=self._conn.path,
+                        protocol='ws')
+        self._overdue = True
+        self._task.cancel()
 
     async def run(self, drain: Drain | None = None) -> None:
         retiring = sending = False
@@ -172,16 +202,28 @@ class WebSocketActor(Actor):
         try:
             if drain is not None and drain.requested:
                 return
+            status = 403
+            self._task = asyncio.current_task()
+            if self._request_timeout > 0:
+                self._answer_due = Deadline(self._cancel_overdue)
+                self._answer_due.arm(self._request_timeout)
             try:
                 await self._app(self._conn, self._ws_receive, app_send)
                 if self.denial_status is not None and not self._denied:
                     raise RuntimeError('WebSocket application left the HTTP denial incomplete')
             except ClientDisconnected:
                 return
+            except asyncio.CancelledError:
+                if not self._overdue or self._task.uncancel():
+                    raise
+                status = 408
             except Exception as exc:
                 await self._aggregator.on_error(self._conn, exc)
+            finally:
+                self._task = None
+                self._answered()
             if not self._accepted:
-                await self._refuse_unanswered()
+                await self._refuse_unanswered(status)
         finally:
             if retire is not None:
                 drain.unregister(retire)
@@ -203,14 +245,18 @@ class WebSocketActor(Actor):
                         if self.denial_status is not None and self._abort_denial:
                             await self._abort_denial()
                         else:
-                            self._reader.peer_sending = not self._ws_receive.close_received
-                            await self._writer.close()
+                            await self._close()
 
-    async def _refuse_unanswered(self) -> None:
+    def _answered(self) -> None:
+        if self._answer_due is not None:
+            self._answer_due.disarm()
+            self._answer_due = None         # it refers back to this actor
+
+    async def _refuse_unanswered(self, status: int = 403) -> None:
         if self._http_send is None or self._accepted or self.denial_status is not None:
             return
         try:
-            await self._send_denial(NativeResponse.complete(403, [], b''))
+            await self._send_denial(NativeResponse.complete(status, [], b''))
         except ClientDisconnected:
             return
 
@@ -246,7 +292,11 @@ class WebSocketActor(Actor):
         else:
             await self._send_denial(event)
             return
-        if is_accept:
+        is_close = kind in (NativeWSMessage.CLOSE, ASGIEvent.WS_CLOSE)
+        if self._ws_receive.terminal_code is not None:
+            if not is_close:
+                raise client_gone('the WebSocket is over')
+        elif is_accept:
             if self._accepted:
                 raise RuntimeError('WebSocket already accepted')
             if self.denial_status is not None:
@@ -270,6 +320,8 @@ class WebSocketActor(Actor):
             if send_101:
                 offered = offered or self._listed_offer()
                 await send_101(offered, app_headers)
+            self._answered()
+            self._ws_receive.opened()
             if not self._conn.connection_id:
                 # Normally set by the HTTP actor's upgrade path from the
                 # accept-time id; mint one only for direct test drives.
@@ -278,13 +330,15 @@ class WebSocketActor(Actor):
         elif not self._accepted and self._http_send is not None:
             if self.denial_status is not None:
                 raise RuntimeError('WebSocket message after HTTP denial')
-            if kind in (NativeWSMessage.CLOSE, ASGIEvent.WS_CLOSE):
+            if is_close:
                 await self._refuse_unanswered()
                 return
             raise RuntimeError('WebSocket send before acceptance')
+        elif is_close:
+            with contextlib.suppress(ClientDisconnected):
+                await self._ws_send(event)
         else:
             await self._ws_send(event)
-        self._ws_receive.send_touch()
 
     def _listed_offer(self) -> str | None:
         """The first subprotocol the client offered that the app lists in

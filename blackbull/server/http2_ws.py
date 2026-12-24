@@ -4,8 +4,8 @@ factory and flow control; do not create another HPACK context.
 import asyncio
 from typing import Awaitable, Callable
 
-from .recipient import AbstractReader, IncompleteReadError
-from .sender import AbstractWriter
+from .recipient import AbstractReader, IncompleteReadError, OneReader
+from .sender import AbstractWriter, FlowControlStalled
 from ..native import NativeResponse
 from ..request import ClientDisconnected
 from ..protocol.frame_types import Data, ErrorCodes
@@ -45,8 +45,17 @@ class HTTP2StreamReader(AbstractReader):
 
     @property
     def ended(self) -> bool:
-        """No more data will arrive: END_STREAM or a disconnect was seen."""
         return self._eof
+
+    @property
+    def full(self) -> bool:
+        return self._uncredited + 8 > self._budget      # no room for a PONG
+
+    def buffered_len(self) -> int:
+        return len(self._buf)
+
+    def peek(self, n: int) -> bytes:
+        return bytes(self._buf[:n])
 
     def put_disconnect(self, *, peer: bool = False) -> None:
         self._eof = True
@@ -92,19 +101,22 @@ class HTTP2StreamReader(AbstractReader):
             await self._credit(n)
 
 
-class HTTP2WSWriter(AbstractWriter):
+class HTTP2WSWriter(OneReader, AbstractWriter):
     """AbstractWriter that sends WebSocket frame bytes as HTTP/2 DATA frames.
 
     Delegates to an HTTP2Sender so HTTP/2 flow control (RFC 7540 §6.9) is
     honoured transparently. close() sends an empty DATA+END_STREAM to signal
-    orderly HTTP/2 stream termination (RFC 8441 §5).
+    orderly HTTP/2 stream termination (RFC 8441 §5), and ends *reader*.
+
+    A write waits for the one underway: a PONG must not split a message.
     """
 
     #: A write waits for flow-control credit between DATA frames.
     waits_mid_write = True
 
-    def __init__(self, stream_sender) -> None:
+    def __init__(self, stream_sender, reader: HTTP2StreamReader | None = None) -> None:
         self._sender = stream_sender
+        self._reader = reader
         self._ended: bool = False
 
     async def write(self, data: bytes) -> None:
@@ -112,10 +124,17 @@ class HTTP2WSWriter(AbstractWriter):
         # StaticFiles and CORS.  The header arm went out with the RFC 8441
         # handshake, so these carry a body arm only; ``more_body`` keeps
         # END_STREAM withheld and the session open.
+        while self._reading:
+            await self._next_turn()
+        self._reading = True
         try:
             await self._sender(NativeResponse(body=data, more_body=True))
-        except ClientDisconnected:
-            pass  # dropped, as WebSocketSender drops writes to a gone peer
+        except (ClientDisconnected, FlowControlStalled):
+            self.peer_gone = True
+        finally:
+            self._reading = False
+            if self._turn is not None:
+                self._pass_turn()
 
     async def close(self) -> None:
         if not self._ended:
@@ -124,6 +143,8 @@ class HTTP2WSWriter(AbstractWriter):
                 await self._sender(NativeResponse(body=b'', more_body=False))
             except ClientDisconnected:
                 pass  # no stream end to send to a gone peer
+            if self._reader is not None:
+                self._reader.put_disconnect()
 
     async def send_denial(self, event: NativeResponse) -> None:
         await self._sender(event)

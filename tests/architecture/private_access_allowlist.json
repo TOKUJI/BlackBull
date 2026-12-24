@@ -21,7 +21,6 @@
  "architecture/test_startup_resource_rollback.py": 46,
  "architecture/test_stateful_single_owner.py": 9,
  "architecture/test_websocket_actor.py": 11,
- "architecture/test_websocket_deferred_reader.py": 38,
  "conformance/grpc/bbinterop_pb2.py": 8,
  "conformance/grpc/test_grpc_advanced_security.py": 1,
  "conformance/grpc/test_grpc_compression.py": 4,
@@ -179,11 +178,10 @@
  "unit/test_testclient.py": 6,
  "unit/test_unix_accept_queue_warning.py": 9,
  "unit/test_warmup.py": 1,
- "unit/test_websocket_actor_lifecycle.py": 16,
+ "unit/test_websocket_actor_lifecycle.py": 11,
  "unit/test_websocket_injection.py": 3,
  "unit/test_websocket_object.py": 6,
- "unit/test_websocket_protocol.py": 14,
+ "unit/test_websocket_protocol.py": 10,
  "unit/test_write_many_gate.py": 13,
- "unit/test_ws_liveness_probe.py": 27,
  "unit/test_ws_native_receive_channel.py": 6
 }

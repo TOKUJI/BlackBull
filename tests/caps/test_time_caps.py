@@ -13,7 +13,7 @@ from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame
 from tests.harness import peer, read_h2_frame, served
 
 from ._drive import (_WS_GUID, _h2_answer, client_h2, client_http1, h2, h2_request, h2_response, head,
-                     http1, http1_seen, make_app)
+                     http1, http1_seen, make_app, WS_UPGRADE)
 from ._table import Row, check, check_under, table
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(30)]
@@ -158,6 +158,9 @@ ROWS = [
     Row('request_timeout', 'http2', 'RST_STREAM CANCEL', setting='request_timeout',
         documented='RST_STREAM(CANCEL)', env={'BB_REQUEST_TIMEOUT': '0.2', 'BB_BODY_TIMEOUT': '0.05'},
         provoke=_h2_request_deadline_during_handler_and_body),
+    Row('request_timeout', 'ws', '408', setting='request_timeout',
+        env={'BB_REQUEST_TIMEOUT': '0.2'},
+        provoke=lambda: http1(WS_UPGRADE.replace(b'/ws', b'/ws-hold'))),
     Row('write_timeout', 'transport', 'truncated', setting='write_timeout',
         documented='socket drain', env={'BB_WRITE_TIMEOUT': '0.2'},
         provoke=_unread_response, under=lambda: http1(head()), under_answer='200'),

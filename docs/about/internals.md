@@ -194,6 +194,10 @@ read fails, every later one fails the same way and the connection is not
 reused. Before each `await`, a read keeps what it took from the transport where
 the next read finds it, because an application may cancel it there; a timeout
 ends the read that waits, not the connection's task.
+
+A WebSocket ends once: `WebSocketRecipient.terminal_code` is set, every wait
+of the application ends, and nothing more is sent. While no task reads, a tick
+reads only frames that have arrived whole, so it never waits on the wire.
 Read `blackbull/server/recipient.py` and `blackbull/connection.py`.
 
 ## Keep-alive drain invariant

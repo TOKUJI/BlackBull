@@ -318,7 +318,7 @@ record on `blackbull.caps` when it fires.  Coverage:
 | `BB_BODY_TIMEOUT` | HTTP/1.1 body bytes didn't arrive in time; HTTP/2 uses its request deadline and body rate/size bounds |
 | `BB_MAX_BODY_SIZE` | request body over the total cap (H/1.1 + H/2; `requested` is the declared length at head time, the running total mid-stream) |
 | `BB_MIN_BODY_RATE` | body delivered below the minimum rate past the grace period — `requested` is the observed rate in bytes/second |
-| `BB_REQUEST_TIMEOUT` | handler exceeded its request budget (HTTP/1.1 + HTTP/2) |
+| `BB_REQUEST_TIMEOUT` | handler exceeded its request budget (HTTP/1.1 + HTTP/2), or did not answer a WebSocket handshake within it |
 | `BB_WRITE_TIMEOUT` | a drain, or a close with output left, stalled (slow-read peer) |
 | `BB_WS_MAX_FRAME_PAYLOAD` | WebSocket frame declared length exceeded |
 | `BB_WS_MAX_MESSAGE_SIZE` | WebSocket message over the total cap post-reassembly / post-inflation — `requested` is the size reached when the bound tripped, never the size the message would have become |

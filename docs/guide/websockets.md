@@ -35,7 +35,7 @@ no sentinel event to test for, and no `try`/`except` around it.
 | `await ws.accept(subprotocol=None, headers=None)` | Completes the handshake. *headers* are extra response fields, in order and with duplicates kept. |
 | `await ws.close(code=1000, reason=None)` | Closes. Before `accept()`, it rejects the handshake with HTTP 403. Idempotent. |
 | `await ws.reject(response)` | Rejects a pending handshake with a complete `Response` and a 3xx–5xx status. |
-| `await ws.send_text(str)` / `send_bytes(bytes)` | Sends one complete message. |
+| `await ws.send_text(str)` / `send_bytes(bytes)` | Sends one complete message.  Raises `WebSocketDisconnect` once the client has left. |
 | `await ws.send_json(obj, binary=False)` | Serialises and sends. |
 | `await ws.send(str \| bytes)` | Picks text or binary from the Python type. |
 | `await ws.receive()` | One message: `str` for text, `bytes` for binary.  Raises `WebSocketDisconnect` when the peer closes. |
@@ -185,6 +185,30 @@ async def audited(ws: WebSocket):
     except WebSocketDisconnect as exc:
         logger.info('closed: %s %s', exc.code, exc.reason)
 ```
+
+### When the client leaves
+
+`receive()` and the sends raise `WebSocketDisconnect`, with code 1006 if the
+client went without a CLOSE.  Leaving the handler by that exception is an
+ordinary end, not an error, so a handler that only sends needs no check:
+
+```python
+@app.route(path='/ticker', scheme=Scheme.websocket)
+async def ticker(ws: WebSocket):
+    await ws.accept()
+    while True:
+        await ws.send_json(latest())
+        await asyncio.sleep(1)
+```
+
+Messages that came before the end can still be received.  A handler that
+does neither can look at `ws.client_disconnected`; 10 seconds after the
+client left, or after the last message taken since, it is cancelled with a
+warning in the log.  `BB_REQUEST_TIMEOUT`, when set, replaces the 10 seconds.
+A handler that called `close()` itself may go on.
+
+`BB_REQUEST_TIMEOUT` also bounds the time to accept or refuse a handshake,
+which is then answered 408.  It does not end an open WebSocket.
 
 ## The raw event form (deprecated)
 
@@ -435,21 +459,19 @@ connection reads.  It defaults to `0`.
 **`0` — inline (default).**  Frames are read in your handler's own
 task, when it calls `receive()`.  There is no background reader task
 and no per-message queue, which is what makes a WebSocket message cost
-the same event-loop work as an HTTP/1.1 request.  Control frames are
-still handled for you — a `ping` is answered and a `close` echoed per
-RFC 6455 §5.5 — at the point your handler drives the next read.
-RFC 6455 §5.5.2 explicitly permits a delayed `pong`.
+the same event-loop work as an HTTP/1.1 request.  While the handler does
+something else, the frames that arrive are read every
+`BB_DEADLINE_TICK_MS` (300 ms): a `ping` is answered, a `close` ends the
+session, and messages wait for `receive()`.  Once 256 messages or 64 KiB
+wait, nothing more is read until the handler takes one.
 
 **`N > 0` — read-ahead.**  A background task reads *ahead* of your
 handler into a queue of depth `N`.  This costs an extra event-loop
-round-trip per message and buys two things: control frames are
-serviced even while your handler is busy between `receive()` calls,
-and up to `N` messages buffer when the client outruns you.  When the
-queue fills, the read loop blocks rather than buffering without bound.
+round-trip per message; in return a `ping` is answered at once even
+while your handler is busy, unless the queue is full.  When it is, the
+read loop blocks rather than buffering without bound.
 
-Choose read-ahead when a handler does slow work between reads and you
-need keepalive `ping`s answered during it.  A handler that loops
-tightly on `receive()` — the common shape — wants the default.
+Choose read-ahead when 300 ms is too long to wait for a `pong`.
 
 ### The server asks whether a silent peer is still there
 
@@ -482,19 +504,8 @@ BlackBull terminates the connection itself.  Both numbers match HTTP/2's
 `BB_H2_IDLE_TIMEOUT` / `BB_H2_PING_TIMEOUT` because the question is the
 same one.
 
-!!! note "`websocket_message` and the deferred reader"
-
-    The [`websocket_message`](events.md) event fires when the *server*
-    reads a message, not when your handler consumes it, so a handler
-    that never calls `receive()` still produces events.
-
-    Registering a listener does **not** switch read-ahead on at depth
-    `0`.  A handler that consumes is already reading, so it keeps the
-    inline path and pays nothing extra; the reader is only marked
-    *deferred*.  If the handler then goes quiet, the idle watchdog
-    starts the deferred reader, and events keep flowing.  Either way the
-    event fires at read time — the only thing you can observe is that a
-    consuming handler no longer pays for read-ahead it never needed.
+The [`websocket_message`](events.md) event fires when the *server* reads a
+message, so a handler that never calls `receive()` still produces events.
 
 ## Next
 

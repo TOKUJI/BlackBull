@@ -49,7 +49,7 @@ ENFORCED: dict[str, set[str]] = {
     'mqtt_max_retained': {'mqtt'},
     'mqtt_max_sessions': {'mqtt'},
     'mqtt_max_subscriptions': {'mqtt'},
-    'request_timeout': {'http1', 'http2'},
+    'request_timeout': {'http1', 'http2', 'ws'},
     'socket_backlog': {'transport'},
     'stream_queue_depth': {'http2'},
     'write_timeout': {'transport', 'http2'},

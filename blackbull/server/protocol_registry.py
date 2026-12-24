@@ -218,6 +218,7 @@ class Http2Binding(ProtocolBinding):
             conn.reader, conn.writer, conn.app, conn.aggregator,
             peername=conn.peername, sockname=conn.sockname, ssl=conn.ssl,
             stream_queue_depth=conn.stream_queue_depth,
+            ws_queue_depth=conn.ws_queue_depth,
             connection_id=conn.connection_id,
         )
         if conn.drain is None:

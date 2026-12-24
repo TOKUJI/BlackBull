@@ -54,7 +54,7 @@ aggregate, count and time limits are independent; one cannot replace another.
 | HTTP/2 priority signals | 5-byte PRIORITY payload | no state recorded (PRIORITY); `SETTINGS_MAX_CONCURRENT_STREAMS` (PRIORITY_UPDATE hints) | — |
 | WebSocket frame | `BB_WS_MAX_FRAME_PAYLOAD` 64 MiB | — | — |
 | WebSocket message | per frame | `BB_WS_MAX_MESSAGE_SIZE` 16 MiB | — |
-| WebSocket connection | — | `BB_MAX_CONNECTIONS` (derived) | `BB_WS_IDLE_TIMEOUT` 300 s + `BB_WS_PONG_TIMEOUT` 30 s |
+| WebSocket connection | — | `BB_MAX_CONNECTIONS` (derived) | `BB_WS_IDLE_TIMEOUT` 300 s + `BB_WS_PONG_TIMEOUT` 30 s; 10 s for the handler to end after its client left |
 | MQTT packet | `BB_MQTT_MAX_PACKET_SIZE` 1 MiB | same, before buffering | keep-alive × 1.5 |
 | MQTT session state | `BB_MQTT_MAX_SUBSCRIPTIONS` 1000, `BB_MQTT_MAX_QUEUED_MESSAGES` 1000, 16-bit packet-identifier space | `BB_MQTT_MAX_SESSIONS` 10000 | Session Expiry Interval, swept *(see qualification 3)* |
 | MQTT retained store | — | `BB_MQTT_MAX_RETAINED` 10000 | — |
@@ -206,7 +206,7 @@ Every claim on this page is backed by a test or an external conformance suite.
 | MQTT packet, backlog and retained-store bounds | `tests/unit/test_mqtt_resource_bounds.py` |
 | MQTT session count, subscription count and expiry sweep | `tests/unit/test_mqtt_session_bounds.py` |
 | HTTP/2 time bounds, including that a responsive peer is never closed | `tests/unit/test_h2_time_bounds.py` |
-| WebSocket liveness probe, including that an answering peer is never closed | `tests/unit/test_ws_liveness_probe.py` |
+| WebSocket liveness probe, including that an answering peer is never closed | `tests/integration/test_websocket_disconnect.py` |
 | Frame-rate metering | `tests/unit/test_rate_window.py`, `tests/unit/test_frame_rate_metering.py` |
 | Derived connection cap | `tests/unit/test_max_connections_default.py` |
 | Protocol conformance | h2spec (HTTP/2 + HPACK), Autobahn (WebSocket), http11probe — see [Conformance](conformance.md) |

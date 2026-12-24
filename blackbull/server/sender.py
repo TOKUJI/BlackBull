@@ -1763,6 +1763,7 @@ class WebSocketSender(BaseSender):
     """
 
     __slots__ = ('_compressor', 'close_sent')
+    _raise_when_gone = True
 
     def __init__(self, writer: AbstractWriter, *, compressor=None):
         super().__init__(writer)
