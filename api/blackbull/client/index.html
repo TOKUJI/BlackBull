@@ -2029,6 +2029,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.ClientConnection.close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.drain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2051,17 +2062,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.ClientConnection.linger_close" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        linger_close
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.pause_reading" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2077,6 +2077,17 @@
     <span class="md-ellipsis">
       
         resume_reading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.ClientConnection.shut" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shut
       
     </span>
   </a>
@@ -5573,6 +5584,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../server/closing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    closing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../server/conn_id/" class="md-nav__link">
         
   
@@ -7171,6 +7210,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.client.ClientConnection.close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.drain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7193,17 +7243,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.client.ClientConnection.linger_close" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        linger_close
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.client.ClientConnection.pause_reading" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7219,6 +7258,17 @@
     <span class="md-ellipsis">
       
         resume_reading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.client.ClientConnection.shut" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        shut
       
     </span>
   </a>
@@ -8412,6 +8462,24 @@ always HTTP/1.1.  WebSocket is never dispatched to; name its client.</p>
 <div class="doc doc-object doc-function">
 
 
+<h4 id="blackbull.client.ClientConnection.close" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">close</span><span class="p">()</span></code>
+
+<a href="#blackbull.client.ClientConnection.close" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>End the connection, once what was written has gone out.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="blackbull.client.ClientConnection.drain" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">drain</span><span class="p">()</span></code>
 
@@ -8453,35 +8521,6 @@ input has just ended it.</p>
 <div class="doc doc-object doc-function">
 
 
-<h4 id="blackbull.client.ClientConnection.linger_close" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">linger_close</span><span class="p">(</span><span class="n">max_bytes</span><span class="o">=</span><span class="mi">65536</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">0.25</span><span class="p">)</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-async"><code>async</code></small>
-  </span>
-
-<a href="#blackbull.client.ClientConnection.linger_close" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Close after briefly discarding whatever the peer is still sending.</p>
-<p>Reads and discards up to <em>max_bytes</em> for at most <em>timeout</em> seconds,
-then closes.  A connection whose peer may still be sending
-(<code>reader.peer_sending</code>), or that wrote a response and may still have
-unread bytes — resident, or nothing arrived and no EOF — lingers once;
-otherwise its buffer and EOF decide.
-The Internals page explains why a rejection has to close this way and
-why both bounds are needed.  nginx calls it <code>lingering_close</code>.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
 <h4 id="blackbull.client.ClientConnection.pause_reading" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">pause_reading</span><span class="p">()</span></code>
 
@@ -8509,6 +8548,24 @@ why both bounds are needed.  nginx calls it <code>lingering_close</code>.</p>
     <div class="doc doc-contents ">
 
         <p>Let the transport read again, because the reader asked.  Idempotent.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.client.ClientConnection.shut" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">shut</span><span class="p">()</span></code>
+
+<a href="#blackbull.client.ClientConnection.shut" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Close the transport, which first sends what it holds.</p>
 
 
     </div>

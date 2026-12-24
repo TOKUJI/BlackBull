@@ -4698,6 +4698,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../api/blackbull/server/closing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    closing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../api/blackbull/server/conn_id/" class="md-nav__link">
         
   
@@ -6599,7 +6627,7 @@ first-hit-then-summary rate-limit model.</p>
 <tr>
 <td><code>BB_WRITE_TIMEOUT</code></td>
 <td><code>30.0</code></td>
-<td>Seconds per response socket drain, <code>sendfile</code> chunk or HTTP/2 flow-control wait. A stalled HTTP/2 stream gets <code>RST_STREAM(CANCEL)</code>. Closing has a separate budget of the same length for flushing buffered data or ending TLS. <code>0</code> disables progress deadlines and allows 8 seconds to close.</td>
+<td>Seconds per response socket drain, <code>sendfile</code> chunk or HTTP/2 flow-control wait. A stalled HTTP/2 stream gets <code>RST_STREAM(CANCEL)</code>. A closing connection is dropped once its peer takes less than 32 KiB in this time. <code>0</code> disables the deadlines, except that closing then uses 30 seconds.</td>
 </tr>
 <tr>
 <td><code>BB_KEEP_ALIVE_TIMEOUT</code></td>
