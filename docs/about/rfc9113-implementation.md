@@ -113,8 +113,10 @@ identifiers were opened.
 
 Delayed WINDOW_UPDATE can cross terminal output. Preserve that legal timing
 race; do not manufacture a failure for a completed response. Peer GOAWAY
-stops new work while permitting accepted responses to drain. Connection errors
-retire output owners and pending credit work before closing.
+stops new work, pushes included; the open streams still need credit and
+content, so read on until they end. Once nothing more is read, a write that
+waits for credit ends as if the peer were gone. Connection errors retire
+output owners and pending credit work before closing.
 
 A server shutdown must not refuse a stream the peer opened before it could see
 the GOAWAY (§6.8): announce with last stream 2^31-1 and a PING, and fix the

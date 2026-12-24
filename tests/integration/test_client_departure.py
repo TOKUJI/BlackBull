@@ -223,6 +223,80 @@ async def test_http2_reset_releases_an_asgi_listener_during_cleanup(late):
         assert await asyncio.wait_for(heard, 2) == 'http.disconnect'
 
 
+async def test_a_clients_goaway_ends_no_open_http2_stream():
+    """RFC 9113 §6.8: credit and content still count, and nothing new is opened."""
+    app, events = BlackBull(), []
+
+    @app.route(path='/', methods=['POST'])
+    async def answer(conn, receive, send):
+        body = await conn.body()
+        await send({'type': 'http.response.push', 'path': '/pushed', 'headers': []})
+        await send(body * 50_000)
+
+    for name in ('request_completed', 'request_disconnected'):
+        @app.on(name, blocking=True)
+        async def record(event, name=name):
+            events.append(name)
+
+    async with served(app) as server:
+        wire = await server.wire(alpn=['h2'])
+        await wire.send(PREFACE + frame(4, 0, 0) + headers(4, (':method', 'POST'))
+                        + frame(0, 0, 1, b'ab') + frame(7, 0, 0, bytes(8)))
+        while (await read_h2_frame(wire.reader))[0] != 7:
+            pass
+        late = Encoder().encode([(':method', 'GET'), (':scheme', 'http'), (':path', '/'),
+                                 (':authority', 'x')])
+        await wire.send(frame(1, 5, 3, late) + frame(0, 1, 1, b'cd'))
+        body, others = b'', []
+        with pytest.raises(asyncio.IncompleteReadError):        # the end of the connection
+            while True:
+                kind, flags, stream_id, payload = await read_h2_frame(wire.reader)
+                if (kind, stream_id) != (0, 1):
+                    others.append((kind, stream_id, payload[-1:]))
+                elif payload:
+                    body += payload
+                    credit = len(payload).to_bytes(4, 'big')
+                    await wire.send(frame(8, 0, 0, credit) + frame(8, 0, 1, credit))
+    assert body == b'abcd' * 50_000
+    assert (3, 3, b'\x07') in others                    # REFUSED_STREAM
+    assert 5 not in {kind for kind, *_ in others}       # no PUSH_PROMISE
+    assert events == ['request_completed']
+
+
+@pytest.mark.parametrize('how', ['close', 'half-close', 'goaway'])
+async def test_an_http2_response_that_waits_for_credit_ends_with_its_connection(how, caplog):
+    app, events = BlackBull(), []
+
+    @app.route(path='/')
+    async def big():
+        return bytes(1_000_000)
+
+    for name in ('request_completed', 'request_disconnected', 'error'):
+        @app.on(name, blocking=True)
+        async def record(event, name=name):
+            events.append(name)
+
+    with caplog.at_level(logging.WARNING):
+        async with served(app) as server:
+            wire = await server.wire(alpn=['h2'])
+            await wire.send(PREFACE + frame(4, 0, 0) + headers(5, (':method', 'GET')))
+            left = 65535
+            while left:
+                kind, _, _, payload = await read_h2_frame(wire.reader)
+                left -= len(payload) if kind == 0 else 0
+            if how == 'goaway':
+                await wire.send(frame(7, 0, 0, bytes(8)))
+            if how == 'half-close':
+                wire.half_close()
+            else:
+                await wire.aclose()
+            async with asyncio.timeout(2):
+                while not events:
+                    await asyncio.sleep(0.01)
+    assert events == ['request_disconnected']
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 @pytest.mark.parametrize('goaway', [False, True])
 async def test_http2_half_close_keeps_an_asgi_listener_waiting(goaway):
     async def foreign(scope, receive, send):

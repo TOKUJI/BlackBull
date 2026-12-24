@@ -237,8 +237,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
     #: The connection's drain; ``None`` serves without one.
     _drain = None
     _drain_announced = False
-    #: The final GOAWAY's last stream, once the drain's PING is answered.
+    #: The final GOAWAY's last stream, once the drain's PING is answered or the
+    #: peer sent its own GOAWAY.
     _drain_cutoff: int | None = None
+    _unwatch_wakeups: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -693,28 +695,26 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     def watch_drain(self, drain: Drain) -> Callable[[], None]:
         """Go away when *drain* begins, until the returned call."""
-        assert isinstance(self._reader, BufferReader)
-        reader = self._reader
         self._drain = drain
-        wakeups = None
+        drain.register(self._begin_drain)
+        return self._unwatch_drain
 
-        def begin():
-            nonlocal wakeups
-            self._wake_reader, wakeups = reader.watch_wakeups(self._check_drain)
-            self._admit = self._admit_during_drain
-            self._complete_header_block = self._complete_during_drain
-            self._retire_stream = self._retire_during_drain
-            self.on_ping = self._on_ping_during_drain
-            self._wake_reader()
+    def _begin_drain(self) -> None:
+        if self._unwatch_wakeups is not None:
+            return
+        assert isinstance(self._reader, BufferReader)
+        self._wake_reader, self._unwatch_wakeups = self._reader.watch_wakeups(self._check_drain)
+        self._admit = self._admit_during_drain
+        self._complete_header_block = self._complete_during_drain
+        self._retire_stream = self._retire_during_drain
+        self.on_ping = self._on_ping_during_drain
+        self._wake_reader()
 
-        def unwatch():
-            drain.unregister(begin)
-            if wakeups is not None:
-                del self._admit, self._complete_header_block, self._retire_stream, self.on_ping
-                wakeups()
-
-        drain.register(begin)
-        return unwatch
+    def _unwatch_drain(self) -> None:
+        self._drain.unregister(self._begin_drain)
+        if self._unwatch_wakeups is not None:
+            del self._admit, self._complete_header_block, self._retire_stream, self.on_ping
+            self._unwatch_wakeups()
 
     async def run(self) -> None:
         """HTTP/2 connection state machine — process frames until connection closes."""
@@ -758,8 +758,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     self._check_liveness()
                 try:
                     await self._frame_loop(tg)
-                    for stream_id in self._ws_stream_ids & self._senders.keys():
-                        self._senders[stream_id].end_credit()
+                    self._conn_window.ended = True
+                    for sender in self._senders.values():
+                        sender.wake_window()
                     if self._stream_tasks and self._reader is not None:
                         self._reader.watch_loss(self._on_connection_lost)
                 finally:
@@ -834,7 +835,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         await self._connection_error(ErrorCodes.NO_ERROR, 'liveness PING unanswered')
 
     async def _frame_loop(self, tg: asyncio.TaskGroup) -> None:
-        """Read frames and dispatch stream tasks until EOF or GOAWAY."""
+        """Read frames and dispatch stream tasks until the connection ends."""
         _tasks_since_yield = 0
         _yield_every = self._frame_yield_every
         # ``loop.time()``: the liveness watchdog sleeps on the loop's clock.
@@ -897,8 +898,13 @@ class HTTP2Actor(Actor, HTTP2Connection):
             elif frame_type is FrameTypes.PRIORITY_UPDATE:
                 await self.on_priority_update(frame)
             elif frame_type is FrameTypes.GOAWAY:
-                await self._on_goaway_frame(self._goaway_last_stream_id())
-                return
+                # The streams already open go on to their end (RFC 9113 §6.8).
+                if self._drain_cutoff is None:
+                    self._drain_announced = True
+                    self._drain_cutoff = self._last_peer_stream_id
+                    await self.send_frame(self.factory.goaway(self._drain_cutoff))
+                    if self._drain is not None:
+                        self._begin_drain()
 
         self._end_incomplete_requests(
             peer=getattr(self._writer, 'closed_by_server', False) is not True)
@@ -1276,8 +1282,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
     def _settings_acknowledged(self) -> None:
         self._peer_has_our_settings = True
 
-    def _end_incomplete_requests(self, *, peer: bool = False) -> None:
-        # FIN and GOAWAY leave completed requests free to receive a response.
+    def _end_incomplete_requests(self, *, peer: bool) -> None:
+        # FIN leaves completed requests free to receive a response.
         for sid, recipient in self._recipients.items():
             stream = self.root_stream.children.get(sid)
             if stream is None or stream.state not in (StreamState.HALF_CLOSED_REMOTE,
@@ -1298,10 +1304,6 @@ class HTTP2Actor(Actor, HTTP2Connection):
             sender = self._senders[stream_id]
             sender.end()
             sender.retire_stream()      # wakes a send that waits for credit
-
-    async def _on_goaway_frame(self, last_stream_id: int) -> None:
-        await self.send_frame(self.factory.goaway(last_stream_id))
-        self._end_incomplete_requests()
 
     async def _handle_h2_websocket(
         self,
@@ -1406,6 +1408,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         same ``split_path_query`` as request HEADERS, so a pushed request gets
         the identical ``path`` / ``raw_path`` / ``query_string`` contract.
         """
+        if self._drain_cutoff is not None:
+            return      # no new stream after a GOAWAY (RFC 9113 §6.8)
         if not self._peer_enable_push:
             logger.warning(
                 'HTTP2Actor: dropping http.response.push on stream %d — '

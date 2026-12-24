@@ -364,7 +364,74 @@ def test_a_stream_the_client_ends_while_a_send_waits(run):
     run(main())
 
 
+@LOOPS
+def test_a_send_cancelled_as_its_turn_comes_does_not_keep_it(run):
+    async def serve(ws):
+        await ws.receive()
+        waits = asyncio.create_task(ws.send('waits'))
+        await ws.send(bytes(200_000))
+        waits.cancel()
+        await ws.send('after')
+
+    async def main():
+        app, ends = _app(serve)
+        async with served(app) as server:
+            ws = await server.websocket(http2=True)
+            await ws.send(1, b'go')
+            assert await ws.recv() == (2, bytes(200_000))
+            assert await ws.recv() == (1, b'after')
+            assert await ends.next() is None
+
+    run(main())
+
+
+@LOOPS
+def test_a_client_that_goes_away_keeps_its_open_websocket(run):
+    async def echo(ws):
+        async for message in ws:
+            await ws.send(message)
+
+    async def main():
+        app, ends = _app(echo)
+        async with served(app) as server:
+            ws = await server.websocket(http2=True)
+            await ws.wire.send(ws.h2_frame(7, 0, 0, bytes(8)))      # GOAWAY
+            for size in (1, 40_000, 40_000):        # the last needs credit both ways
+                await asyncio.sleep(3 * TICK)
+                await ws.send(2, bytes(size))
+                assert await ws.recv() == (2, bytes(size))
+            await ws.leave('close')
+            assert (await _until(ws, CLOSE))[0][:2] == (1000).to_bytes(2, 'big')
+            async with asyncio.timeout(1):
+                await ws.wire.reader.read()             # nothing is open: the server ends
+            assert ends.codes == [1000]
+
+    run(main())
+
+
 # -- control frames while the handler does not read ---------------------------
+
+@LOOPS
+@HTTP2
+@pytest.mark.parametrize('size', [100, 4096, 100_000])
+def test_a_ping_is_answered_while_a_handler_sends_without_a_pause(run, http2, size):
+    async def flood(ws):
+        while True:
+            await ws.send(bytes(size))
+
+    async def main():
+        app, _ = _app(flood)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            for _ in range(3):
+                await ws.recv()
+                await ws.send(PING, b'hi')
+                payload, before = await _until(ws, PONG)
+                assert payload == b'hi'
+                assert all(frame == (2, bytes(size)) for frame in before)
+
+    run(main())
+
 
 @LOOPS
 @HTTP2

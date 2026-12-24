@@ -1018,10 +1018,12 @@ class ConnectionWindow:
     the actor wakes blocked senders on connection WINDOW_UPDATE.
     """
 
-    __slots__ = ('size',)
+    __slots__ = ('size', 'ended')
 
     def __init__(self, size: int = DEFAULT_INITIAL_WINDOW_SIZE) -> None:
         self.size = size
+        #: No WINDOW_UPDATE comes any more: only a write that needs one ends.
+        self.ended = False
 
 
 class HTTP2Sender(BaseSender):
@@ -1051,7 +1053,7 @@ class HTTP2Sender(BaseSender):
     __slots__ = (
         '_factory', '_stream_id', '_push_callback',
         '_conn_window', 'stream_window_size',
-        '_window_open', '_credit_ended', '_end_stream_sent',
+        '_window_open', '_end_stream_sent',
         '_flow_control_timeout',
         '_flow_control_cap',
         '_buffered_status', '_buffered_headers', '_expect_trailers',
@@ -1092,7 +1094,6 @@ class HTTP2Sender(BaseSender):
         self.stream_window_size = (DEFAULT_INITIAL_WINDOW_SIZE
                                    if initial_window is None else initial_window)
         self._window_open: asyncio.Event | None = None
-        self._credit_ended = False
         # How long the peer may take to grant flow-control credit before the
         # stream gives up.
         if flow_control_timeout is None:
@@ -1188,7 +1189,8 @@ class HTTP2Sender(BaseSender):
         """The peer went away before this response reached it, without this
         server closing the connection."""
         writer = self._writer
-        return writer.peer_gone and not writer.closed_by_server and not self.answered
+        return ((self._peer_lost or writer.peer_gone) and not writer.closed_by_server
+                and not self.answered)
 
     def retire_stream(self) -> None:
         """Stop this stream's pending and future output without closing its peer.
@@ -1376,8 +1378,8 @@ class HTTP2Sender(BaseSender):
                    self.stream_window_size <= 0):
                 if self._closed:
                     return
-                if self._credit_ended:
-                    self.end()
+                if self._conn_window.ended:
+                    self._closed = self._ended = self._peer_lost = True
                     raise client_gone(_LOST)
                 if self._window_open is None:
                     self._window_open = asyncio.Event()
@@ -1456,11 +1458,6 @@ class HTTP2Sender(BaseSender):
         """Wake any blocked _write_data() after a window credit change."""
         if self._window_open is not None:
             self._window_open.set()
-
-    def end_credit(self) -> None:
-        """No WINDOW_UPDATE comes any more: only a write that needs one ends."""
-        self._credit_ended = True
-        self.wake_window()
 
     def apply_settings(self, max_frame_size: int | None = None) -> None:
         """Apply SETTINGS parameters that do not require delta tracking."""
