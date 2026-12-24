@@ -1,10 +1,13 @@
 """Shared utilities and enumerations.
 """
+from contextvars import copy_context
 from enum import StrEnum, auto
 from http import HTTPStatus
 
 import asyncio
 import sys
+import types
+from typing import Any
 
 
 _EAGER_TASKS = sys.version_info >= (3, 12)
@@ -15,6 +18,49 @@ def create_eager_task(coro, loop=None):
     if _EAGER_TASKS:
         return asyncio.Task(coro, loop=loop, eager_start=True)
     return loop.create_task(coro)
+
+
+_FINISHED = object()
+
+
+def start_in_own_context(coro) -> Any:
+    """Run *coro*, whose result is dropped, in a copy of the current context.
+
+    It runs at once as far as its first wait.  The caller awaits the rest,
+    unless that was the end and this returns ``None``.
+    """
+    run = copy_context().run
+    steps = coro.__await__()
+    waited = run(next, steps, _FINISHED)
+    return None if waited is _FINISHED else _continue(run, steps, waited)
+
+
+@types.coroutine
+def _continue(run, steps, waited):
+    while waited is not _FINISHED:
+        thrown = None
+        try:
+            yield waited
+        except BaseException as exc:
+            thrown = [exc]
+        # Let go of both before the step: a traceback through this frame would
+        # make a reference cycle.
+        waited = None
+        # After the except block, or the step would run as that exception's handler.
+        waited = run(_throw, steps, thrown) if thrown else run(next, steps, _FINISHED)
+
+
+def _throw(steps, thrown):
+    try:
+        return steps.throw(thrown.pop())
+    except StopIteration:
+        return _FINISHED
+
+
+async def in_own_context(coro) -> None:
+    """[`start_in_own_context`][], awaited to its end."""
+    if (rest := start_in_own_context(coro)) is not None:
+        await rest
 
 
 def is_client_error(status: HTTPStatus | int) -> bool:

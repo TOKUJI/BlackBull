@@ -28,6 +28,12 @@ class ClientDisconnected(Exception):
         self.partial = partial
 
 
+def client_gone(reason: str) -> ClientDisconnected:
+    exc = ClientDisconnected()
+    exc.args = (reason,)
+    return exc
+
+
 async def read_body(receive: ReceiveChannel) -> bytes:
     """Read the complete request body from *receive*, native or ASGI.
 
@@ -46,9 +52,10 @@ async def read_body(receive: ReceiveChannel) -> bytes:
         try:
             while (chunk := await next_chunk()) is not None:
                 chunks.append(chunk)
-        except ClientDisconnected:
+        except ClientDisconnected as exc:
             # The recipient does not accumulate; the partial is ours.
-            raise ClientDisconnected(b''.join(chunks)) from None
+            exc.partial = b''.join(chunks)
+            raise
     else:
         while True:
             event = await receive()

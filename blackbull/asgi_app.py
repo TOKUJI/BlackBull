@@ -93,6 +93,10 @@ class _Exchange:
         return getattr(self._receive, 'peer_gone', False) is True
 
     @property
+    def has_body(self) -> bool | None:
+        return getattr(self._receive, 'has_body', None)
+
+    @property
     def watch_loss(self):
         return getattr(self._receive, 'watch_loss', None)
 

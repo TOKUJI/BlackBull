@@ -51,7 +51,6 @@ from .access_log import (
 )
 from ..asgi import ASGIEvent
 from ..native import NativeResponse, NativeSend, ReceiveChannel
-from .http1_actor import RequestActor
 
 logger = logging.getLogger(__name__)
 # DEBUG enablement is fixed at import.
@@ -162,7 +161,7 @@ _OPEN = StreamState.OPEN
 
 
 class StreamActor(Actor):
-    """Run one HTTP/2 request through RequestActor with a native Connection.
+    """Run one HTTP/2 request with a native Connection.
 
     Isolate unhandled failure with RST_STREAM; do not share per-stream state.
     """
@@ -191,11 +190,17 @@ class StreamActor(Actor):
         self._log_record = log_record
 
     async def run(self) -> None:
+        # Never a wrapper that captures conn: that would be a reference cycle.
+        self._conn._receive = self._receive
         try:
-            await RequestActor(
-                self._conn, self._receive, self._send,
-                self._app, self._aggregator,
-            ).run()
+            try:
+                await self._app(self._conn, self._receive, self._send)
+            except ClientDisconnected:
+                pass  # an answer found the peer gone: an ordinary close
+            except BaseException as exc:
+                if self._aggregator is not None:
+                    await self._aggregator.on_error(self._conn, exc)
+                raise
         except FlowControlStalled:
             # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
             # server fault, ended the stream (BB_WRITE_TIMEOUT, env-vars.md).
@@ -210,6 +215,8 @@ class StreamActor(Actor):
                         self._stream.stream_id, ErrorCodes.INTERNAL_ERROR)
                 )
         finally:
+            self._send.end()
+            self._receive.end()
             # ``None`` on the baseline hot path; ``_close_record`` tolerates it.
             _close_record(self._log_record)
 
@@ -965,7 +972,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 from ..protocol.frame_types import parse_priority_field
                 priority = parse_priority_field(raw.decode('ascii', errors='replace'))
             else:
-                priority = dict(_DEFAULT_PRIORITY)
+                priority = _DEFAULT_PRIORITY.copy()
         conn.extensions = _build_h2_extensions(
             stream.stream_id, priority,
             self._peer_initial_window_size, self._conn_window.size,
@@ -1134,7 +1141,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
         bound, end it.  HTTP/2 has no body-read timeout, so a drain with no
         deadline (``keep_alive_timeout`` 0) is not started."""
         limit = get_settings().keep_alive_timeout
-        if ((not limit or not await drain_body(recipient, limit))
+        # A task the request left waiting for the body would take what is drained.
+        if ((not limit or recipient.waiting
+             or not await drain_body(lambda: recipient.next_chunk(draining=True), limit))
                 and stream.state is _OPEN
                 and self.root_stream.children.get(stream.stream_id) is stream):
             await self._end_request(stream.stream_id)
@@ -1465,7 +1474,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
             type='http',
             client=tuple(_parent_client) if _parent_client else None,
             extensions=_build_h2_extensions(
-                push_stream_id, _DEFAULT_PRIORITY,
+                push_stream_id, _DEFAULT_PRIORITY.copy(),
                 self._peer_initial_window_size,
                 self._conn_window.size,
                 peer_push_permitted=False),

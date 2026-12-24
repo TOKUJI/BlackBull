@@ -562,7 +562,7 @@ def _wrap_parse_sanic(http_cls: type, app_cls: type) -> None:
 
 def _wrap_dispatch_bb(app_cls: type) -> None:
     """BlackBull F4 app-dispatch seam: bracket ``BlackBull.__call__``
-    entry→return.  Called exactly once per request by ``RequestActor.run``
+    entry→return.  Called exactly once per request by the protocol actor
     (native Connection path; ``await self._app(target, receive, send)``) after
     the parse seam and outside the actor's keep-alive loop, so it does not
     overlap parse, resp, or hlog and cannot park on ``wait_for_data()`` for

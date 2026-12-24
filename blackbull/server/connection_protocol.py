@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from .deadline import Deadline
 from .read_buffer import ReadBuffer
 from ..protocol.http1 import IncompleteReadError, ReadLimitExceeded
-from .recipient import AbstractReader
+from .recipient import AbstractReader, ReadEvicted
 
 __all__ = ('BufferReader', 'ConnectionProtocol')
 
@@ -49,7 +49,7 @@ class BufferReader(AbstractReader):
     Only one coroutine may wait for input at a time.
     """
 
-    __slots__ = ('_buf', '_proto', '_release_count', '_waiting', 'read_offer')
+    __slots__ = ('_buf', '_proto', '_release_count', 'waiting', 'read_offer')
 
     #: The connection is ending while the peer may still be sending, so the
     #: close lingers: a request body still arriving, or a retirement.
@@ -62,7 +62,7 @@ class BufferReader(AbstractReader):
         #: inferred from the protocol's rendezvous future, which is cleared on
         #: *wake* rather than on stopping waiting — an arrival in that window
         #: read as "nobody is waiting" and armed a pause the next park released.
-        self._waiting = False
+        self.waiting = False
         #: How much this reader wants the arrival that wakes it to be able to
         #: deliver, capped at the high-water mark; 0 unless it is parked.  The
         #: protocol reads it on the arrival path and never writes it.
@@ -77,7 +77,7 @@ class BufferReader(AbstractReader):
         Never while this reader is waiting: it is starved, not behind, so the
         condition backpressure exists to prevent is not the one in play.
         """
-        if not self._waiting:
+        if not self.waiting:
             self._proto.pause_reading()
 
     def _consumed(self) -> None:
@@ -118,11 +118,18 @@ class BufferReader(AbstractReader):
         proto = self._proto
         if proto.reading_paused:
             proto.resume_reading()
-        self._waiting = True
+        self.waiting = True
         try:
             await proto.wait_for_arrival()
         finally:
-            self._waiting = False
+            self.waiting = False
+
+    async def evict(self) -> None:
+        """End the wait of the task that ``waiting`` tells of with
+        [`ReadEvicted`][]; it has consumed nothing."""
+        while self.waiting:
+            self._proto.fail_wait(ReadEvicted())
+            await asyncio.sleep(0)
 
     def watch_wakeups(self, after_wait: Callable[[], Awaitable[None]]):
         """Notify a parked reader without consuming input or cancelling its read."""
@@ -609,6 +616,11 @@ class ConnectionProtocol(asyncio.BufferedProtocol):
             self._waiter = None
         if self._exc is not None:
             raise self._exc
+
+    def fail_wait(self, exc: BaseException) -> None:
+        """Raise *exc* from the wait underway, unless input has ended it."""
+        if self._waiter is not None and not self._waiter.done():
+            self._waiter.set_exception(exc)
 
     def _wake(self) -> None:
         waiter, self._waiter = self._waiter, None

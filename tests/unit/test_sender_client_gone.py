@@ -15,7 +15,7 @@ import pytest
 
 from blackbull.asgi import ASGIEvent
 from blackbull.headers import Headers
-from blackbull.server.sender import SenderFactory
+from blackbull.server.sender import AsyncioWriter, HTTP1Sender, SenderFactory
 
 
 class _Writer:
@@ -46,7 +46,7 @@ class _Writer:
 
 def _sender():
     w = _Writer()
-    return SenderFactory.http1(w), w
+    return HTTP1Sender(AsyncioWriter(w)), w
 
 
 @pytest.mark.asyncio
@@ -103,12 +103,11 @@ async def test_a_send_after_the_connection_was_found_gone_raises():
     the server's own frames on that connection stay silent."""
     from blackbull.protocol.frame import FrameFactory
     from blackbull.request import ClientDisconnected
-    from blackbull.server.sender import AsyncioWriter
 
     w = _Writer()
     writer = AsyncioWriter(w)
     factory = FrameFactory()
-    h1 = SenderFactory.http1(writer)
+    h1 = HTTP1Sender(writer)
     stream = SenderFactory.http2(writer, factory, 1)
     control = SenderFactory.http2(writer, factory, 0)
     writer.peer_gone = True

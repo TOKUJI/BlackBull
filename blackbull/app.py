@@ -80,10 +80,11 @@ class _WarmBody:
     """``warm_request``'s receive channel: *body* once, as a native chunk or,
     to a deprecated ``receive()`` reader, as one ``http.request``."""
 
-    __slots__ = ('_body',)
+    __slots__ = ('_body', 'has_body')
 
     def __init__(self, body: bytes) -> None:
         self._body: bytes | None = body or None
+        self.has_body = bool(body)
 
     async def next_chunk(self) -> bytes | None:
         body, self._body = self._body, None
@@ -113,6 +114,10 @@ class _HostBody:
     def peer_gone(self) -> bool:
         # A relayed native channel (BB_FORCE_ASGI_SCOPE) knows more than its dicts say.
         return self._left or getattr(self._receive, 'peer_gone', False) is True
+
+    @property
+    def has_body(self) -> bool | None:
+        return getattr(self._receive, 'has_body', None)
 
     @property
     def watch_loss(self):

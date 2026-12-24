@@ -5,7 +5,7 @@ streams (``HTTP2Actor._spawn_stream_task`` wrapped each stream's
 coroutine with ``asyncio.wait_for``).  The HTTP/1.1 path had no
 equivalent — the handler ran unbounded.  It now applies the
 same ``asyncio.wait_for`` guard to the HTTP/1.1 request path
-(``RequestActor.run`` / ``_dispatch_request``), returning
+(``_dispatch_request``), returning
 ``408 Request Timeout`` and closing the connection when the
 deadline elapses.
 

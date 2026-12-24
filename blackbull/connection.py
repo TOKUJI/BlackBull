@@ -42,8 +42,7 @@ def mark_disconnected(target) -> None:
 # Compatibility scope key for reusing the actor-owned Connection.
 CONNECTION_STASH_KEY = '_connection'
 
-# Shared ASGI version data; consumers must not mutate this sub-dictionary.
-_DISPATCH_ASGI_INFO = {'version': '3.0', 'spec_version': '2.2'}
+_ASGI_INFO = {'version': '3.0', 'spec_version': '2.2'}
 
 
 # Field registry shared by native/ASGI conversions.
@@ -302,7 +301,7 @@ class Connection:
         that ``state`` and ``extensions`` are shared by reference so a
         buffering middleware's writes reach the handler.
         """
-        scope: dict = {'asgi': {'version': '3.0', 'spec_version': '2.2'}}
+        scope: dict = {'asgi': _ASGI_INFO.copy()}
         for spec in _SCOPE_FIELDS:
             scope[spec.scope_key] = spec.to_scope(getattr(self, spec.attr))
         return scope
@@ -374,7 +373,7 @@ class Connection:
         client = self.client
         server = self.server
         scope = {
-            'asgi': _DISPATCH_ASGI_INFO,
+            'asgi': _ASGI_INFO.copy(),
             'type': self.type,
             'http_version': self.http_version,
             'method': self.method,

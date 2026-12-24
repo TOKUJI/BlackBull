@@ -484,21 +484,21 @@ class TestTheOfferIsPublishedOnlyByTheParkingPath:
     async def test_the_offer_is_non_zero_only_while_a_reader_waits(self, wired):
         """The invariant the publication site exists to hold.
 
-        ``read_offer`` and the reader's ``_waiting`` flag are two faces of one
+        ``read_offer`` and the reader's ``waiting`` flag are two faces of one
         fact — somebody is parked, and this is how much they want — so they
         are maintained together or they drift.
         """
         proto, _ = wired
         reader = proto.reader
-        assert proto.reader.read_offer == 0 and not reader._waiting
+        assert proto.reader.read_offer == 0 and not reader.waiting
 
         task = asyncio.create_task(proto.reader.read(4096))
         await asyncio.sleep(0)
-        assert reader._waiting is True and proto.reader.read_offer != 0
+        assert reader.waiting is True and proto.reader.read_offer != 0
 
         _deliver(proto, b'z' * 4096)
         await task
-        assert reader._waiting is False and proto.reader.read_offer == 0
+        assert reader.waiting is False and proto.reader.read_offer == 0
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +559,7 @@ class TestEachPublishedFieldHasOneWriter:
     def test_the_buffer_never_writes_the_readers_fields(self):
         """And the rule holds in the other direction."""
         from blackbull.server.read_buffer import ReadBuffer
-        bad = self._assignments_to(ReadBuffer, {'read_offer', '_waiting'})
+        bad = self._assignments_to(ReadBuffer, {'read_offer', 'waiting'})
         assert not bad, bad
 
     def test_the_protocol_never_writes_the_offer_it_only_reads(self):

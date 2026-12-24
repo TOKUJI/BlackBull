@@ -151,6 +151,13 @@ instant the peer's FIN arrives, so on HTTP/1.1 a handler that neither reads
 the body, writes nor returns a stream will not see it change.  To be told instead of polling,
 use the [`request_disconnected` event](events.md).
 
+### Tasks that outlive the request
+
+In a task that is still running when the request ends, such as a detached
+[observer](events.md), `body()` raises `ClientDisconnected` unless the request
+had read the body, and so does `send`.  Read the body in the handler if the
+task needs it.
+
 ### `read_json` and `read_text`
 
 For the two most common body shapes, `read_json` and `read_text`

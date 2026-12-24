@@ -14,6 +14,7 @@ from typing import Any, Iterable
 
 from ..actor import Actor
 from ..actor import Message as ActorMessage
+from ..utils import in_own_context
 from .messages import MQTTPublish, topic_matches_filter
 
 logger = logging.getLogger(__name__)
@@ -138,7 +139,7 @@ def _snapshot(message: Message | MQTTPublish) -> Message:
 async def run_taps(taps: Iterable[Tap], message: Message | MQTTPublish, *,
                    raise_exceptions: bool = False) -> None:
     """Isolate tap failures unless a test requests the first exception."""
-    await _deliver(taps, message, raise_exceptions=raise_exceptions)
+    await in_own_context(_deliver(taps, message, raise_exceptions=raise_exceptions))
 
 
 async def _deliver(taps: Iterable[Tap], message: Message | MQTTPublish, *,
@@ -212,6 +213,6 @@ class TapActor(Actor):
 
     async def _handle(self, msg: ActorMessage) -> None:
         if isinstance(msg, TapDeliver):
-            await _deliver(self._current_taps(), msg.message)
+            await run_taps(self._current_taps(), msg.message)
         else:  # pragma: no cover - only TapDeliver is sent
             logger.debug('TapActor ignoring %s', type(msg).__name__)

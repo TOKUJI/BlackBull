@@ -531,9 +531,3 @@ class TestH2EndStreamGuardBytesPath:
         finally:
             logger.removeHandler(handler)
             logger.setLevel(old_level)
-
-    async def test_reset_per_request_state_clears_end_stream_flag(self):
-        sender, _written, _factory = _make_sender()
-        sender._end_stream_sent = True
-        sender.reset_per_request_state()
-        assert sender._end_stream_sent is False

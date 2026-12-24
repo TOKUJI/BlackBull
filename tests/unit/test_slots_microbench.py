@@ -117,9 +117,10 @@ def test_print_per_instance_sizes(capsys):
     # cannot be recomputed away. `_remaining` and `_poisoned` hold the content
     # still owed to a stated length and whether it broke after HEADERS.
     # Every sender's `_peer_lost` records whether one of its writes found the
-    # peer gone, which only the write itself knows.
+    # peer gone, which only the write itself knows; `_ended` whether the
+    # request is over.
     for name, size in sizes.items():
-        assert size < 232, (
+        assert size <= 232, (
             f'{name} is {size} bytes — far above the slots-equipped '
             f'baseline (~48-96 bytes); check that __slots__ is still in '
             f'effect.'

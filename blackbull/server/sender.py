@@ -38,13 +38,11 @@ from ..asgi import (
 from ..headers import (
     HeaderList, _CONNECTION_SPECIFIC, _MinimalResponseHeaders, _as_response_fields)
 from ..native import NativeResponse, NativeWSMessage, _native_from_asgi, report_dict
-from ..request import ClientDisconnected
+from ..request import ClientDisconnected, client_gone
 
 
-def _response_lost() -> ClientDisconnected:
-    exc = ClientDisconnected()
-    exc.args = ('client disconnected before the response completed',)
-    return exc
+_LOST = 'client disconnected before the response completed'
+_OVER = 'the request this send belongs to has ended'
 
 from ..logger import debug_gate  # noqa: E402
 logger = logging.getLogger(__name__)
@@ -462,7 +460,7 @@ class BaseSender(ABC):
     shared size gate selects joining versus vectored transport writes.
     """
 
-    __slots__ = ('_writer', '_closed', '_peer_lost')
+    __slots__ = ('_writer', '_closed', '_ended', '_peer_lost')
     #: Whether a write to a gone peer raises ClientDisconnected (response
     #: senders) or is dropped (the connection's own frames, WebSocket).
     _raise_when_gone = False
@@ -470,6 +468,7 @@ class BaseSender(ABC):
     def __init__(self, writer: AbstractWriter):
         self._writer = writer
         self._closed = False
+        self._ended = False
         #: One of this sender's writes found the peer gone.
         self._peer_lost = False
 
@@ -486,6 +485,11 @@ class BaseSender(ABC):
     def _discard_unsent(self) -> None:
         self._buffered_status = None
         self._buffered_headers = None
+
+    def end(self) -> None:
+        """The request is over: a task it left behind writes nothing more, and
+        its next ``send`` raises ``ClientDisconnected``."""
+        self._ended = self._closed = True
 
     def mark_client_gone(self) -> None:
         """Drop further writes when the actor detects a dead peer.
@@ -512,7 +516,7 @@ class BaseSender(ABC):
             if self._writer.peer_gone:
                 self._peer_lost = True
                 if self._raise_when_gone:
-                    raise _response_lost()
+                    raise client_gone(_LOST)
             return
         if self._writer.peer_is_gone():
             self._closed = self._peer_lost = self._writer.peer_gone = True
@@ -577,11 +581,10 @@ class HTTP1Sender(BaseSender):
     )
     _raise_when_gone = True
 
-    def __init__(self, writer: AbstractWriter, *,
-                 supports_interim: bool = True, drain: Drain | None = None):
+    def __init__(self, writer: AbstractWriter, drain: Drain | None = None):
         super().__init__(writer)
         self._drain = drain
-        self.supports_interim = supports_interim
+        self.supports_interim = True
         self._buffered_status: int | None = None
         self._buffered_headers: _MinimalResponseHeaders | None = None
         self._chunked: bool = False
@@ -612,7 +615,7 @@ class HTTP1Sender(BaseSender):
         self._head_mode: bool = False
         # None disables per-request access capture.
         self._log_record = None
-        #: The recipient of the current request when it has a body; set by
+        #: The channel of the request when it has a body; set by
         #: HTTP1Actor.  Every head of the request asks it again, so a head
         #: refused before the wire leaves its replacement the same answer.
         self.request_body = None
@@ -631,6 +634,8 @@ class HTTP1Sender(BaseSender):
         Once a write has found the peer gone, raise ClientDisconnected.
         """
         if self._completed or self._poisoned:
+            if self._ended:
+                raise client_gone(_OVER)
             return
 
         if isinstance(body, dict):
@@ -765,25 +770,8 @@ class HTTP1Sender(BaseSender):
             self._expect_trailers = False
             self._completed = True
 
-    def reset_per_request_state(self) -> None:
-        # One HTTP1Sender serves every request on a keep-alive connection, so
-        # any slot left behind here becomes the next request's framing.
-        self._buffered_status = None
-        self._buffered_headers = None
-        self._chunked = False
-        self._expect_trailers = False
-        self._started = False
-        self._completed = False
-        self._trailers_started = False
-        self._content_length = None
-        self._body_bytes = 0
-        self._suppress_body = False
-        self._informational = False
-        self._response_started = False
-        self._poisoned = False
-        self._head_mode = False
-        self._log_record = None
-        self.request_body = None
+    def end(self) -> None:
+        self._ended = self._closed = self._poisoned = True
 
     def _ensure_framing_headers(self, status: int,
                                 head: _MinimalResponseHeaders,
@@ -1160,20 +1148,6 @@ class HTTP2Sender(BaseSender):
     def connection_window_size(self, value: int) -> None:
         self._conn_window.size = value
 
-    def reset_per_request_state(self) -> None:
-        self._end_stream_sent = False
-        self._buffered_status = None
-        self._buffered_headers = None
-        self._expect_trailers = False
-        self._buffered_body = None
-        self._buffered_trailers = None
-        self._suppress_body = False
-        self._remaining = None
-        self._poisoned = False
-        self._log_record = None
-        self._auto_flush_task = None
-        self._final_head = None
-
     def _stated_fields(self, status: int,
                        head: _MinimalResponseHeaders) -> _MinimalResponseHeaders:
         """*head* with its length stated once, canonically, or not at all.
@@ -1407,7 +1381,7 @@ class HTTP2Sender(BaseSender):
                 if self._writer.peer_gone:
                     self._peer_lost = True
                     if self._raise_when_gone:
-                        raise _response_lost()
+                        raise client_gone(_LOST)
                 return
             while (self._conn_window.size <= 0 or
                    self.stream_window_size <= 0):
@@ -1672,8 +1646,10 @@ class HTTP2Sender(BaseSender):
                        status: int = HTTPStatus.OK,
                        headers: HeaderList = []):
         if self._closed:
+            if self._ended:
+                raise client_gone(_OVER)
             if self._writer.peer_gone and self._raise_when_gone:
-                raise _response_lost()
+                raise client_gone(_LOST)
             return
         # Control-plane: raw frame object (SETTINGS, PING ACK, WINDOW_UPDATE, …)
         if isinstance(body, FrameBase):
@@ -1890,12 +1866,6 @@ class SenderFactory:
         if isinstance(stream_writer, AbstractWriter):
             return stream_writer
         return AsyncioWriter(stream_writer)
-
-    @staticmethod
-    def http1(stream_writer, *, supports_interim: bool = True,
-              drain: Drain | None = None) -> HTTP1Sender:
-        return HTTP1Sender(SenderFactory._ensure_writer(stream_writer),
-                           supports_interim=supports_interim, drain=drain)
 
     @staticmethod
     def http2(stream_writer, factory, stream_id: int,

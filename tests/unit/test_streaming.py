@@ -531,39 +531,3 @@ class TestHTTP1SenderRenderStart:
         s = HTTP1Sender(BytesWriter())
         out = s._render_start(HTTPStatus.NO_CONTENT, [])
         assert out == b'HTTP/1.1 204 No Content\r\n\r\n'
-
-    def test_reset_per_request_state_clears_all_slots(self):
-        # Guard against the "I added a slot and forgot to
-        # reset it" regression (BB_REQUEST_TIMEOUT 408
-        # skipped on the second keep-alive request because `_started`
-        # stayed True).
-        from http import HTTPStatus
-        from blackbull.headers import Headers
-        s = HTTP1Sender(BytesWriter())
-        s._started = True
-        s._chunked = True
-        s._buffered_status = HTTPStatus.OK
-        s._buffered_headers = Headers([(b'a', b'b')])
-        s._expect_trailers = True
-        s._head_mode = True
-        s._content_length = 3
-        s._body_bytes = 1
-        s._suppress_body = True
-        s._informational = True
-        s._response_started = True
-        s._poisoned = True
-        s._log_record = object()
-        s.reset_per_request_state()
-        assert s._started is False
-        assert s._chunked is False
-        assert s._buffered_status is None
-        assert s._buffered_headers is None
-        assert s._expect_trailers is False
-        assert s._head_mode is False
-        assert s._content_length is None
-        assert s._body_bytes == 0
-        assert s._suppress_body is False
-        assert s._informational is False
-        assert s._response_started is False
-        assert s._poisoned is False
-        assert s._log_record is None
