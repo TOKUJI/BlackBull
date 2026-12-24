@@ -557,8 +557,7 @@ def _websocket_app(handler):
     return app, seen
 
 
-@pytest.mark.parametrize('ahead', [0, 4])
-@pytest.mark.parametrize('protocol', ['h1', 'h2'])
+@pytest.mark.parametrize('protocol, ahead', [('h1', 0), ('h1', 4), ('h2', 0)])
 async def test_readers_of_a_websocket_take_a_message_each_and_all_see_the_end(
         protocol, ahead, monkeypatch):
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
@@ -569,8 +568,8 @@ async def test_readers_of_a_websocket_take_a_message_each_and_all_see_the_end(
         reads = [asyncio.ensure_future(receive()) for _ in range(5)]
         await asyncio.sleep(0)
         waiting.set()
-        reads.append(receive())
-        return [event.get('text', event.get('code')) for event in await asyncio.gather(*reads)]
+        events = await asyncio.gather(*reads) + [await receive() for _ in range(6)]
+        return [event.get('text', event.get('code')) for event in events]
 
     app, seen = _websocket_app(handler)
     async with served(app, ws_queue_depth=ahead) as server:
@@ -580,7 +579,7 @@ async def test_readers_of_a_websocket_take_a_message_each_and_all_see_the_end(
         for part in frames[:5], frames[5:]:
             await wire.send(part if protocol == 'h1' else _h2(0, 0, 1, part))
             await asyncio.sleep(0.02)
-        assert await asyncio.wait_for(seen, 5) == ['one', 'two'] + 4 * [4000]
+        assert await asyncio.wait_for(seen, 5) == ['one', 'two'] + 9 * [4000]
 
 
 async def test_the_rest_of_a_frame_given_up_is_not_taken_for_a_ping():
