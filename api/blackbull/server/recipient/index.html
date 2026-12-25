@@ -5539,10 +5539,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.terminal_code" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.peer_gone" class="md-nav__link">
     <span class="md-ellipsis">
       
-        terminal_code
+        peer_gone
       
     </span>
   </a>
@@ -5572,28 +5572,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.has_buffered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        has_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.has_control_frames_buffered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        has_control_frames_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.WebSocketRecipient.next_message" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5605,21 +5583,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.send_touch" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.opened" class="md-nav__link">
     <span class="md-ellipsis">
       
-        send_touch
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.service_available_control_frames" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        service_available_control_frames
+        opened
       
     </span>
   </a>
@@ -5638,21 +5605,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.start_deferred_reader" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.watch" class="md-nav__link">
     <span class="md-ellipsis">
       
-        start_deferred_reader
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.touch" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        touch
+        watch
       
     </span>
   </a>
@@ -7227,10 +7183,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.terminal_code" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.peer_gone" class="md-nav__link">
     <span class="md-ellipsis">
       
-        terminal_code
+        peer_gone
       
     </span>
   </a>
@@ -7260,28 +7216,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.has_buffered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        has_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.has_control_frames_buffered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        has_control_frames_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.WebSocketRecipient.next_message" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7293,21 +7227,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.send_touch" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.opened" class="md-nav__link">
     <span class="md-ellipsis">
       
-        send_touch
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.service_available_control_frames" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        service_available_control_frames
+        opened
       
     </span>
   </a>
@@ -7326,21 +7249,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.start_deferred_reader" class="md-nav__link">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.watch" class="md-nav__link">
     <span class="md-ellipsis">
       
-        start_deferred_reader
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.recipient.WebSocketRecipient.touch" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        touch
+        watch
       
     </span>
   </a>
@@ -7540,12 +7452,8 @@ raw-protocol read loop — should use a reader that overrides this).</p>
 
     <div class="doc doc-contents ">
 
-        <p>True when bytes are already buffered, so a read need not block.</p>
-<p>The WebSocket control-frame watchdog probes this to decide whether it
-can service a frame without blocking the caller's path.  Default
-<code>False</code> — a reader that cannot report buffering is treated as
-"nothing available", which only disables proactive servicing, never
-correctness (control frames are still serviced at the next read).</p>
+        <p>True when bytes are already buffered, so a read need not block.
+Default: a reader that cannot tell says <code>False</code>.</p>
 
 
     </div>
@@ -8593,11 +8501,9 @@ UTF-8 violations use 1007.</p>
 
         <p>Receive complete WebSocket messages, after an initial connect event.</p>
 <p>require_masked=True receives client frames; False receives server frames.
-ws_queue_depth=0 reads inline when the app calls receive(); a positive depth
-uses a bounded read-ahead queue. Both deliver the same events, but inline
-PING/CLOSE servicing waits for a read or the control watchdog. Registering
-a websocket_message observer uses the deferred-reader path described in
-docs/guide/websockets.md; it does not enable eager read-ahead.</p>
+ws_queue_depth=0 reads inline when the app calls receive(), and each
+<code>TICK_S</code> reads the frames that arrived while it did not; a positive depth
+uses a bounded read-ahead queue. Both deliver the same events.</p>
 
 
 
@@ -8621,19 +8527,19 @@ docs/guide/websockets.md; it does not enable eager read-ahead.</p>
 
 
 
-<h4 id="blackbull.server.recipient.WebSocketRecipient.terminal_code" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">terminal_code</span></code>
+<h4 id="blackbull.server.recipient.WebSocketRecipient.peer_gone" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">peer_gone</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-property"><code>property</code></small>
   </span>
 
-<a href="#blackbull.server.recipient.WebSocketRecipient.terminal_code" class="headerlink" title="Permanent link">&para;</a></h4>
+<a href="#blackbull.server.recipient.WebSocketRecipient.peer_gone" class="headerlink" title="Permanent link">&para;</a></h4>
 
 
     <div class="doc doc-contents ">
 
-        <p>Return the close code once the read side finishes.</p>
+        <p>Read by <code>Connection.disconnected</code>.</p>
 
     </div>
 
@@ -8705,46 +8611,6 @@ signal <a class="autorefs autorefs-internal" title="next_message()
 <div class="doc doc-object doc-function">
 
 
-<h4 id="blackbull.server.recipient.WebSocketRecipient.has_buffered" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">has_buffered</span><span class="p">()</span></code>
-
-<a href="#blackbull.server.recipient.WebSocketRecipient.has_buffered" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>True when inbound bytes are already buffered (a read won't block).</p>
-<p>The actor's send-time servicing probes this so it skips the servicing
-call entirely on the common empty-buffer path.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.recipient.WebSocketRecipient.has_control_frames_buffered" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">has_control_frames_buffered</span><span class="p">()</span></code>
-
-<a href="#blackbull.server.recipient.WebSocketRecipient.has_control_frames_buffered" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>True when a control frame leads the inbound buffer.</p>
-<p>Data frames belong to the app/reader, so skip the servicing coroutine.
-Observing a control frame also activates the watchdog work.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
 <h4 id="blackbull.server.recipient.WebSocketRecipient.next_message" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">next_message</span><span class="p">()</span></code>
 
@@ -8778,49 +8644,16 @@ closes, carrying the RFC 6455 §7.4 status code, and re-raises a
 <div class="doc doc-object doc-function">
 
 
-<h4 id="blackbull.server.recipient.WebSocketRecipient.send_touch" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">send_touch</span><span class="p">()</span></code>
+<h4 id="blackbull.server.recipient.WebSocketRecipient.opened" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">opened</span><span class="p">()</span></code>
 
-<a href="#blackbull.server.recipient.WebSocketRecipient.send_touch" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Mark send activity for the idle watchdog.</p>
-<p>Does nothing until control frames matter or a listener needs the
-deferred reader; <code>touch()</code> re-arms a missing watchdog, so a send
-before the connect receive is still safe.  There is deliberately no
-send-time servicing fast path — the watchdog alone bounds PONG latency
-to ~one scanner tick, which is the documented contract.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.recipient.WebSocketRecipient.service_available_control_frames" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">service_available_control_frames</span><span class="p">()</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-async"><code>async</code></small>
-  </span>
-
-<a href="#blackbull.server.recipient.WebSocketRecipient.service_available_control_frames" class="headerlink" title="Permanent link">&para;</a></h4>
+<a href="#blackbull.server.recipient.WebSocketRecipient.opened" class="headerlink" title="Permanent link">&para;</a></h4>
 
 
     <div class="doc doc-contents ">
 
-        <p>Non-blocking control-frame processing from buffered bytes.</p>
-<p>Answers PINGs and echoes CLOSE that arrived while the handler was
-doing something other than <code>receive()</code> (send-time servicing) or
-after it went quiet (the idle watchdog).  Reads only complete frames
-or headers sufficient to reject them. It never blocks or steals the wire
-from an inline <code>receive()</code> (guarded by <code>_reading</code> / <code>_servicing</code>). A
-data frame stops the loop without being consumed — the app or a
-reader owns it.  Returns True if any frame was serviced.</p>
+        <p>The handshake is complete: from here on frames are read also while
+the app does not read.</p>
 
 
     </div>
@@ -8842,7 +8675,8 @@ reader owns it.  Returns True if any frame was serviced.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Disarm the watchdog and cancel the read loop, waiting up to 5 seconds.</p>
+        <p>Stop the watchdog and the read loop, waiting up to 5 seconds, and
+end the session.</p>
 <p>Safe to call repeatedly or before reading starts; never joins itself.
 The caller closes the transport even if the reader does not stop.</p>
 
@@ -8854,38 +8688,17 @@ The caller closes the transport even if the reader does not stop.</p>
 <div class="doc doc-object doc-function">
 
 
-<h4 id="blackbull.server.recipient.WebSocketRecipient.start_deferred_reader" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">start_deferred_reader</span><span class="p">()</span></code>
+<h4 id="blackbull.server.recipient.WebSocketRecipient.watch" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">watch</span><span class="p">(</span><span class="n">on_overdue</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">answer</span><span class="p">,</span> <span class="n">leave</span><span class="p">)</span></code>
 
-<a href="#blackbull.server.recipient.WebSocketRecipient.start_deferred_reader" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Start the deferred reader task.</p>
-<p>Idempotent and safe: refuses while a reader already owns the wire,
-while the app is mid-read, or after the read side terminated.</p>
-<p>A listener can need read-ahead with the depth left at 0, so the queue
-falls back to the standard depth — a 0-maxsize queue is unbounded,
-which would drop the backpressure bound.</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.recipient.WebSocketRecipient.touch" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">touch</span><span class="p">()</span></code>
-
-<a href="#blackbull.server.recipient.WebSocketRecipient.touch" class="headerlink" title="Permanent link">&para;</a></h4>
+<a href="#blackbull.server.recipient.WebSocketRecipient.watch" class="headerlink" title="Permanent link">&para;</a></h4>
 
 
     <div class="doc doc-contents ">
 
-        <p>Mark connection activity (receive or send) for the idle watchdog.</p>
+        <p>Call <em>on_overdue</em> when the app has not opened the session within
+<em>answer</em> seconds (<code>0</code>: no limit), or has made no progress for <em>leave</em>
+seconds since the session, or the connection, was over.</p>
 
 
     </div>

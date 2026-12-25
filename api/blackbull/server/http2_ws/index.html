@@ -4834,32 +4834,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.ended" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ended
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.http2_ws.HTTP2StreamReader.at_eof" class="md-nav__link">
     <span class="md-ellipsis">
       
         at_eof
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.buffered_len" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        buffered_len
       
     </span>
   </a>
@@ -4893,17 +4871,6 @@
     <span class="md-ellipsis">
       
         has_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.peek" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        peek
       
     </span>
   </a>
@@ -6315,32 +6282,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.ended" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ended
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#blackbull.server.http2_ws.HTTP2StreamReader.at_eof" class="md-nav__link">
     <span class="md-ellipsis">
       
         at_eof
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.buffered_len" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        buffered_len
       
     </span>
   </a>
@@ -6374,17 +6319,6 @@
     <span class="md-ellipsis">
       
         has_buffered
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#blackbull.server.http2_ws.HTTP2StreamReader.peek" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        peek
       
     </span>
   </a>
@@ -6604,28 +6538,6 @@ it waits: otherwise a read longer than the window waits forever.</p>
 
 
 
-<div class="doc doc-object doc-attribute">
-
-
-
-<h4 id="blackbull.server.http2_ws.HTTP2StreamReader.ended" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">ended</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-property"><code>property</code></small>
-  </span>
-
-<a href="#blackbull.server.http2_ws.HTTP2StreamReader.ended" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>No more data will arrive: END_STREAM or a disconnect was seen.</p>
-
-    </div>
-
-</div>
-
 
 
 
@@ -6643,24 +6555,6 @@ it waits: otherwise a read longer than the window waits forever.</p>
         <p>Return True once the peer has closed and the buffer is drained.</p>
 <p>Default <code>False</code> (callers that need EOF detection — e.g. a long-lived
 raw-protocol read loop — should use a reader that overrides this).</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.http2_ws.HTTP2StreamReader.buffered_len" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">buffered_len</span><span class="p">()</span></code>
-
-<a href="#blackbull.server.http2_ws.HTTP2StreamReader.buffered_len" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Bytes currently buffered, unconsumed.  Default 0.</p>
 
 
     </div>
@@ -6718,30 +6612,8 @@ raw-protocol read loop — should use a reader that overrides this).</p>
 
     <div class="doc doc-contents ">
 
-        <p>True when bytes are already buffered, so a read need not block.</p>
-<p>The WebSocket control-frame watchdog probes this to decide whether it
-can service a frame without blocking the caller's path.  Default
-<code>False</code> — a reader that cannot report buffering is treated as
-"nothing available", which only disables proactive servicing, never
-correctness (control frames are still serviced at the next read).</p>
-
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h4 id="blackbull.server.http2_ws.HTTP2StreamReader.peek" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">peek</span><span class="p">(</span><span class="n">n</span><span class="p">)</span></code>
-
-<a href="#blackbull.server.http2_ws.HTTP2StreamReader.peek" class="headerlink" title="Permanent link">&para;</a></h4>
-
-
-    <div class="doc doc-contents ">
-
-        <p>Up to <em>n</em> buffered bytes without consuming them.</p>
+        <p>True when bytes are already buffered, so a read need not block.
+Default: a reader that cannot tell says <code>False</code>.</p>
 
 
     </div>
@@ -6886,7 +6758,9 @@ Default: a reader that cannot tell never calls it.</p>
         <p>AbstractWriter that sends WebSocket frame bytes as HTTP/2 DATA frames.</p>
 <p>Delegates to an HTTP2Sender so HTTP/2 flow control (RFC 7540 §6.9) is
 honoured transparently. close() sends an empty DATA+END_STREAM to signal
-orderly HTTP/2 stream termination (RFC 8441 §5).</p>
+orderly HTTP/2 stream termination (RFC 8441 §5), and ends <em>reader</em>.</p>
+<p>Writes take turns in the order they come: neither a PONG nor the end of the
+stream may split a message, nor wait for a handler that sends without a pause.</p>
 
 
 

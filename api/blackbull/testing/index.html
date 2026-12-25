@@ -7988,9 +7988,10 @@ that should itself be used as a context manager.</p>
 
   
       async
-  " href="../websocket/#blackbull.websocket.WebSocket.receive"><code>WebSocket.receive</code></a> and its typed variants.  Iterating
+  " href="../websocket/#blackbull.websocket.WebSocket.receive"><code>WebSocket.receive</code></a>, its typed variants and the sends.  Iterating
 with <code>async for</code> handles this for you — the loop simply ends — so catch
-it only when you call <code>receive()</code> directly and need the close code.</p>
+it only when you call <code>receive()</code> directly and need the close code, or
+must go on after a failed send.</p>
 <p><code>code</code> is the RFC 6455 close code the peer sent, or 1005 when it sent
 none.  <code>reason</code> is its optional UTF-8 explanation.</p>
 

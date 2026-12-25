@@ -6661,7 +6661,10 @@ state so switching between them cannot await input that will never arrive.</p>
 read fails, every later one fails the same way and the connection is not
 reused. Before each <code>await</code>, a read keeps what it took from the transport where
 the next read finds it, because an application may cancel it there; a timeout
-ends the read that waits, not the connection's task.
+ends the read that waits, not the connection's task.</p>
+<p>A WebSocket ends once: <code>WebSocketRecipient.terminal_code</code> is set, every wait
+of the application ends, and nothing more is sent. While no task reads, a tick
+reads only frames that have arrived whole, so it never waits on the wire.
 Read <code>blackbull/server/recipient.py</code> and <code>blackbull/connection.py</code>.</p>
 <h2 id="keep-alive-drain-invariant">Keep-alive drain invariant<a class="headerlink" href="#keep-alive-drain-invariant" title="Permanent link">&para;</a></h2>
 <p>Before reusing an HTTP/1.1 connection, end the wait of a task still reading

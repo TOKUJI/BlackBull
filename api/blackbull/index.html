@@ -13040,10 +13040,8 @@ connection, call <a class="autorefs autorefs-internal" title="close(code=_NORMAL
 
     <div class="doc doc-contents ">
 
-        <p>True once the peer's close has been observed.</p>
-<p>Only ever set by <em>reading</em> — the disconnect arrives on the receive
-channel, so a handler that has stopped receiving will not see this
-flip.  Use it to break out of a send-only loop that also receives.</p>
+        <p>True once the server knows that the client has left, or either side closed.</p>
+<p>A handler that does nothing on the socket still sees it.</p>
 
     </div>
 
@@ -13477,7 +13475,11 @@ including JSON nested too deeply to decode.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Send one complete binary message.</p>
+        <p>Send one complete binary message; ends like <a class="autorefs autorefs-internal" title="send_text(data)
+
+  
+      async
+  " href="websocket/#blackbull.websocket.WebSocket.send_text"><code>send_text</code></a>.</p>
 
 
     </div>
@@ -13524,6 +13526,7 @@ including JSON nested too deeply to decode.</p>
     <div class="doc doc-contents ">
 
         <p>Send one complete text message.</p>
+<p>Raises <a class="autorefs autorefs-internal" href="websocket/#blackbull.websocket.WebSocketDisconnect"><code>WebSocketDisconnect</code></a> once the client is known to have left.</p>
 
 
     </div>
@@ -13560,9 +13563,10 @@ including JSON nested too deeply to decode.</p>
 
   
       async
-  " href="websocket/#blackbull.websocket.WebSocket.receive"><code>WebSocket.receive</code></a> and its typed variants.  Iterating
+  " href="websocket/#blackbull.websocket.WebSocket.receive"><code>WebSocket.receive</code></a>, its typed variants and the sends.  Iterating
 with <code>async for</code> handles this for you — the loop simply ends — so catch
-it only when you call <code>receive()</code> directly and need the close code.</p>
+it only when you call <code>receive()</code> directly and need the close code, or
+must go on after a failed send.</p>
 <p><code>code</code> is the RFC 6455 close code the peer sent, or 1005 when it sent
 none.  <code>reason</code> is its optional UTF-8 explanation.</p>
 

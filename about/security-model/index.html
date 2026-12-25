@@ -6441,7 +6441,7 @@ aggregate, count and time limits are independent; one cannot replace another.</p
 <td>WebSocket connection</td>
 <td>—</td>
 <td><code>BB_MAX_CONNECTIONS</code> (derived)</td>
-<td><code>BB_WS_IDLE_TIMEOUT</code> 300 s + <code>BB_WS_PONG_TIMEOUT</code> 30 s</td>
+<td><code>BB_WS_IDLE_TIMEOUT</code> 300 s + <code>BB_WS_PONG_TIMEOUT</code> 30 s; 10 s for the handler to end after its client left</td>
 </tr>
 <tr>
 <td>MQTT packet</td>
@@ -6733,7 +6733,7 @@ stream, which an event stream or a long poll is not.</p>
 </tr>
 <tr>
 <td>WebSocket liveness probe, including that an answering peer is never closed</td>
-<td><code>tests/unit/test_ws_liveness_probe.py</code></td>
+<td><code>tests/integration/test_websocket_disconnect.py</code></td>
 </tr>
 <tr>
 <td>Frame-rate metering</td>
