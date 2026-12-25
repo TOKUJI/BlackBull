@@ -517,3 +517,40 @@ def test_a_closed_stream_takes_no_credit_of_the_connection(run):
             assert len(client.body[1]) == WINDOW
 
     run(main())
+
+
+@LOOPS
+def test_a_reset_by_the_client_is_not_answered_by_a_failing_cleanup(run):
+    async def main():
+        app, _ = _app()
+        started, failed = asyncio.Event(), asyncio.Event()
+
+        @app.use
+        async def cleans_up(conn, receive, send, call_next):
+            try:
+                await call_next(conn, receive, send)
+            finally:
+                if conn.path == '/':
+                    failed.set()
+                    raise RuntimeError('clean-up')
+
+        @app.route(path='/')
+        async def answer():
+            started.set()
+            await asyncio.sleep(10)
+
+        @app.route(path='/ok')
+        async def ok():
+            return b''
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/')
+            await started.wait()
+            await client.reset(1)
+            await failed.wait()
+            await client.get(3, '/ok')
+            assert await client.finish(3) == 'end'
+            assert 1 not in client.ends
+
+    run(main())
