@@ -309,8 +309,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         self._inbound_stream_budget: int = max(_cfg.h2_initial_window_size,
                                                DEFAULT_INITIAL_WINDOW_SIZE)
-        # Held so the loop's weak refs can't drop a pending credit replay.
-        self._credit_flush_tasks: set[asyncio.Task] = set()
+        # Held so the loop's weak refs can't drop a pending write.
+        self._detached_tasks: set[asyncio.Task] = set()
+        self._credit_replay: asyncio.Task | None = None
         self._credit_pending = 0
 
         self._active_stream_count: int = 0
@@ -416,25 +417,19 @@ class HTTP2Actor(Actor, HTTP2Connection):
         if balance <= 0 or self._goaway_sent:
             return None
         self._credit_pending += balance
-        for pending in self._credit_flush_tasks:
-            if not pending.done():
-                return pending
+        if self._credit_replay is not None and not self._credit_replay.done():
+            return self._credit_replay
 
         # Unannotated for the per-request-closure reason (see response.py::wrap_native_send).
         async def _replay():
-            if self._goaway_sent:
-                return
-            try:
-                while self._credit_pending and not self._goaway_sent:
-                    amount = min(self._credit_pending, 0x7fffffff)
-                    self._credit_pending -= amount
-                    self._inbound_window += amount
-                    await self.send_frame(self.factory.window_update(0, amount))
-            except Exception:
-                if _DEBUG:
-                    logger.debug('connection credit replay failed', exc_info=True)
+            while self._credit_pending and not self._goaway_sent:
+                amount = min(self._credit_pending, 0x7fffffff)
+                self._credit_pending -= amount
+                self._inbound_window += amount
+                await self.send_frame(self.factory.window_update(0, amount))
 
-        return self._detach(_replay)
+        self._credit_replay = self._detach(_replay)
+        return self._credit_replay
 
     def _detach(self, write: Callable[[], Coroutine]) -> asyncio.Task | None:
         """Run *write* for a caller that cannot await it, such as a done-callback.
@@ -442,15 +437,22 @@ class HTTP2Actor(Actor, HTTP2Connection):
         Keep a strong reference until completion and join the connection's task
         group whenever it can accept work.
         """
+        async def guarded():
+            try:
+                await write()
+            except Exception:
+                if _DEBUG:
+                    logger.debug('detached write failed', exc_info=True)
+
         task = None
         if self._task_group is not None:
-            task = _schedule_group_task(self._task_group, write())
+            task = _schedule_group_task(self._task_group, guarded())
         if task is None:
-            task = _schedule_loop_task(write())
+            task = _schedule_loop_task(guarded())
         if task is None:
             return None
-        self._credit_flush_tasks.add(task)
-        task.add_done_callback(self._credit_flush_tasks.discard)
+        self._detached_tasks.add(task)
+        task.add_done_callback(self._detached_tasks.discard)
         return task
 
     def _release_recipient_credit(self, recipient, additional: int = 0) -> None:
@@ -642,10 +644,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     def _retire_all_streams(self) -> None:
         """Release connection work while preserving connection codecs."""
-        for task in tuple(self._credit_flush_tasks):
+        for task in tuple(self._detached_tasks):
             if not task.done():
                 task.cancel()
-        self._credit_flush_tasks.clear()
+        self._detached_tasks.clear()
+        self._credit_replay = None
         self._credit_pending = 0
         stream_ids = (
             set(self.root_stream.children)

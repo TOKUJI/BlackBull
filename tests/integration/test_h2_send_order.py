@@ -41,6 +41,7 @@ class Client:
         self.body: dict[int, bytes] = {}
         self.trailers: dict[int, dict] = {}
         self.ends: dict[int, str | int] = {}        # 'end', or the code of RST_STREAM
+        self.credit = 0                             # given back to the connection
 
     async def start(self, *paths: str, window: int = WINDOW) -> None:
         settings = b'\x00\x04' + window.to_bytes(4, 'big')
@@ -48,10 +49,15 @@ class Client:
         for at, path in enumerate(paths):
             await self.get(2 * at + 1, path)
 
-    async def get(self, stream: int, path: str, *, end: bool = True) -> None:
-        block = self._encoder.encode([(':method', 'GET'), (':scheme', 'http'),
+    async def get(self, stream: int, path: str, *, end: bool = True,
+                  method: str = 'GET') -> None:
+        block = self._encoder.encode([(':method', method), (':scheme', 'http'),
                                       (':path', path), (':authority', 'a')])
         await self._wire.send(frame(HEADERS, 4 | end, stream, block))
+
+    async def post(self, stream: int, path: str, body: bytes) -> None:
+        await self.get(stream, path, end=False, method='POST')
+        await self._wire.send(frame(DATA, 1, stream, body))
 
     async def allow(self, stream: int, octets: int) -> None:
         await self._wire.send(frame(WINDOW_UPDATE, 0, stream, octets.to_bytes(4, 'big')))
@@ -69,6 +75,8 @@ class Client:
                 fields = dict(self._decoder.decode(payload))
                 if ':status' not in fields:
                     self.trailers[stream] = fields
+            elif kind == WINDOW_UPDATE and stream == 0:
+                self.credit += int.from_bytes(payload, 'big')
             elif kind == RST_STREAM:
                 assert stream not in self.ends, 'RST_STREAM after the end of the stream'
                 self.ends[stream] = int.from_bytes(payload, 'big')
@@ -278,6 +286,51 @@ def test_a_send_cut_by_the_request_timeout_resets_the_stream_once(run, time_limi
             assert await client.finish(1) == CANCEL
             await client.get(3, '/ok')
             assert await client.finish(3) == 'end'
+
+    run(main())
+
+
+@LOOPS
+def test_a_reset_that_waits_for_the_socket_does_not_hold_back_credit(run):
+    async def main():
+        app, _ = _app()
+        cut, read = asyncio.Event(), asyncio.Event()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=200, header=[]))
+            sending = asyncio.create_task(send(NativeResponse(body=bytes(100_000))))
+            await cut.wait()
+            sending.cancel()
+            await asyncio.wait([sending])
+
+        @app.route(path='/fill')
+        async def fill():
+            return bytes(6_000_000)
+
+        @app.route(path='/up', methods=['POST'])
+        async def up(conn):
+            await conn.body()
+            read.set()
+            return b''
+
+        async with served(app) as server:
+            wire = await server.lazy_wire(alpn=['h2'], rcvbuf=65_536)
+            client = Client(wire)
+            await client.start('/')
+            await client.read(lambda: len(client.body.get(1, b'')) == WINDOW)
+            await client.allow(0, 1 << 25)
+            await client.get(3, '/fill')
+            await client.allow(3, 1 << 25)
+            await asyncio.sleep(0.3)        # the socket takes no more
+            cut.set()
+            await asyncio.sleep(0.1)
+            await client.post(5, '/up', bytes(10_000))
+            await read.wait()
+            async with asyncio.timeout(5):
+                await client.read(lambda: 1 in client.ends and 5 in client.ends
+                                  and client.credit == 10_000)
+            assert client.ends[1] == CANCEL
 
     run(main())
 

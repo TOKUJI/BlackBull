@@ -85,7 +85,7 @@ def _wire(writer: _Writer) -> list[tuple[int, int]]:
 
 async def test_the_buffered_path_keeps_the_rules_too():
     """The ASGI arms are the ones production uses, and they write through
-    `_write_response_start_and_body` rather than the bytes arm above.
+    `_handle_body_content` rather than the bytes arm above.
 
     The flush is scheduled rather than synchronous, so the assert waits a
     tick: without it this test passes against a sender whose rules have been

@@ -1261,41 +1261,31 @@ class HTTP2Sender(BaseSender):
         self.retire_stream()
         return True
 
-    async def _write_response_start_and_body(
-        self, body: bytes, end_stream: bool,
-        status: int, headers: list[tuple[bytes, bytes]] | None,
-        expect_trailers: bool,
-    ) -> None:
-        """Write response headers and the first body chunk together.
+    async def _take_head(self, status: int, headers: HeaderList | None) -> bytes | None:
+        """Encode a head for the write that brings its content.
+
+        ``None`` when there is nothing to add: a head that promises no content
+        has been written, or a second final head refused.
         """
-        if self._closed:
-            return
         forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
         informational = forbidden and is_informational(status)
         if self._final_head and not informational and await self._refuse_second_head():
-            return
-        headers = headers or []
-        # END_STREAM rides the DATA frame below, never HEADERS — unless the
-        # head was promised no content, when there is no DATA to ride on.
+            return None
         self._suppress_body = forbidden
-        h_bytes = build_response_headers(
-            self._factory.encoder, self._stream_id, status, headers,
+        head = build_response_headers(
+            self._factory.encoder, self._stream_id, status, headers or [],
             end_stream=forbidden and not informational,
-            max_frame_size=self.max_frame_size)
-        if forbidden:
-            if not informational:
-                self._final_head = True
-            await self._write(h_bytes)
-            if not informational:
-                self._end_stream_sent = True
-            return
-        # A 1xx is bodyless, so only a final head gets here.
-        self._final_head = True
-
-        set_end_stream = end_stream and not expect_trailers
-        await self._write_data(body, set_end_stream, h_bytes)
-        if set_end_stream:
+            max_frame_size=self._factory.peer_max_frame_size)
+        if not informational:
+            self._final_head = True
+        if not forbidden:
+            return head
+        # RFC 9112 §6.3 rule 1: such a response "cannot contain a message body
+        # or trailer section".  The head ends it.
+        await self._write(head)
+        if not informational:
             self._end_stream_sent = True
+        return None
 
     async def _send_interim(self, status: int,
                             headers: list[tuple[bytes, bytes]],
@@ -1332,7 +1322,8 @@ class HTTP2Sender(BaseSender):
         total = len(body)
         sid_bytes = self._stream_id.to_bytes(4, 'big')
         if (not total or total <= self._conn_window.size
-                and total <= self.stream_window_size and total <= self.max_frame_size):
+                and total <= self.stream_window_size
+                and total <= self._factory.peer_max_frame_size):
             frame = (head + total.to_bytes(3, 'big')
                      + (_DATA_END if end_stream else _DATA) + sid_bytes)
             if total:
@@ -1397,6 +1388,8 @@ class HTTP2Sender(BaseSender):
             async with asyncio.timeout_at(deadline):
                 await self._window_open.wait()
         except TimeoutError as exc:
+            if self._closed or self._conn_window.ended:
+                return deadline     # it ended in the same tick: the caller tells
             log_cap_hit(self._flow_control_cap,
                         requested=self._flow_control_timeout,
                         limit=self._flow_control_timeout,
@@ -1474,16 +1467,19 @@ class HTTP2Sender(BaseSender):
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_in')
         if (response._trailers is not None and not response.more_trailers
-                and self._expect_trailers and not end_stream and not self._suppress_body
-                and 0 < len(payload) <= self.max_frame_size
+                and self._expect_trailers and not end_stream
+                and (self._buffered_status is not None or not self._suppress_body)
+                and 0 < len(payload) <= self._factory.peer_max_frame_size
                 and len(payload) <= self.stream_window_size
                 and len(payload) <= self._conn_window.size):
             return payload
         if self._buffered_status is not None:
             status, headers = self._buffered_status, self._buffered_headers
             self._buffered_status = self._buffered_headers = None
-            await self._write_response_start_and_body(
-                payload, end_stream, status, headers, self._expect_trailers)
+            head = await self._take_head(status, headers)
+            if head is not None:
+                await self._write_data(
+                    payload, end_stream and not self._expect_trailers, head)
         else:
             if self._suppress_body:
                 # No content before the final head: RFC 9113 §8.1 leaves an
@@ -1535,31 +1531,17 @@ class HTTP2Sender(BaseSender):
 
         parts = []
         if status is not None:
-            forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
-            informational = forbidden and is_informational(status)
-            if self._final_head and not informational and await self._refuse_second_head():
-                return
-            self._suppress_body = forbidden
-            fields = self._buffered_headers or []
+            fields = self._buffered_headers
             self._buffered_status = self._buffered_headers = None
-            parts.append(build_response_headers(
-                self._factory.encoder, self._stream_id, status, fields,
-                end_stream=forbidden and not informational,
-                max_frame_size=self.max_frame_size))
-            if not informational:
-                self._final_head = True
-            if forbidden:
-                # RFC 9112 §6.3 rule 1: such a response "cannot contain a
-                # message body or trailer section". The head terminates it.
-                await self._write_many(parts)
-                if not informational:
-                    self._end_stream_sent = True
+            head = await self._take_head(status, fields)
+            if head is None:
                 return
+            parts.append(head)
         if held:
             parts += (len(held).to_bytes(3, 'big') + _DATA + self._stream_id.to_bytes(4, 'big'), held)
         parts.append(build_trailers(
             self._factory.encoder, self._stream_id, headers,
-            max_frame_size=self.max_frame_size))
+            max_frame_size=self._factory.peer_max_frame_size))
         await self._write_flow_controlled(parts, len(held))
         self._expect_trailers = False
         self._end_stream_sent = True
@@ -1590,15 +1572,16 @@ class HTTP2Sender(BaseSender):
                     report_dict(body)
                 body = _native_from_asgi(body)
 
+            if self._end_stream_sent:
+                # A frame after END_STREAM is a protocol error (RFC 9113 §8.1).
+                if not self._suppress_body:
+                    logger.warning(
+                        'HTTP2Sender: dropping %s on stream %d — END_STREAM already '
+                        'sent (the application sent it after the response was complete)',
+                        body.get('type') if isinstance(body, dict) else type(body).__name__,
+                        self._stream_id)
+                return
             if isinstance(body, NativeResponse):
-                if self._end_stream_sent:
-                    if not self._suppress_body:
-                        logger.warning(
-                            'HTTP2Sender: dropping NativeResponse on stream %d — '
-                            'END_STREAM already sent (ASGI app sent a response after '
-                            'the response was complete)',
-                            self._stream_id)
-                    return
                 if body._extension is not None and body.push is not None:
                     if self._push_callback is not None:
                         await self._push_callback(body, self._stream_id)
@@ -1643,15 +1626,6 @@ class HTTP2Sender(BaseSender):
                         body._trailers, body.more_trailers, held or b'')
 
             elif isinstance(body, bytes):
-                # RFC 9113 §8.1, as in the dict branch below.
-                if self._end_stream_sent:
-                    if not self._suppress_body:
-                        logger.warning(
-                            'HTTP2Sender: dropping bytes write on stream %d — '
-                            'END_STREAM already sent (ASGI app sent a body after '
-                            'the response was complete)',
-                            self._stream_id)
-                    return
                 headers = self._stated_fields(status, _as_response_fields(headers))
                 if self._remaining is not None and self._remaining != len(body):
                     self._remaining = None
@@ -1661,26 +1635,13 @@ class HTTP2Sender(BaseSender):
                 if self._log_record is not None:
                     self._log_record.status = int(status)
                     self._log_record.response_bytes += len(body)
-                await self._write_response_start_and_body(body, True, status, headers, False)
+                head = await self._take_head(status, headers)
+                if head is not None:
+                    await self._write_data(body, True, head)
+                    self._end_stream_sent = True
 
             elif isinstance(body, dict):
-                event_type = body.get('type', '')
-                if _DEBUG:
-                    logger.debug('HTTP2Sender event: %r', event_type)
-
-                # RFC 9113 §8.1 — frames after END_STREAM are a protocol error.
-                # Drop the event with a warning rather than writing a frame that
-                # the peer would treat as a stream error.  Application bug to
-                # surface; sender's job is to not make it worse on the wire.
-                if self._end_stream_sent:
-                    if not self._suppress_body:
-                        logger.warning(
-                            'HTTP2Sender: dropping %r on stream %d — END_STREAM already '
-                            'sent (ASGI app sent an event after the response was complete)',
-                            event_type, self._stream_id)
-                    return
-
-                logger.info('HTTP2Sender: unhandled event type %r', event_type)
+                logger.info('HTTP2Sender: unhandled event type %r', body.get('type', ''))
 
             else:
                 raise TypeError(f'HTTP2Sender expected bytes, dict, or FrameBase, got {type(body)!r}')
