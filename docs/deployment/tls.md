@@ -102,7 +102,8 @@ configured (i.e. before `certfile` and `keyfile` are provided).
 ```bash
 # CA
 openssl req -x509 -newkey rsa:4096 -keyout ca.key -out ca.pem \
-    -days 365 -nodes -subj '/CN=Test CA'
+    -days 365 -nodes -subj '/CN=Test CA' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign'
 
 # Server cert signed by the CA
 openssl req -newkey rsa:4096 -keyout key.pem -out server.csr \
@@ -117,9 +118,17 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca.key \
     -CAcreateserial -out client.pem -days 365
 ```
 
+On Python 3.13 and later a CA certificate without `keyUsage` is not
+accepted, and every client it signed is refused.
+
 A client that doesn't present a valid certificate signed by the
 configured CA is rejected at the TLS handshake — your
-application code never sees the connection.
+application code never sees the connection.  The reason is logged at
+`INFO` on the `blackbull` logger.
+
+This covers every port that uses the server's certificate: HTTPS, and each
+`raw_handler` or `MQTTExtension` with `tls=True`.  A
+[`Listener`](../guide/listeners.md) with a `tls=` of its own is not changed.
 
 An accepted client's certificate is **not** exposed to the application:
 `Connection` carries no peer certificate, subject or issuer, only the network
