@@ -553,6 +553,46 @@ def test_a_message_larger_than_the_receive_buffer_is_read_ahead(run, http2):
     run(main())
 
 
+@LOOPS
+@HTTP2
+@pytest.mark.parametrize('waiting', [False, True], ids=['', 'waiting'])
+def test_a_whole_message_does_not_wait_for_a_large_one_behind_it(run, http2, waiting):
+    # The part of the large message that fills the receive buffer, and no more.
+    large, part = (bytes(65_530), 65_535) if http2 else (bytes(300_000), 150_000)
+    first = large if waiting else b'ready'
+
+    async def main():
+        go, got = asyncio.Event(), asyncio.Queue()
+
+        async def serve(ws):
+            await go.wait()
+            async for message in ws:
+                got.put_nowait(message)
+
+        app, _ = _app(serve)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            if waiting:
+                await ws.send(2, first, cut=slice(part))
+                await asyncio.sleep(4 * TICK)       # it is being read
+                go.set()
+                await asyncio.sleep(TICK)
+                await ws.send(2, first, cut=slice(part, None))
+                part_2 = part - 3
+            else:
+                await ws.send(2, first)
+                part_2 = part - 11
+            await ws.send(2, large, cut=slice(part_2))
+            await asyncio.sleep(4 * TICK)
+            go.set()
+            assert await asyncio.wait_for(got.get(), 2) == first
+            await asyncio.sleep(2 * TICK)
+            await ws.send(2, large, cut=slice(part_2, None))
+            assert await asyncio.wait_for(got.get(), 2) == large
+
+    run(main())
+
+
 @HTTP2
 @pytest.mark.parametrize('depth,unread,last', [
     (0, [b''] * 255, b''), (0, [bytes(65535)], b'x'), (8, [b''] * 8, b''),

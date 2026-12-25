@@ -1534,7 +1534,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         try:
             pending = self._pending
             octets = sum(map(len, pending))
-            while (octets < _WS_AHEAD_OCTETS and len(pending) < _WS_EVENT_QUEUE_DEPTH
+            while (self._turn is None       # else the app waits: it reads on by itself
+                   and octets < _WS_AHEAD_OCTETS and len(pending) < _WS_EVENT_QUEUE_DEPTH
                    and self._next_has_arrived()):
                 held = len(pending)
                 self._read_finished = await self._drive_once()
@@ -1676,6 +1677,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             return await self._event_queue.get()
         # Only one reader may own the wire across awaits.
         while self._reading:
+            if self._pending:
+                return self._pending.popleft()
             await self._next_turn()
         self._reading = True
         try:
