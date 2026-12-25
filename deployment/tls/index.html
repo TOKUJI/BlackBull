@@ -6331,7 +6331,8 @@ configured (i.e. before <code>certfile</code> and <code>keyfile</code> are provi
 <h3 id="generating-a-test-ca-and-client-certificate">Generating a test CA and client certificate<a class="headerlink" href="#generating-a-test-ca-and-client-certificate" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># CA</span>
 openssl<span class="w"> </span>req<span class="w"> </span>-x509<span class="w"> </span>-newkey<span class="w"> </span>rsa:4096<span class="w"> </span>-keyout<span class="w"> </span>ca.key<span class="w"> </span>-out<span class="w"> </span>ca.pem<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-days<span class="w"> </span><span class="m">365</span><span class="w"> </span>-nodes<span class="w"> </span>-subj<span class="w"> </span><span class="s1">'/CN=Test CA'</span>
+<span class="w">    </span>-days<span class="w"> </span><span class="m">365</span><span class="w"> </span>-nodes<span class="w"> </span>-subj<span class="w"> </span><span class="s1">'/CN=Test CA'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-addext<span class="w"> </span><span class="s1">'keyUsage=critical,keyCertSign,cRLSign'</span>
 
 <span class="c1"># Server cert signed by the CA</span>
 openssl<span class="w"> </span>req<span class="w"> </span>-newkey<span class="w"> </span>rsa:4096<span class="w"> </span>-keyout<span class="w"> </span>key.pem<span class="w"> </span>-out<span class="w"> </span>server.csr<span class="w"> </span><span class="se">\</span>
@@ -6345,9 +6346,15 @@ openssl<span class="w"> </span>req<span class="w"> </span>-newkey<span class="w"
 openssl<span class="w"> </span>x509<span class="w"> </span>-req<span class="w"> </span>-in<span class="w"> </span>client.csr<span class="w"> </span>-CA<span class="w"> </span>ca.pem<span class="w"> </span>-CAkey<span class="w"> </span>ca.key<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-CAcreateserial<span class="w"> </span>-out<span class="w"> </span>client.pem<span class="w"> </span>-days<span class="w"> </span><span class="m">365</span>
 </code></pre></div>
+<p>On Python 3.13 and later a CA certificate without <code>keyUsage</code> is not
+accepted, and every client it signed is refused.</p>
 <p>A client that doesn't present a valid certificate signed by the
 configured CA is rejected at the TLS handshake — your
-application code never sees the connection.</p>
+application code never sees the connection.  The reason is logged at
+<code>INFO</code> on the <code>blackbull</code> logger.</p>
+<p>This covers every port that uses the server's certificate: HTTPS, and each
+<code>raw_handler</code> or <code>MQTTExtension</code> with <code>tls=True</code>.  A
+<a href="../../guide/listeners/"><code>Listener</code></a> with a <code>tls=</code> of its own is not changed.</p>
 <p>An accepted client's certificate is <strong>not</strong> exposed to the application:
 <code>Connection</code> carries no peer certificate, subject or issuer, only the network
 peer address.  mTLS here authenticates the chain, nothing more; for

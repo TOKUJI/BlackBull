@@ -5264,6 +5264,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.server.Server.make_ssl_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        make_ssl_context
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.server.Server.run" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6309,6 +6320,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.server.Server.make_ssl_context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        make_ssl_context
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.server.Server.run" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6579,13 +6601,11 @@ and then, rather than at handshake time.</p>
 
     <div class="doc doc-contents ">
 
-        <p>The context a listener built from <code>certfile</code>/<code>keyfile</code> uses.</p>
-<p>Assigning it re-points every bound listener that was carrying the
-previous one — which is what makes configuring mTLS after
-<code>open_socket()</code> work, and what keeps <code>bound_listeners</code> honest about
-what is actually being served.  A listener the caller stated carries
-its own context and is left alone, because identity is the difference
-between "the server's" and "its own".</p>
+        <p>The context of the server's own ports: HTTP, and each raw protocol
+with <code>tls=True</code>, for which certfile and keyfile make one without ALPN.</p>
+<p>Assigning it changes them all at any time, for the connections that
+follow; the raw ports then accept its ALPN protocols too.  A listener the
+caller stated keeps its own.</p>
 
     </div>
 
@@ -6605,7 +6625,9 @@ between "the server's" and "its own".</p>
 
     <div class="doc doc-contents ">
 
-        <p>Require a client certificate signed by <em>ca_cert</em>.</p>
+        <p>Require a client certificate signed by <em>ca_cert</em> on every port that
+uses <code>ssl_context</code>, for the connections that follow, also after
+another context is assigned or loaded.</p>
 <p>TLS must already be configured; on a plaintext server this raises
 <code>RuntimeError</code> rather than silently serving without mTLS.</p>
 
@@ -6626,6 +6648,24 @@ between "the server's" and "its own".</p>
     <div class="doc doc-contents ">
 
         <p>One buffered protocol per accept; <code>_ConnectionAdmission</code> serves it.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.server.Server.make_ssl_context" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">make_ssl_context</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.server.Server.make_ssl_context" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Load <code>certfile</code> and <code>keyfile</code>, for the connections that follow.</p>
 
 
     </div>
