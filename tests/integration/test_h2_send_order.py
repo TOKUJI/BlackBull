@@ -612,6 +612,7 @@ def test_a_head_of_a_stream_reset_meanwhile_leaves_the_header_table_alone(run, f
             await client.get(5, '/next')
             assert await client.finish(5) == 'end'
             assert client.heads[5].get('x-final') == '1'
+            assert client.heads[1][':status'] == '103'      # its final head never left
 
     run(main())
 
