@@ -10,9 +10,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from .asgi import ASGIEvent
-from .connection import Connection
+from .connection import Connection, mark_disconnected
 from .headers import Headers
 from .native import NativeWSMessage, raw_receive
+from .request import ClientDisconnected
 from .response import Response
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,9 @@ _NORMAL_CLOSURE = 1000
 #: §7.1.5 — 1005 is "no status received"; it is never sent on the wire, it is
 #: what the *application* observes in that case.
 _NO_STATUS = 1005
+
+#: RFC 6455 §7.1.5: the connection ended without a CLOSE.
+_ABNORMAL = 1006
 
 # Handshake state is shared on the connection across handlers and middleware.
 # Consuming connect does not accept it; acceptance and closure are separate.
@@ -110,9 +114,10 @@ def mark_handshake_closed(conn) -> None:
 class WebSocketDisconnect(Exception):
     """The peer closed the connection.
 
-    Raised by [`WebSocket.receive`][WebSocket.receive] and its typed variants.  Iterating
+    Raised by [`WebSocket.receive`][WebSocket.receive], its typed variants and the sends.  Iterating
     with ``async for`` handles this for you — the loop simply ends — so catch
-    it only when you call ``receive()`` directly and need the close code.
+    it only when you call ``receive()`` directly and need the close code, or
+    must go on after a failed send.
 
     ``code`` is the RFC 6455 close code the peer sent, or 1005 when it sent
     none.  ``reason`` is its optional UTF-8 explanation.
@@ -310,13 +315,11 @@ class WebSocket(_Messages):
 
     @property
     def client_disconnected(self) -> bool:
-        """True once the peer's close has been observed.
+        """True once the server knows that the client has left, or either side closed.
 
-        Only ever set by *reading* — the disconnect arrives on the receive
-        channel, so a handler that has stopped receiving will not see this
-        flip.  Use it to break out of a send-only loop that also receives.
+        A handler that does nothing on the socket still sees it.
         """
-        return self._disconnected
+        return self._disconnected or self._conn.disconnected
 
     @property
     def close_code(self) -> int | None:
@@ -412,7 +415,10 @@ class WebSocket(_Messages):
         # Native: the object is BlackBull's own producer, so it emits the
         # channel's native message rather than the ASGI dict the raw
         # (conn, receive, send) compat form uses.
-        await self._send(NativeWSMessage.accept(subprotocol, headers))
+        try:
+            await self._send(NativeWSMessage.accept(subprotocol, headers))
+        except ClientDisconnected as exc:
+            raise self._left() from exc
         self._accepted = True
         mark_handshake_accepted(self._conn)
 
@@ -470,20 +476,38 @@ class WebSocket(_Messages):
         if self._closed:
             raise RuntimeError('WebSocket.send_*() called after close()')
 
+    def _left(self) -> WebSocketDisconnect:
+        mark_disconnected(self._conn)
+        if getattr(self._receive, 'next_message', None) is None:
+            self._disconnected = True       # otherwise what came before can still be read
+        code: int = getattr(self._receive, 'terminal_code', None) or _ABNORMAL
+        self._close_code = code
+        return WebSocketDisconnect(code)
+
     async def send_text(self, data: str) -> None:
-        """Send one complete text message."""
+        """Send one complete text message.
+
+        Raises [`WebSocketDisconnect`][] once the client is known to have left.
+        """
         self._check_sendable()
-        await self._send(NativeWSMessage.text_message(data))
+        try:
+            await self._send(NativeWSMessage.text_message(data))
+        except (ClientDisconnected, OSError) as exc:
+            raise self._left() from exc
 
     async def send_bytes(self, data: bytes) -> None:
-        """Send one complete binary message."""
+        """Send one complete binary message; ends like [`send_text`][]."""
         self._check_sendable()
-        await self._send(NativeWSMessage.binary_message(data))
+        try:
+            await self._send(NativeWSMessage.binary_message(data))
+        except (ClientDisconnected, OSError) as exc:
+            raise self._left() from exc
 
     # ---- receiving -------------------------------------------------------
 
     def _note_disconnect(self, event: dict) -> None:
         self._disconnected = True
+        mark_disconnected(self._conn)
         self._close_code = event.get('code', _NO_STATUS)
         self._close_reason = event.get('reason')
 

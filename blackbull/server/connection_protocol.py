@@ -73,6 +73,14 @@ class BufferReader(AbstractReader):
         self.read_offer = 0
         self._release_count = 0  # consecutive small messages since the last grow
 
+    @property
+    def ended(self) -> bool:
+        return self._proto.peer_closed
+
+    @property
+    def full(self) -> bool:
+        return self._proto.reading_paused
+
     # -- the receive decisions ---------------------------------------------
 
     def maybe_pause(self) -> None:

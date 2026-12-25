@@ -31,6 +31,7 @@ from .asgi import ASGIEvent, ASGISendCallable, _ASGIAppAdapter
 from .config import AppConfig
 from .logger import debug_gate  # noqa: E402
 from .server.protocol_registry import RawBinding
+from .websocket import WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 _DEBUG = debug_gate(logger)
@@ -576,7 +577,11 @@ class BlackBull(EventHooks):
             except (MethodNotApplicable, PathNotRegistered):
                 self._logger.warning('No websocket handler registered for %s', path)
                 return
-            await function(conn, receive, send)
+            try:
+                await function(conn, receive, send)
+            except WebSocketDisconnect:
+                if not conn.disconnected:       # of another WebSocket, such as an upstream
+                    raise
             return
 
         if conn.type != 'http':

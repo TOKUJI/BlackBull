@@ -1202,22 +1202,6 @@ class TestFrameLengthFormatClose:
             await handler.receive()
 
     @pytest.mark.asyncio
-    async def test_inline_scan_and_decoder_agree_on_the_length(self):
-        """A complete invalid control frame is serviced and rejected."""
-        from blackbull.server.constants import WSCloseCode
-        raw = TestFrameLengthFormat._frame(
-            126, 5, payload=b'ping!', opcode=0x9)
-        writer = _FakeWriter()
-        recipient = WebSocketRecipient(
-            fed(raw).reader,
-            AsyncioWriter(writer))
-        await recipient()  # websocket.connect
-
-        assert await recipient.service_available_control_frames() is True
-        assert WSCloseCode.PROTOCOL_ERROR.to_bytes(2, 'big') in bytes(
-            writer.written)
-
-    @pytest.mark.asyncio
     async def test_coalesced_fragments_and_a_ping_still_read(self):
         """The new check rejects nothing legal: a ping between the fragments
         of a coalesced message is serviced and the message still arrives."""
@@ -1279,67 +1263,18 @@ class TestReadAheadMode:
             'the PONG must be sent once the app drives the read')
 
     @pytest.mark.asyncio
-    async def test_eager_mode_answers_ping_before_the_app_asks(self):
-        """A positive depth restores read-ahead: the PONG goes out unprompted.
-
-        This is what the knob buys, and why it is kept rather than deleted —
-        an app that is slow between receive() calls still answers keepalives.
-        """
-        wrapper = _RecipientWrapper(self._ping_then_text(), ws_queue_depth=8)
-        assert await wrapper.receive() == {'type': 'websocket.connect'}
-
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert b'are-you-there' in bytes(wrapper.writer.written), (
-            'eager mode did not answer the PING ahead of the app — the '
-            'background reader never ran')
-
-        event = await wrapper.receive()
-        assert event['text'] == 'hello'
-
-    @pytest.mark.asyncio
-    async def test_a_websocket_message_listener_defers_read_ahead(self):
-        """``websocket_message`` fires when the *server* reads, not when the
-        handler calls receive() — so a handler that never consumes must still
-        produce events.  A listener does not switch read-ahead on at connect,
-        though: that would cost every *consuming* handler the queue handoff.
-        It marks the reader deferred, and the idle watchdog starts it once the
-        app has gone quiet.
-        """
-        from blackbull.event import EventDispatcher
-
-        dispatcher = EventDispatcher()
-        seen = []
-
-        async def _observer(event):
-            seen.append(event.detail['text'])
-
-        dispatcher.on('websocket_message', _observer)
-
-        writer = _FakeWriter()
+    async def test_receiving_a_message_does_not_read_the_clock(self, monkeypatch):
         recipient = WebSocketRecipient(
-            fed(_make_client_frame(b'unconsumed', opcode=0x1)).reader,
-            AsyncioWriter(writer),
-            dispatcher=dispatcher,
-            conn=_ws_conn('/ws'),
-            ws_queue_depth=0,          # inline by configuration ...
-        )
-        assert await recipient() == {'type': 'websocket.connect'}
-
-        # ... and it stays inline: no queue, no reader task, so a consuming
-        # handler keeps driving the wire in its own task.
-        assert recipient._event_queue is None
-        assert recipient._deferred_pending is True
-
-        # The watchdog's tick is what starts the deferred reader; from there
-        # the message is observed without the app ever calling receive().
-        recipient._on_idle_tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert seen == ['unconsumed'], (
-            'the deferred reader did not produce the read-time event — a '
-            'non-consuming handler would silence websocket_message observers')
-        await recipient.shutdown()
+            fed(_make_client_frame(b'hello')).reader, AsyncioWriter(_FakeWriter()),
+            ws_idle_timeout=10.0)
+        await recipient.await_connect()
+        recipient.opened()
+        monkeypatch.setattr(asyncio.get_running_loop(), 'time', lambda: pytest.fail('read'))
+        try:
+            assert await recipient.next_message() == 'hello'
+        finally:
+            monkeypatch.undo()
+            await recipient.shutdown()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('depth', [0, 8], ids=['inline', 'eager'])

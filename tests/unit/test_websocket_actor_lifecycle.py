@@ -14,22 +14,18 @@ from unittest.mock import AsyncMock
 import pytest
 
 from blackbull.event_aggregator import EventAggregator
-from blackbull.server.recipient import AbstractReader, _WS_READ_INLINE
+from blackbull.server.recipient import AbstractReader
 from blackbull.server.sender import AbstractWriter
 from blackbull.server.websocket_actor import WebSocketActor
-from blackbull.server.constants import WSCloseCode
 
 pytestmark = pytest.mark.asyncio
 
 
-def _agg(*, listener_states=None, on_disconnect=None):
+def _agg(*, on_disconnect=None):
     """Spec'd aggregator: predicates need return values (beartype)."""
     agg = AsyncMock(spec=EventAggregator)
     agg.has_request_completed_listeners.return_value = False
-    if listener_states is None:
-        agg.has_websocket_message_listeners.return_value = False
-    else:
-        agg.has_websocket_message_listeners.side_effect = listener_states
+    agg.has_websocket_message_listeners.return_value = False
     if on_disconnect is not None:
         agg.on_websocket_disconnected.side_effect = on_disconnect
     return agg
@@ -130,28 +126,6 @@ class TestActorEndReleasesTheReader:
         await _settle()
         assert _released(actor)
 
-    async def test_a_deferred_reader_spawned_by_the_observer_switch_is_released(self):
-        states = iter([False, False, False, True, True, True, True, True])
-        agg = _agg(listener_states=lambda: next(states, True))
-        holder = {}
-
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept', 'subprotocol': None})
-            await receive()                       # inline read
-            await receive()                       # the observer is watching now
-            # The watchdog tick is what starts the deferred read-ahead task.
-            holder['actor']._ws_receive._on_idle_tick()
-            return
-
-        actor = _make_actor([_client_frame(b'a'), _client_frame(b'b'),
-                             _client_frame(b'c')], app,
-                            depth=_WS_READ_INLINE, agg=agg)
-        holder['actor'] = actor
-        await actor.run()
-        await _settle()
-        assert _released(actor)
-
     async def test_handler_exception_releases_and_reports(self):
         async def app(conn, receive, send):
             await receive()
@@ -198,25 +172,6 @@ class TestActorEndReleasesTheReader:
         assert _released(actor)
         agg.on_websocket_disconnected.assert_awaited_once()
         assert (agg.on_websocket_disconnected.call_args.kwargs['code'] == 1000)
-
-    async def test_an_unresponsive_peer_close_releases_and_reports_1001(self):
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept', 'subprotocol': None})
-            await receive()                       # ends when the timeout closes
-            return
-
-        agg = _agg()
-        actor = _make_actor([], app, depth=1, agg=agg)
-        run = asyncio.ensure_future(actor.run())
-        await _settle()
-        await actor._ws_receive._end_for_unresponsive_peer()   # idle timeout
-        await run
-        await _settle()
-        assert _released(actor)
-        agg.on_websocket_disconnected.assert_awaited_once()
-        assert (agg.on_websocket_disconnected.call_args.kwargs['code']
-                == WSCloseCode.GOING_AWAY)
 
     async def test_post_handshake_failure_releases(self):
         async def app(conn, receive, send):

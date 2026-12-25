@@ -2,10 +2,11 @@
 factory and flow control; do not create another HPACK context.
 """
 import asyncio
+from collections import deque
 from typing import Awaitable, Callable
 
 from .recipient import AbstractReader, IncompleteReadError
-from .sender import AbstractWriter
+from .sender import AbstractWriter, FlowControlStalled
 from ..native import NativeResponse
 from ..request import ClientDisconnected
 from ..protocol.frame_types import Data, ErrorCodes
@@ -45,8 +46,17 @@ class HTTP2StreamReader(AbstractReader):
 
     @property
     def ended(self) -> bool:
-        """No more data will arrive: END_STREAM or a disconnect was seen."""
         return self._eof
+
+    @property
+    def full(self) -> bool:
+        return self._uncredited + 8 > self._budget      # no room for a PONG
+
+    def buffered_len(self) -> int:
+        return len(self._buf)
+
+    def peek(self, n: int) -> bytes:
+        return bytes(self._buf[:n])
 
     def put_disconnect(self, *, peer: bool = False) -> None:
         self._eof = True
@@ -97,33 +107,74 @@ class HTTP2WSWriter(AbstractWriter):
 
     Delegates to an HTTP2Sender so HTTP/2 flow control (RFC 7540 §6.9) is
     honoured transparently. close() sends an empty DATA+END_STREAM to signal
-    orderly HTTP/2 stream termination (RFC 8441 §5).
+    orderly HTTP/2 stream termination (RFC 8441 §5), and ends *reader*.
+
+    Writes take turns in the order they come: neither a PONG nor the end of the
+    stream may split a message, nor wait for a handler that sends without a pause.
     """
 
     #: A write waits for flow-control credit between DATA frames.
     waits_mid_write = True
 
-    def __init__(self, stream_sender) -> None:
+    def __init__(self, stream_sender, reader: HTTP2StreamReader | None = None) -> None:
         self._sender = stream_sender
+        self._reader = reader
         self._ended: bool = False
+        self._writing = False
+        self._waiting: deque[asyncio.Future] = deque()
+
+    async def _next_turn(self) -> None:
+        turn = asyncio.get_running_loop().create_future()
+        self._waiting.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                self._pass_turn()
+            raise
+
+    def _pass_turn(self) -> None:
+        """Give the turn to the first that waits: no write that comes now may take it."""
+        while self._waiting:
+            turn = self._waiting.popleft()
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self._writing = False
 
     async def write(self, data: bytes) -> None:
         # Framework-owned producer on BlackBull's own send path: native, like
         # StaticFiles and CORS.  The header arm went out with the RFC 8441
         # handshake, so these carry a body arm only; ``more_body`` keeps
         # END_STREAM withheld and the session open.
+        if self._writing:
+            await self._next_turn()
+        self._writing = True
         try:
             await self._sender(NativeResponse(body=data, more_body=True))
-        except ClientDisconnected:
-            pass  # dropped, as WebSocketSender drops writes to a gone peer
+        except (ClientDisconnected, FlowControlStalled):
+            self.peer_gone = True
+        finally:
+            if self._waiting:
+                self._pass_turn()
+            else:
+                self._writing = False
 
     async def close(self) -> None:
-        if not self._ended:
+        if self._writing:
+            await self._next_turn()
+        self._writing = True
+        try:
+            if self._ended:
+                return
             self._ended = True
-            try:
-                await self._sender(NativeResponse(body=b'', more_body=False))
-            except ClientDisconnected:
-                pass  # no stream end to send to a gone peer
+            await self._sender(NativeResponse(body=b'', more_body=False))
+        except ClientDisconnected:
+            pass  # no stream end to send to a gone peer
+        finally:
+            self._pass_turn()
+        if self._reader is not None:
+            self._reader.put_disconnect()
 
     async def send_denial(self, event: NativeResponse) -> None:
         await self._sender(event)

@@ -39,7 +39,7 @@ from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
 from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
-                        _HTTP2_STREAM_QUEUE_DEPTH, drain_body)
+                        _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE, drain_body)
 from .http2_connection import CONTINUATION_OCTET, SKIP, HTTP2Connection
 from .sender import AbstractWriter, FlowControlStalled, SenderFactory
 from ..native import warns_app_dicts
@@ -237,8 +237,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
     #: The connection's drain; ``None`` serves without one.
     _drain = None
     _drain_announced = False
-    #: The final GOAWAY's last stream, once the drain's PING is answered.
+    #: The final GOAWAY's last stream, once the drain's PING is answered or the
+    #: peer sent its own GOAWAY.
     _drain_cutoff: int | None = None
+    _unwatch_wakeups: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -251,6 +253,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         sockname: tuple[str, int | None] | None = None,
         ssl: bool = False,
         stream_queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
+        ws_queue_depth: int = _WS_READ_INLINE,
         connection_id: str = '',
     ) -> None:
         super().__init__()
@@ -262,6 +265,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         self._sockname = sockname
         self._ssl = ssl
         self._stream_queue_depth = stream_queue_depth
+        self._ws_queue_depth = ws_queue_depth
         # ConnectionActor's accept-time id: one id for the whole connection,
         # reused by the RFC 8441 WS path.  Empty when the actor is built
         # directly (tests), where that path mints a fresh one.
@@ -589,9 +593,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
         a done-callback cannot await it and that write outlives the stream.
         """
         task = self._stream_tasks.get(stream_id)
-        if finished_task is not None and task is not finished_task:
-            task = None
-        elif task is not None:
+        # A live WebSocket handler learns of the end from the recipient below, and
+        # its task keeps its place among the live ones until it is done.
+        if (task is not None and finished_task in (None, task)
+                and (stream_id not in self._ws_stream_ids or task.done())):
             self._stream_tasks.pop(stream_id, None)
             self._active_stream_count = max(0, self._active_stream_count - 1)
             if not task.done() and task is not asyncio.current_task():
@@ -603,8 +608,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         advances_watermark = (
             stream is not None and stream.state != StreamState.IDLE
         )
-        owned = (task is not None or sender is not None
-                 or recipient is not None or stream is not None)
+        owned = sender is not None or recipient is not None or stream is not None
 
         if sender is not None:
             retire = getattr(sender, 'retire_stream', None)
@@ -621,8 +625,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
             self._release_recipient_credit(None, additional_credit)
 
         if stream_id in self._ws_stream_ids:
-            self._ws_stream_ids.remove(stream_id)
-            self._ws_stream_count = max(0, self._ws_stream_count - 1)
+            if sender is not None:
+                sender.end()        # its handler goes on, until its next send
+            if stream_id not in self._stream_tasks:
+                self._ws_stream_ids.remove(stream_id)
+                self._ws_stream_count = max(0, self._ws_stream_count - 1)
         elif is_ws_hint and owned:
             self._ws_stream_count = max(0, self._ws_stream_count - 1)
 
@@ -668,9 +675,17 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 # the peer sent after it is not a fault, so end as at EOF.
                 return b''
             # A lost transport (reset, timeout, TLS failure) reaches the reader
-            # as the error it died with, not EOF: record it before the TaskGroup
-            # cancels the streams.
+            # as the error it died with, not EOF: record it before the streams
+            # are cancelled.  A WebSocket handler learns of it and ends by itself.
             self._on_connection_lost(cancel=False)
+            sockets = []
+            for stream_id, task in self._stream_tasks.items():
+                if stream_id in self._ws_stream_ids:
+                    sockets.append(task)
+                else:
+                    task.cancel()
+            if sockets:
+                await asyncio.wait(sockets)
             raise
         return data
 
@@ -680,28 +695,26 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     def watch_drain(self, drain: Drain) -> Callable[[], None]:
         """Go away when *drain* begins, until the returned call."""
-        assert isinstance(self._reader, BufferReader)
-        reader = self._reader
         self._drain = drain
-        wakeups = None
+        drain.register(self._begin_drain)
+        return self._unwatch_drain
 
-        def begin():
-            nonlocal wakeups
-            self._wake_reader, wakeups = reader.watch_wakeups(self._check_drain)
-            self._admit = self._admit_during_drain
-            self._complete_header_block = self._complete_during_drain
-            self._retire_stream = self._retire_during_drain
-            self.on_ping = self._on_ping_during_drain
-            self._wake_reader()
+    def _begin_drain(self) -> None:
+        if self._unwatch_wakeups is not None:
+            return
+        assert isinstance(self._reader, BufferReader)
+        self._wake_reader, self._unwatch_wakeups = self._reader.watch_wakeups(self._check_drain)
+        self._admit = self._admit_during_drain
+        self._complete_header_block = self._complete_during_drain
+        self._retire_stream = self._retire_during_drain
+        self.on_ping = self._on_ping_during_drain
+        self._wake_reader()
 
-        def unwatch():
-            drain.unregister(begin)
-            if wakeups is not None:
-                del self._admit, self._complete_header_block, self._retire_stream, self.on_ping
-                wakeups()
-
-        drain.register(begin)
-        return unwatch
+    def _unwatch_drain(self) -> None:
+        self._drain.unregister(self._begin_drain)
+        if self._unwatch_wakeups is not None:
+            del self._admit, self._complete_header_block, self._retire_stream, self.on_ping
+            self._unwatch_wakeups()
 
     async def run(self) -> None:
         """HTTP/2 connection state machine — process frames until connection closes."""
@@ -745,6 +758,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     self._check_liveness()
                 try:
                     await self._frame_loop(tg)
+                    self._conn_window.ended = True
+                    for sender in self._senders.values():
+                        sender.wake_window()
                     if self._stream_tasks and self._reader is not None:
                         self._reader.watch_loss(self._on_connection_lost)
                 finally:
@@ -819,7 +835,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         await self._connection_error(ErrorCodes.NO_ERROR, 'liveness PING unanswered')
 
     async def _frame_loop(self, tg: asyncio.TaskGroup) -> None:
-        """Read frames and dispatch stream tasks until EOF or GOAWAY."""
+        """Read frames and dispatch stream tasks until the connection ends."""
         _tasks_since_yield = 0
         _yield_every = self._frame_yield_every
         # ``loop.time()``: the liveness watchdog sleeps on the loop's clock.
@@ -882,8 +898,13 @@ class HTTP2Actor(Actor, HTTP2Connection):
             elif frame_type is FrameTypes.PRIORITY_UPDATE:
                 await self.on_priority_update(frame)
             elif frame_type is FrameTypes.GOAWAY:
-                await self._on_goaway_frame(self._goaway_last_stream_id())
-                return
+                # The streams already open go on to their end (RFC 9113 §6.8).
+                if self._drain_cutoff is None:
+                    self._drain_announced = True
+                    self._drain_cutoff = self._last_peer_stream_id
+                    await self.send_frame(self.factory.goaway(self._drain_cutoff))
+                    if self._drain is not None:
+                        self._begin_drain()
 
         self._end_incomplete_requests(
             peer=getattr(self._writer, 'closed_by_server', False) is not True)
@@ -1261,8 +1282,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
     def _settings_acknowledged(self) -> None:
         self._peer_has_our_settings = True
 
-    def _end_incomplete_requests(self, *, peer: bool = False) -> None:
-        # FIN and GOAWAY leave completed requests free to receive a response.
+    def _end_incomplete_requests(self, *, peer: bool) -> None:
+        # FIN leaves completed requests free to receive a response.
         for sid, recipient in self._recipients.items():
             stream = self.root_stream.children.get(sid)
             if stream is None or stream.state not in (StreamState.HALF_CLOSED_REMOTE,
@@ -1279,10 +1300,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
             recipient.put_disconnect(peer=lost and not answered)
             if cancel:
                 recipient.connection_lost()
-
-    async def _on_goaway_frame(self, last_stream_id: int) -> None:
-        await self.send_frame(self.factory.goaway(last_stream_id))
-        self._end_incomplete_requests()
+        for stream_id in self._ws_stream_ids & self._senders.keys():
+            sender = self._senders[stream_id]
+            sender.end()
+            sender.retire_stream()      # wakes a send that waits for credit
 
     async def _handle_h2_websocket(
         self,
@@ -1345,7 +1366,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         ws_reader = HTTP2StreamReader(
             self._inbound_stream_budget,
             self._make_consume_credit_callback(stream.stream_id))
-        ws_writer = HTTP2WSWriter(stream_send)
+        ws_writer = HTTP2WSWriter(stream_send, ws_reader)
         self._recipients[stream.stream_id] = ws_reader
 
         aggregator = self._aggregator
@@ -1357,6 +1378,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         log_record.status = 200
         ws_actor = WebSocketActor(
             ws_reader, ws_writer, conn, self.app, aggregator,
+            ws_queue_depth=self._ws_queue_depth,
             http_send=ws_writer.send_denial, abort_denial=_abort_denial,
         )
 
@@ -1386,6 +1408,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         same ``split_path_query`` as request HEADERS, so a pushed request gets
         the identical ``path`` / ``raw_path`` / ``query_string`` contract.
         """
+        if self._drain_cutoff is not None:
+            return      # no new stream after a GOAWAY (RFC 9113 §6.8)
         if not self._peer_enable_push:
             logger.warning(
                 'HTTP2Actor: dropping http.response.push on stream %d — '

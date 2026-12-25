@@ -180,7 +180,7 @@ class Settings:
         doc='Service connections **per worker**, including TLS preparation, keep-alive and WebSocket. `auto` subtracts 64 reserved and already-open descriptors from `RLIMIT_NOFILE`; explicit numbers are not clamped. At the cap, or at cap + 16 held descriptors (closing ones included), the worker pauses accept on every listener until a slot frees; new connections wait unanswered in the OS backlog (`BB_SOCKET_BACKLOG`) and may time out. `0` disables both caps. During lifespan startup the backlog applies. See [connection limits](../deployment/workers.md#connection-limits).')
     request_timeout: float = setting(
         'BB_REQUEST_TIMEOUT', 0.0, minimum=0, config=('limits', 'request_timeout'), section=_section,
-        doc='Seconds allowed for HTTP/1.1 handler dispatch or an HTTP/2 stream handler. A breach cancels the handler; HTTP/1.1 answers 408 and closes, or keeps the connection if the response was already complete; HTTP/2 sends RST_STREAM(CANCEL) while sibling streams survive. `0` disables. Choose a budget compatible with intentional long-lived requests.')
+        doc='Seconds allowed for HTTP/1.1 handler dispatch or an HTTP/2 stream handler. A breach cancels the handler; HTTP/1.1 answers 408 and closes, or keeps the connection if the response was already complete; HTTP/2 sends RST_STREAM(CANCEL) while sibling streams survive. A WebSocket handler gets this time to accept or refuse (else 408), and to end after its client left (10 seconds when `0`); an open WebSocket is not bounded. `0` disables. Choose a budget compatible with intentional long-lived requests.')
     header_timeout: float = setting(
         'BB_HEADER_TIMEOUT', 10.0, minimum=0, config=('limits', 'header_timeout'), section=_section,
         doc="Seconds per HTTP/1.1 request head (408 and close), HTTP/2 preface after detection (close), HTTP/2 field block (GOAWAY ENHANCE_YOUR_CALM) or TLS handshake from accept (including port-bound protocols). `0` disables these deadlines. TLS then uses the event loop's handshake timeout.")
@@ -225,7 +225,7 @@ class Settings:
         doc='Frame-count queue depth for HTTP/2 bodies without consume-time credit (direct/push fallback). Native request streams instead use the advertised byte window plus a frame-count abuse cap of 16 times this depth; this knob does not replace those bounds. A stream past either is reset with `RST_STREAM ENHANCE_YOUR_CALM`.')
     ws_queue_depth: int = setting(
         'BB_WS_QUEUE_DEPTH', 0, minimum=1, config=('server', 'ws_queue_depth'), section=_section,
-        doc='WebSocket read-ahead depth. `0` reads inline in the handler task; positive values buffer up to N messages in a background reader. A websocket_message observer does not force read-ahead: the idle watchdog starts a deferred reader when the handler goes quiet. See [WebSockets](../guide/websockets.md).')
+        doc='WebSocket read-ahead depth. `0` reads in the handler task, or every `BB_DEADLINE_TICK_MS` while the handler does not read; positive values buffer up to N messages in a background reader, which answers control frames at once. See [WebSockets](../guide/websockets.md).')
 
     _section = 'Async HTTP client'
     client_head_max_total: int = setting(

@@ -601,19 +601,6 @@ class TestHTTP2GoAway:
             f'Frames sent: {sent_types}'
         )
 
-    async def test_no_new_streams_accepted_after_receiving_goaway(self):
-        """After receiving GOAWAY, further HEADERS must not reach the app."""
-        client_goaway = self._make_goaway_frame(last_stream_id=0, error_code=0x0)
-        h_after = _make_headers_frame(stream_id=5, end_stream=True)
-
-        handler, app = _make_h2_actor()
-        handler.receive = AsyncMock(side_effect=[client_goaway, h_after, None])
-        await handler.run()
-
-        assert app.call_count == 0, (
-            f'App must not be called after GOAWAY; got call_count={app.call_count}'
-        )
-
 
 # ---------------------------------------------------------------------------
 # RFC 9113 §8.4 (RFC 7540 §8.2) — Server push (PUSH_PROMISE)

@@ -5,8 +5,11 @@ import asyncio
 import pathlib
 import socket
 import ssl
+import struct
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+
+from hpack import Decoder, Encoder
 
 from blackbull import ASGIApp, BlackBull
 from blackbull.server import Server
@@ -129,6 +132,108 @@ class Wire:
             await self.writer.wait_closed()
         except ConnectionError:
             pass
+
+
+class WebSocketWire:
+    """A client's WebSocket over HTTP/1.1, or over stream 1 of an HTTP/2 connection."""
+
+    H2_FIELDS = [(':method', 'CONNECT'), (':protocol', 'websocket'), (':scheme', 'http'),
+                 (':path', '/ws'), (':authority', 'a'), ('sec-websocket-version', '13')]
+
+    def __init__(self, wire: Wire, http2: bool) -> None:
+        self.wire = wire
+        self.http2 = http2
+        self._buf = bytearray()
+        self._ended = False
+
+    async def ask(self, path: str) -> None:
+        """Send the handshake, and do not wait for its answer."""
+        if not self.http2:
+            return await self.wire.send(
+                f'GET {path} HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
+                .encode())
+        fields = Encoder().encode({**dict(self.H2_FIELDS), ':path': path})
+        await self.wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + self.h2_frame(4, 0, 0)
+                             + self.h2_frame(1, 4, 1, fields))
+
+    async def open(self, path: str) -> int:
+        """Ask for the WebSocket; the status of the answer."""
+        await self.ask(path)
+        if not self.http2:
+            return (await self.wire.response(head=True)).status
+        while True:
+            kind, _, stream, payload = await read_h2_frame(self.wire.reader)
+            if kind == 1 and stream == 1:
+                return int(dict(Decoder().decode(payload))[':status'])
+
+    @staticmethod
+    def h2_frame(kind: int, flags: int, stream: int, payload: bytes = b'') -> bytes:
+        return (len(payload).to_bytes(3, 'big') + bytes((kind, flags))
+                + stream.to_bytes(4, 'big') + payload)
+
+    async def send(self, opcode: int, payload: bytes = b'', *,
+                   cut: slice = slice(None)) -> None:
+        """One masked frame, or the part *cut* of it; *opcode* may carry RSV bits."""
+        size = len(payload)
+        length = (bytes((0x80 | size,)) if size < 126 else b'\xfe' + size.to_bytes(2, 'big')
+                  if size < 65536 else b'\xff' + size.to_bytes(8, 'big'))
+        data = (bytes((0x80 | opcode,)) + length + bytes(4) + payload)[cut]
+        if not self.http2:
+            return await self.wire.send(data)
+        await self.wire.send(b''.join(self.h2_frame(0, 0, 1, data[at:at + 16384])
+                                      for at in range(0, len(data), 16384)))
+
+    async def allow(self, octets: int) -> None:
+        """Let the server send so much more on HTTP/2 before it needs credit."""
+        credit = octets.to_bytes(4, 'big')
+        await self.wire.send(self.h2_frame(8, 0, 0, credit) + self.h2_frame(8, 0, 1, credit))
+
+    async def _fill(self, n: int) -> bool:
+        while len(self._buf) < n:
+            if self._ended:
+                return False
+            if not self.http2:
+                chunk = await asyncio.wait_for(self.wire.reader.read(65536), TIMEOUT)
+                self._ended = not chunk
+                self._buf += chunk
+                continue
+            kind, flags, stream, payload = await read_h2_frame(self.wire.reader)
+            if stream == 1 and kind == 0:
+                self._buf += payload
+                self._ended = bool(flags & 1)
+                if payload:
+                    await self.allow(len(payload))
+            elif stream == 1 and kind == 3:
+                self._ended = True
+        return True
+
+    async def recv(self) -> tuple[int, bytes] | None:
+        """The next frame's opcode and payload; ``None`` once the server ended the session."""
+        if not await self._fill(2):
+            return None
+        extended = {126: 2, 127: 8}.get(self._buf[1], 0)
+        await self._fill(2 + extended)
+        size = int.from_bytes(self._buf[2:2 + extended], 'big') if extended else self._buf[1]
+        end = 2 + extended + size
+        if not await self._fill(end):
+            return None
+        opcode, payload = self._buf[0] & 0x0F, bytes(self._buf[2 + extended:end])
+        del self._buf[:end]
+        return opcode, payload
+
+    async def leave(self, how: str) -> None:
+        """``close`` sends CLOSE 1000, ``eof`` closes the socket, ``reset`` resets
+        it, and ``rst_stream`` resets the stream."""
+        sock = self.wire.writer.get_extra_info('socket')
+        if how == 'close':
+            await self.send(8, (1000).to_bytes(2, 'big'))
+        elif how == 'rst_stream':
+            await self.wire.send(self.h2_frame(3, 0, 1, (8).to_bytes(4, 'big')))
+        else:
+            if how == 'reset':
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            await self.wire.aclose()
 
 
 class LazyWire:
@@ -280,6 +385,12 @@ class Served:
         self.lazy_wires.append(w)
         await w.connect(('127.0.0.1', port or self.server.port))
         return w
+
+    async def websocket(self, path: str = '/ws', *, http2: bool = False) -> WebSocketWire:
+        """An accepted WebSocket; over HTTP/2 the server needs BB_H2_ENABLE_WEBSOCKET."""
+        ws = WebSocketWire(await self.wire(), http2)
+        assert await ws.open(path) == (200 if http2 else 101)
+        return ws
 
     def _client_tls(self, alpn: list[str] | None,
                     tls: bool | ssl.SSLContext | None) -> ssl.SSLContext | None:
