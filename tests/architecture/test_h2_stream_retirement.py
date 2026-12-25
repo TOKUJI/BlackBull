@@ -651,31 +651,9 @@ async def test_retirement_during_body_credit_wait_does_not_encode_unsent_trailer
     sibling = actor.make_sender(3)
     trailer = (b"x-retired-trailer", b"must-not-enter-hpack")
 
-    await retired(
-        {
-            "type": "http.response.start",
-            "status": 200,
-            "headers": [],
-            "trailers": True,
-        }
-    )
-    await retired(
-        {"type": "http.response.body", "body": b"x", "more_body": True}
-    )
-    auto_flush = retired._auto_flush_task
-    assert auto_flush is not None
-    auto_flush.cancel()
-    await asyncio.gather(auto_flush, return_exceptions=True)
     retired.connection_window_size = 0
     trailer_task = asyncio.create_task(
-        retired(
-            {
-                "type": "http.response.trailers",
-                "headers": [trailer],
-                "more_trailers": False,
-            }
-        )
-    )
+        retired(NativeResponse.with_trailers(200, [], b"x", [trailer])))
     while retired._window_open is None:
         await asyncio.sleep(0)
 

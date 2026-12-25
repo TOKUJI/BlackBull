@@ -77,8 +77,6 @@ async def _rig(credit=5, stream_credit=100):
     try:
         yield writer, window, senders, start
     finally:
-        tasks.extend(s._auto_flush_task for s in senders
-                     if s._auto_flush_task is not None)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -104,14 +102,10 @@ async def _emit(sender, mode, body=b'hello'):
         await sender(NativeResponse(body=body, more_body=True))
         if mode == 'trailers':
             await sender(NativeResponse(trailers=[(b'grpc-status', b'0')]))
-        else:
-            task = sender._auto_flush_task
-            if task is not None:
-                await task
 
 
 @pytest.mark.parametrize('mode', ['data', 'bytes', 'dict', 'native',
-                                 'trailers', 'native_with_trailers', 'auto_flush', 'ws'])
+                                 'trailers', 'native_with_trailers', 'first_chunk', 'ws'])
 async def test_concurrent_stream_cannot_reuse_credit_during_drain(mode):
     async with _rig() as (writer, window, senders, start):
         first = start(_emit(senders[0], mode))
@@ -134,7 +128,7 @@ async def test_concurrent_stream_cannot_reuse_credit_during_drain(mode):
 
 
 @pytest.mark.parametrize('mode', ['data', 'bytes', 'dict', 'native',
-                                 'trailers', 'native_with_trailers', 'auto_flush', 'ws'])
+                                 'trailers', 'native_with_trailers', 'first_chunk', 'ws'])
 async def test_sufficient_credit_allows_parallel_writes(mode):
     async with _rig(credit=10) as (writer, _, senders, start):
         first = start(_emit(senders[0], mode))
@@ -262,25 +256,6 @@ async def test_partial_send_respects_maximum_frame_payload():
         assert writer.frames == [(0, 0, 1, b'he'), (0, 0, 1, b'll'), (0, 1, 1, b'o')]
 
 
-async def test_second_body_takes_buffer_ownership_before_waiting_for_drain():
-    async with _rig(credit=10) as (writer, _, senders, start):
-        sender = senders[0]
-
-        async def respond():
-            await sender(NativeResponse(status=200, header=[], expects_trailers=True))
-            await sender(NativeResponse(body=b'hello', more_body=True))
-            await sender(NativeResponse(body=b'-more'))
-            await sender(NativeResponse(trailers=[(b'grpc-status', b'0')]))
-
-        task = start(respond())
-        await writer.entered.wait()
-        await _turn()
-        assert writer.body() == b'hello', 'auto-flush must not send the same chunk'
-        writer.release.set()
-        await task
-        assert writer.body() == b'hello-more'
-
-
 async def test_client_stream_reset_during_upload_does_not_return_send_credit():
     writer = _Writer()
     client = HTTP2Client('localhost', 1)
@@ -352,12 +327,9 @@ async def test_trailers_waiting_for_credit_preserve_connection_header_order():
         sender, other = senders
 
         async def respond():
-            await sender(NativeResponse(status=200, header=[], expects_trailers=True))
-            await sender(NativeResponse(body=b'hello', more_body=True))
-            # A different stream consumes the connection credit before the
-            # trailers take the buffered chunk, without yielding to auto-flush.
-            await other(b'world')
-            await sender(NativeResponse(trailers=[(b'grpc-status', b'0')]))
+            await other(b'world')       # takes the connection's credit
+            await sender(NativeResponse.with_trailers(
+                200, [], b'hello', [(b'grpc-status', b'0')]))
 
         task = start(respond())
         await _turn()
@@ -372,20 +344,6 @@ async def test_trailers_waiting_for_credit_preserve_connection_header_order():
         assert (b':status', b'200') in third_headers
         assert (b'grpc-status', b'0') in third_headers
         assert decoded[-1] == (1, [(b'grpc-status', b'0')])
-
-
-async def test_buffered_body_obeys_reduced_peer_frame_size():
-    async with _rig(credit=40000, stream_credit=40000) as (writer, _, senders, _):
-        writer.release.set()
-        sender = senders[0]
-        sender.apply_settings(max_frame_size=32768)
-        payload = b'x' * 20000
-        await sender(NativeResponse(status=200, header=[], expects_trailers=True))
-        await sender(NativeResponse(body=payload, more_body=True))
-        sender.apply_settings(max_frame_size=16384)
-        await sender(NativeResponse(trailers=[(b'grpc-status', b'0')]))
-        assert writer.body(1) == payload
-        assert all(len(body) <= 16384 for kind, _, _, body in writer.frames if kind == 0)
 
 
 @pytest.mark.parametrize('outcome', ['cancel', 'timeout'])

@@ -188,11 +188,7 @@ async def test_a_generated_response_keeps_its_length_rule(
 
     if outcome == 'broken':
         assert refusals == [1]
-        if first is not None and first[0] == 500:
-            # HTTP/2 holds a first chunk for coalescing when trailers follow,
-            # so the break may land before HEADERS: refused, not broken.
-            assert protocol == 'http2' and trailers and following == b'next'
-        elif protocol == 'http1':
+        if protocol == 'http1':
             assert following is None, 'a broken response left the connection reusable'
         else:
             assert first is None, f'stream 1 was not reset: {first}'

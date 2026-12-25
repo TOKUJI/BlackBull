@@ -1,19 +1,22 @@
 """What one HTTP/2 stream sends arrives whole and in order, or the stream is reset."""
 import asyncio
+import sys
 
 import pytest
 from hpack import Decoder, Encoder
 
-from blackbull import BlackBull
+from blackbull import BlackBull, WebSocketDisconnect
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse
+from blackbull.utils import Scheme
+from blackbull.server.sender import FlowControlStalled
 from tests.harness import WebSocketWire, read_h2_frame, served
 from tests.integration.test_connection_close import LOOPS
 
 pytestmark = pytest.mark.integration
 
 DATA, HEADERS, RST_STREAM, SETTINGS, WINDOW_UPDATE = 0, 1, 3, 4, 8
-CANCEL = 8
+INTERNAL_ERROR, CANCEL = 2, 8
 WINDOW = 65_535
 frame = WebSocketWire.h2_frame
 
@@ -53,6 +56,9 @@ class Client:
     async def allow(self, stream: int, octets: int) -> None:
         await self._wire.send(frame(WINDOW_UPDATE, 0, stream, octets.to_bytes(4, 'big')))
 
+    async def reset(self, stream: int) -> None:
+        await self._wire.send(frame(RST_STREAM, 0, stream, CANCEL.to_bytes(4, 'big')))
+
     async def read(self, until) -> None:
         while not until():
             kind, flags, stream, payload = await read_h2_frame(self._reader)
@@ -83,7 +89,7 @@ def _app():
     return app, events
 
 
-def _contended(app, rest):
+def _contended(app, rest, header=()):
     """``/`` sends its first chunk just as ``/other`` takes the connection's credit."""
     taken, ready = asyncio.Event(), asyncio.Event()
 
@@ -96,7 +102,7 @@ def _contended(app, rest):
     @app.route(path='/')
     async def slow(conn, receive, send):
         await ready.wait()
-        await send(NativeResponse(status=200, header=[], expects_trailers=True))
+        await send(NativeResponse(status=200, header=[*header], expects_trailers=True))
         taken.set()             # wakes /other before anything this send starts
         await send(NativeResponse(body=b'a' * 10_000, more_body=True))
         await rest(conn, send)
@@ -131,6 +137,30 @@ def test_a_chunk_that_waits_for_credit_is_not_overtaken(run, chunks):
             assert client.body[1] == b'a' * 10_000 + b'b' * 100 * chunks
             assert client.trailers[1] == {'x-end': '1'}
         assert events == ['request_completed']
+
+    run(main())
+
+
+@LOOPS
+@pytest.mark.parametrize('header, broken', [
+    ((), NativeResponse(status=500, header=[], body=b'late')),
+    (((b'content-length', b'10050'),), NativeResponse(body=b'b' * 100, more_body=True)),
+], ids=['a second head', 'more than the stated length'])
+def test_a_reset_comes_after_the_chunk_that_waited(run, header, broken):
+    async def rest(_, send):
+        await send(broken)
+
+    async def main():
+        app, _ = _app()
+        _contended(app, rest, header)
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/', '/other')
+            await client.read(lambda: sum(map(len, client.body.values())) == WINDOW)
+            await asyncio.sleep(0.05)
+            await client.allow(0, WINDOW)
+            assert await client.finish(1) == INTERNAL_ERROR
+            assert client.body[1] == b'a' * 10_000
 
     run(main())
 
@@ -202,7 +232,7 @@ def test_the_end_of_a_response_waits_for_the_send_underway(run):
 @pytest.mark.parametrize('trailers', [False, True])
 def test_a_send_cut_by_the_application_does_not_end_normally(run, trailers):
     async def main():
-        app, events = _app()
+        app, _ = _app()
 
         @app.route(path='/')
         async def answer(conn, receive, send):
@@ -222,34 +252,142 @@ def test_a_send_cut_by_the_application_does_not_end_normally(run, trailers):
             await client.allow(0, WINDOW)
             await client.allow(1, WINDOW)
             assert await client.finish(1) != 'end'
-        assert 'request_completed' not in events
 
     run(main())
 
 
 @LOOPS
-def test_a_first_chunk_that_gets_no_credit_resets_the_stream(run, write_timeout):
+def test_a_first_chunk_is_not_lost_when_credit_comes_late(run, write_timeout):
     write_timeout(0.3)
-    told = []
 
     async def rest(_, send):
         await asyncio.sleep(0.6)
-        try:
-            await send(NativeResponse(body=b'b' * 100, more_body=True))
-            await send(NativeResponse(trailers=[(b'x-end', b'1')]))
-        except Exception as exc:
-            told.append(exc)
-            raise
+        await send(NativeResponse(body=b'b' * 100, more_body=True))
+        await send(NativeResponse(trailers=[(b'x-end', b'1')]))
 
     async def main():
-        app, events = _app()
+        app, _ = _app()
         _contended(app, rest)
         async with served(app) as server:
             client = Client(await server.wire(alpn=['h2']))
             await client.start('/', '/other')
-            assert await client.finish(1) == CANCEL
+            await asyncio.sleep(0.5)
+            await client.allow(0, WINDOW)
+            assert await client.finish(1) == 'end'
+            assert client.body[1] == b'a' * 10_000 + b'b' * 100
+
+    run(main())
+
+
+@LOOPS
+def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run):
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=200, header=[], expects_trailers=True))
+            await send(NativeResponse(body='text', more_body=True))
+            await asyncio.sleep(0)
+            await send(NativeResponse(trailers=[(b'x-end', b'1')]))
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/')
+            assert await client.finish(1) == INTERNAL_ERROR
             assert 1 not in client.trailers
-        assert 'request_completed' not in events
+
+    run(main())
+
+
+@LOOPS
+def test_a_stall_resets_the_stream_while_the_handler_waits(run, write_timeout):
+    write_timeout(0.3)
+    heard = []
+
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            async def produce():
+                await send(NativeResponse(status=200, header=[]))
+                await send(NativeResponse(body=bytes(100_000), more_body=True))
+
+            sent = asyncio.create_task(produce())
+            await receive()
+            heard.append((await receive())['type'])
+            for attempt in (sent, send(NativeResponse(body=b'more'))):
+                with pytest.raises(FlowControlStalled):
+                    await attempt
+                heard.append('stalled')
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/')
+            async with asyncio.timeout(2):
+                assert await client.finish(1) == CANCEL
+        assert heard == ['http.disconnect', 'stalled', 'stalled']
+
+    run(main())
+
+
+@LOOPS
+def test_a_stall_ends_a_websocket(run, write_timeout, monkeypatch):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    write_timeout(0.3)
+    ended = []
+
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/ws', scheme=Scheme.websocket)
+        async def serve(ws):
+            await ws.accept()
+            try:
+                await ws.receive()
+                await ws.send(bytes(100_000))
+                await ws.send('more')
+            finally:
+                ended.append(sys.exception())
+
+        async with served(app) as server:
+            ws = await server.websocket(http2=True)
+            await ws.send(1, b'go')
+            body, kind = b'', DATA
+            async with asyncio.timeout(2):
+                while kind != RST_STREAM:
+                    kind, flags, _, payload = await read_h2_frame(ws.wire.reader)
+                    if kind == DATA:
+                        assert not flags & 1
+                        body += payload
+            assert int.from_bytes(payload, 'big') == CANCEL
+            assert len(body) == WINDOW
+        assert isinstance(ended[0], WebSocketDisconnect)
+
+    run(main())
+
+
+@LOOPS
+def test_a_send_of_which_nothing_left_can_be_repeated(run):
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=200, header=[(b'content-length', b'100')]))
+            body = NativeResponse(body=b'x' * 100)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(send(body), 0.05)
+            await send(body)
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/', window=0)
+            await asyncio.sleep(0.2)
+            await client.allow(1, 100)
+            assert await client.finish(1) == 'end'
+            assert client.body[1] == b'x' * 100
 
     run(main())
 
@@ -281,6 +419,44 @@ def test_only_the_progress_of_the_stream_extends_its_deadline(run, write_timeout
             async with asyncio.timeout(2):
                 assert await client.finish(1) == CANCEL
             giving.cancel()
+
+    run(main())
+
+
+@LOOPS
+@pytest.mark.parametrize('leaves', [False, True], ids=['reset', 'disconnect'])
+def test_a_first_chunk_that_waits_ends_with_its_stream(run, leaves):
+    went_on = []
+
+    async def main():
+        app, events = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=200, header=[], expects_trailers=True,
+                                      body=b'a' * 100, more_body=True))
+            went_on.append(conn)
+
+        @app.route(path='/later')
+        async def later():
+            return bytes(WINDOW)
+
+        async with served(app) as server:
+            wire = await server.wire(alpn=['h2'])
+            client = Client(wire)
+            await client.start('/', window=0)
+            await asyncio.sleep(0.1)
+            if leaves:
+                wire.writer.close()
+            else:
+                await client.reset(1)
+                await client.get(3, '/later')
+                await client.allow(3, WINDOW)
+                assert await client.finish(3) == 'end'
+                assert 1 not in client.body
+            await asyncio.sleep(0.1)
+        assert not went_on
+        assert events != ['request_completed']
 
     run(main())
 

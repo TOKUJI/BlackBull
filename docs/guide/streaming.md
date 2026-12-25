@@ -127,9 +127,14 @@ indefinitely.
 
 HTTP/2 writes require both stream and connection flow-control credit.
 The next generator yield waits for send to finish, so a closed window applies
-backpressure. BB_WRITE_TIMEOUT bounds an individual socket/credit wait;
+backpressure. BB_WRITE_TIMEOUT bounds a socket wait, and the time a stream may
+go without progress for want of credit;
 BB_REQUEST_TIMEOUT can impose a total handler budget, including intentional
 long-lived streams. These waits do not need application-side polling.
+
+A `send` that runs out of that time, or is cancelled (`asyncio.wait_for`),
+after part of its chunk has left resets the stream: every later `send` raises
+and `receive()` reports a disconnect.
 
 ## When SSE, when WebSocket, when chunked HTTP
 
