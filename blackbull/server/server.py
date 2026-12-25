@@ -55,6 +55,12 @@ def _http_tls_context(certfile, keyfile) -> ssl.SSLContext:
     return _tls_context(certfile, keyfile, ('h2', 'http/1.1'))
 
 
+def _require_client_certificate(contexts, ca_cert: str) -> None:
+    for context in contexts:
+        context.load_verify_locations(cafile=ca_cert)
+        context.verify_mode = ssl.CERT_REQUIRED
+
+
 def _listener_from_args(port, unix_path, inherited_fd, tls=None) -> Listener:
     """The old way of saying it — one port, one path, or one fd — as a listener."""
     if inherited_fd is not None:
@@ -272,13 +278,13 @@ class _Listening:
 
     def __init__(self, admission, sock, factory, ssl_context, backlog: int, *, deferred=False) -> None:
         self._admission = admission
-        self._sock = sock
+        self.sock = sock
         #: Accepts per readable wakeup: one full queue, so a burst that
         #: fills it is never left to overflow while it drains.
         self._backlog = backlog
         self._fd = sock.fileno()
         self._factory = factory
-        self._tls = ssl_context
+        self.tls = ssl_context
         self._reading = False
         self._stopped = False
         self._deferred = deferred
@@ -317,14 +323,14 @@ class _Listening:
         try:
             self.stop()
         finally:
-            self._sock.close()
+            self.sock.close()
 
     def _on_readable(self) -> None:
         for _ in range(self._backlog):
             if not self._reading:
                 return
             try:
-                conn, _address = self._sock.accept()
+                conn, address = self.sock.accept()
             except ConnectionAbortedError:
                 continue
             except (BlockingIOError, InterruptedError):
@@ -336,12 +342,12 @@ class _Listening:
                 loop.call_exception_handler({
                     'message': 'socket.accept() out of system resource',
                     'exception': exc,
-                    'socket': self._sock,
+                    'socket': self.sock,
                 })
                 self.stop_reading()
                 self._retry = loop.call_later(_ACCEPT_RETRY_DELAY, self._retried)
                 return
-            self._admission.connect(conn, self._factory, self._tls)
+            self._admission.connect(conn, self._factory, self.tls, address)
 
     def _retried(self) -> None:
         self._retry = None
@@ -417,7 +423,7 @@ class _ConnectionAdmission:
         self._listening = listening
         return list(listening)
 
-    def connect(self, conn, factory, ssl_context) -> None:
+    def connect(self, conn, factory, ssl_context, peer=None) -> None:
         """Hand one accepted socket to the loop, counted until it closes."""
         try:
             protocol = self.hold(factory())
@@ -427,12 +433,12 @@ class _ConnectionAdmission:
         loop = self._loop or asyncio.get_running_loop()
         if _EAGER_TASKS:
             task = create_eager_task(
-                self._connected(loop, conn, protocol, ssl_context),
+                self._connected(loop, conn, protocol, ssl_context, peer),
                 loop=loop)
         else:
             started: list = []
             task = loop.create_task(self._connected(
-                loop, conn, protocol, ssl_context, started))
+                loop, conn, protocol, ssl_context, peer, started))
             # Cancelled before its first step, the coroutine never runs its
             # own cleanup.
             task.add_done_callback(
@@ -451,7 +457,7 @@ class _ConnectionAdmission:
         conn.close()
         self.release(protocol)
 
-    async def _connected(self, loop, conn, protocol, ssl_context,
+    async def _connected(self, loop, conn, protocol, ssl_context, peer,
                          started: list | None = None) -> None:
         if started is not None:
             started.append(True)
@@ -465,6 +471,9 @@ class _ConnectionAdmission:
                                       if ssl_context is not None else None))
         except Exception as exc:
             self._abandon(task, conn, protocol)
+            if (isinstance(exc, ssl.SSLCertVerificationError)
+                    or getattr(exc, 'reason', None) == 'PEER_DID_NOT_RETURN_A_CERTIFICATE'):
+                logger.info('refused the client certificate of %s: %s', peer, exc)
             # Swallowed, as the loop's own accept does: a raise here would
             # surface as "Task exception was never retrieved".
             if loop.get_debug():
@@ -800,8 +809,10 @@ class Server:
         # ``None`` = the caller said it the old way; ``open_socket`` builds
         # the one listener that stands for it.
         self._listeners = list(listeners) if listeners else None
+        self._stated = tuple(listeners or ())
         #: ``[(Listener, [socket, ...]), ...]`` — what is actually bound.
         self.bound_listeners: list = []
+        self._running_servers: list[_Listening] = []
         self._max_connections = max_connections
         logger.info('max_connections=%s (%s)', *_max_connections_report(max_connections))
         self._lifespan_cm: LifespanManager | None = None
@@ -837,7 +848,9 @@ class Server:
         if bool(certfile) != bool(keyfile):
             raise TypeError('certfile and keyfile go together; pass both or neither.')
 
-        self._ssl_context = ssl_context
+        self._client_ca: str | None = None
+        self._ssl_context = self._raw_ssl_context = None
+        self.ssl_context = ssl_context
         self.keyfile = keyfile
         self.certfile = certfile
         self.make_ssl_context()
@@ -855,24 +868,49 @@ class Server:
 
     @property
     def ssl_context(self):
-        """The context a listener built from ``certfile``/``keyfile`` uses.
+        """The context of the server's own ports: HTTP, and each raw protocol
+        with ``tls=True``, for which certfile and keyfile make one without ALPN.
 
-        Assigning it re-points every bound listener that was carrying the
-        previous one — which is what makes configuring mTLS after
-        ``open_socket()`` work, and what keeps ``bound_listeners`` honest about
-        what is actually being served.  A listener the caller stated carries
-        its own context and is left alone, because identity is the difference
-        between "the server's" and "its own".
+        Assigning it changes them all at any time, for the connections that
+        follow; the raw ports then accept its ALPN protocols too.  A listener the
+        caller stated keeps its own.
         """
         return self._ssl_context
 
     @ssl_context.setter
     def ssl_context(self, value):
-        previous = getattr(self, '_ssl_context', None)
-        self._ssl_context = value
-        for index, (listener, socks) in enumerate(getattr(self, 'bound_listeners', ())):
-            if listener.tls is previous:
-                self.bound_listeners[index] = (replace(listener, tls=value), socks)
+        if value is not self._ssl_context:
+            self._use_tls(value, value)
+
+    def _use_tls(self, http: ssl.SSLContext | None, raw: ssl.SSLContext | None) -> None:
+        bound = [(self._with_tls(listener, http, raw), socks)
+                 for listener, socks in self.bound_listeners]
+        if http is not None and self._client_ca is not None:
+            _require_client_certificate({http, raw}, self._client_ca)
+        self._ssl_context, self._raw_ssl_context, self.bound_listeners = http, raw, bound
+        tls = {sock: listener.tls for listener, socks in self.bound_listeners for sock in socks}
+        for entry in self._running_servers:
+            entry.tls = tls.get(entry.sock, entry.tls)
+
+    def _with_tls(self, listener: Listener, http: ssl.SSLContext | None,
+                  raw: ssl.SSLContext | None) -> Listener:
+        """*listener* with the one of these contexts it uses, unless the caller stated it."""
+        if any(listener is stated for stated in self._stated):
+            return listener
+        return replace(listener, tls=self._own_tls(listener.speaks, http, raw))
+
+    def _own_tls(self, speaks: str, http: ssl.SSLContext | None,
+                 raw: ssl.SSLContext | None) -> ssl.SSLContext | None:
+        if speaks == HTTP:
+            return http
+        if not self._protocol_registry.raw_bindings[speaks].tls:
+            return None
+        if raw is None:
+            raise RuntimeError(
+                f'Raw protocol binding {speaks!r} requires TLS '
+                f'(tls=True) but the server has no certificate configured '
+                f'— pass certfile/keyfile or an ssl_context.')
+        return raw
 
     @property
     def keyfile(self):
@@ -907,24 +945,29 @@ class Server:
 
 
     def make_ssl_context(self):
+        """Load ``certfile`` and ``keyfile``, for the connections that follow."""
         logger.debug(self.certfile)
         logger.debug(self.keyfile)
         if not self.certfile or not self.keyfile:
             # ``__init__`` calls this before both properties are set; defer
             # rather than raise, so the half-configured state is not an error.
             return
-        self.ssl_context = _http_tls_context(self.certfile, self.keyfile)
+        # No ALPN on a raw port: it must not claim to speak HTTP.
+        self._use_tls(_http_tls_context(self.certfile, self.keyfile),
+                      _tls_context(self.certfile, self.keyfile))
 
     def configure_mtls(self, ca_cert: str) -> None:
-        """Require a client certificate signed by *ca_cert*.
+        """Require a client certificate signed by *ca_cert* on every port that
+        uses ``ssl_context``, for the connections that follow, also after
+        another context is assigned or loaded.
 
         TLS must already be configured; on a plaintext server this raises
         ``RuntimeError`` rather than silently serving without mTLS.
         """
         if self.ssl_context is None:
             raise RuntimeError('configure_mtls() requires TLS to be configured first.')
-        self.ssl_context.verify_mode = ssl.CERT_REQUIRED
-        self.ssl_context.load_verify_locations(cafile=ca_cert)
+        _require_client_certificate({self._ssl_context, self._raw_ssl_context}, ca_cert)
+        self._client_ca = ca_cert
 
     @property
     def active_connections(self) -> int:
@@ -938,19 +981,6 @@ class Server:
         """One buffered protocol per accept; ``_ConnectionAdmission`` serves it."""
         return partial(_ServedConnection,
                        (self, bound_binding, get_settings().write_timeout))
-
-    def _raw_tls_context(self):
-        """TLS context for ``tls=True`` raw bindings.
-
-        When cert/key paths are available a dedicated context is built without
-        the HTTP listener's ``h2``/``http/1.1`` ALPN list — a raw-protocol
-        client offering its own ALPN token (e.g. ``mqtt``) must not fail the
-        handshake on no-overlap.  A caller-supplied ``ssl_context`` is reused
-        as-is (there is nothing to rebuild it from).
-        """
-        if not (self.certfile and self.keyfile):
-            return self.ssl_context
-        return _tls_context(self.certfile, self.keyfile)
 
     async def _serve_connection(self, reader, writer, transport, connection_id: str, *,
                                 bound_binding=None):
@@ -976,6 +1006,12 @@ class Server:
             peername = (_unix_address(peername), None)
         ssl_object = transport.get_extra_info('ssl_object')
         ssl_flag = ssl_object is not None
+        # The listener's context ruled the handshake; sni_callback may replace ssl_object.context.
+        if (ssl_object is not None
+                and transport.get_extra_info('sslcontext').verify_mode is ssl.CERT_REQUIRED
+                and not ssl_object.getpeercert(True)):
+            logger.info('refused %s: its TLS session began before configure_mtls()', peername)
+            return
         alpn = ssl_object.selected_alpn_protocol() if ssl_object else None
 
         # No setsockopt on this path, by design: SO_SNDBUF / SO_RCVBUF /
@@ -1050,7 +1086,9 @@ class Server:
 
             if not acquired:
                 for listener in listeners:
-                    acquired.append((listener, self._bind_listener(listener, _cfg)))
+                    acquired.append((
+                        self._with_tls(listener, self._ssl_context, self._raw_ssl_context),
+                        self._bind_listener(listener, _cfg)))
 
             if not replacement:
                 self._bind_protocol_sockets(
@@ -1124,13 +1162,8 @@ class Server:
         for binding in self._protocol_registry.raw_bindings.values():
             if binding.port is None:
                 continue
-            if binding.tls and self.ssl_context is None:
-                raise RuntimeError(
-                    f'Raw protocol binding {binding.name!r} requires TLS '
-                    f'(tls=True) but the server has no certificate configured '
-                    f'— pass certfile/keyfile or an ssl_context.')
-            tls_context = self._raw_tls_context() if binding.tls else None
-            yield Listener(Tcp(binding.port), speaks=binding.name, tls=tls_context)
+            tls = self._own_tls(binding.name, self._ssl_context, self._raw_ssl_context)
+            yield Listener(Tcp(binding.port), speaks=binding.name, tls=tls)
 
     def _bind_protocol_sockets(self, _cfg, *, acquired, protocol_ports):
         """Bind each port-bound protocol without SO_REUSEPORT."""
@@ -1209,20 +1242,15 @@ class Server:
 
             _validate_unique_socket_fds(self.bound_listeners)
 
-            listening = []
-            for listener, socks in self.bound_listeners:
-                binding = (None if listener.speaks == HTTP else
-                           self._protocol_registry.raw_bindings.get(listener.speaks))
-                factory = self.connection_protocol_factory(binding)
-                listening += [((factory, listener.tls), sock) for sock in socks]
-            for _spec, sock in listening:
+            sockets = [sock for _listener, socks in self.bound_listeners for sock in socks]
+            for sock in sockets:
                 if sock.type != socket.SOCK_STREAM:
                     raise ValueError(f'A Stream Socket was expected, got {sock!r}')
 
             self._running_servers = []
             logger.info(
                 'Bound %d listener(s); accepting when lifespan startup '
-                'completes', len(listening))
+                'completes', len(sockets))
             try:
                 async with LifespanManager(self.app, budget,
                                            abandon_on=self._stopped_event):
@@ -1233,11 +1261,12 @@ class Server:
                         if readiness.initial:
                             stage = None
                     if stage is None:
-                        self._open_accepting(listening)
+                        self._open_accepting(self._accept_entries())
                     else:
                         deferred = {sock for listener, socks in self.bound_listeners
                                     if readiness.defers(listener) for sock in socks}
-                        self._open_accepting(listening, preserve_listener=True, deferred=deferred)
+                        self._open_accepting(self._accept_entries(), preserve_listener=True,
+                                             deferred=deferred)
                         if not self._stopping:
                             readiness.armed(worker_id)
                     startup_committed = True
@@ -1289,6 +1318,15 @@ class Server:
 
         logger.info('Server has been stopped.')
 
+    def _accept_entries(self) -> list:
+        entries = []
+        for listener, socks in self.bound_listeners:
+            binding = (None if listener.speaks == HTTP else
+                       self._protocol_registry.raw_bindings.get(listener.speaks))
+            factory = self.connection_protocol_factory(binding)
+            entries += [((factory, listener.tls), sock) for sock in socks]
+        return entries
+
     def _open_accepting(self, listening, backlog: int | None = None, *,
                         preserve_listener: bool = False, deferred=()) -> None:
         if self._stopping:
@@ -1339,7 +1377,7 @@ class Server:
 
         # Close every listener first, so the drain is over a set that only
         # shrinks.  A failed close must not strand the remaining listeners.
-        running_servers = list(getattr(self, '_running_servers', ()))
+        running_servers = list(self._running_servers)
         connecting = self._admission.close()
         errors = [_close_servers(running_servers)]
         self._stopped_event.set()

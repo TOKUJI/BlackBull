@@ -138,21 +138,23 @@ class LazyWire:
     close_notify has come.
     """
 
-    def __init__(self, sock: socket.socket, tls: ssl.SSLContext | None):
+    def __init__(self, sock: socket.socket, tls: ssl.SSLContext | None,
+                 session: ssl.SSLSession | None = None):
         self._sock = sock
         self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
-        self._tls = tls and tls.wrap_bio(self._incoming, self._outgoing)
+        self.tls = tls and tls.wrap_bio(self._incoming, self._outgoing, session=session)
 
     async def connect(self, address) -> None:
         async with asyncio.timeout(TIMEOUT):
             await asyncio.get_running_loop().sock_connect(self._sock, address)
-            while self._tls is not None:
+            while self.tls is not None:
                 try:
-                    self._tls.do_handshake()
+                    self.tls.do_handshake()
                     return await self._flush()
                 except ssl.SSLWantReadError:
                     await self._flush()
-                    await self._fill(65536)
+                    if not await self._fill(65536):
+                        self._incoming.write_eof()
 
     async def _flush(self) -> None:
         await asyncio.get_running_loop().sock_sendall(self._sock, self._outgoing.read())
@@ -164,20 +166,20 @@ class LazyWire:
 
     async def send(self, data: bytes) -> None:
         async with asyncio.timeout(TIMEOUT):
-            if self._tls is None:
+            if self.tls is None:
                 await asyncio.get_running_loop().sock_sendall(self._sock, data)
             else:
-                self._tls.write(data)
+                self.tls.write(data)
                 await self._flush()
 
     async def recv(self, n: int = 65536) -> bytes:
         """Up to *n* octets, or ``b''`` once the server has ended its side."""
         async with asyncio.timeout(TIMEOUT):
-            if self._tls is None:
+            if self.tls is None:
                 return await asyncio.get_running_loop().sock_recv(self._sock, n)
             while True:
                 try:
-                    return self._tls.read(n)
+                    return self.tls.read(n)
                 except ssl.SSLWantReadError:
                     if not await self._fill(n):
                         return b''
@@ -210,7 +212,7 @@ class LazyWire:
 
     async def close_notify(self) -> None:
         try:
-            self._tls.unwrap()
+            self.tls.unwrap()
         except ssl.SSLWantReadError:
             await self._flush()
 
@@ -266,18 +268,23 @@ class Served:
         return w
 
     async def lazy_wire(self, *, alpn: list[str] | None = None, rcvbuf: int | None = None,
-                        port: int | None = None, tls: bool | None = None) -> LazyWire:
-        """[`wire`][] for a client that reads late; *rcvbuf* bounds what its kernel takes."""
+                        port: int | None = None, tls: bool | ssl.SSLContext | None = None,
+                        session: ssl.SSLSession | None = None) -> LazyWire:
+        """[`wire`][] for a client that reads late, or resumes *session*; *rcvbuf*
+        bounds what its kernel takes."""
         sock = socket.socket()
         sock.setblocking(False)
         if rcvbuf is not None:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
-        w = LazyWire(sock, self._client_tls(alpn, tls))
+        w = LazyWire(sock, self._client_tls(alpn, tls), session)
         self.lazy_wires.append(w)
         await w.connect(('127.0.0.1', port or self.server.port))
         return w
 
-    def _client_tls(self, alpn: list[str] | None, tls: bool | None) -> ssl.SSLContext | None:
+    def _client_tls(self, alpn: list[str] | None,
+                    tls: bool | ssl.SSLContext | None) -> ssl.SSLContext | None:
+        if isinstance(tls, ssl.SSLContext):
+            return tls
         if not (self.tls if tls is None else tls):
             return None
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -300,9 +307,15 @@ async def served(app, *, tls: bool = False, **server_kwargs):
         ctx.set_alpn_protocols(['h2', 'http/1.1'])
         ctx.load_cert_chain(_HERE / 'cert.pem', _HERE / 'key.pem')
     server_kwargs.setdefault('listeners', [Listener(Tcp(0, '127.0.0.1'), tls=ctx)])
-    server = Server(app, **server_kwargs)
+    async with running(Server(app, **server_kwargs), tls=tls) as s:
+        yield s
+
+
+@asynccontextmanager
+async def running(server: Server, *, tls: bool = False):
+    """Run *server* for the block."""
     server.open_socket()
-    running = asyncio.create_task(server.run())
+    task = asyncio.create_task(server.run())
     s = Served(server, tls)
     try:
         yield s
@@ -312,7 +325,7 @@ async def served(app, *, tls: bool = False, **server_kwargs):
         for lw in s.lazy_wires:
             lw.close()
         await server.stop(drain_timeout=TIMEOUT)
-        await running
+        await task
 
 
 async def exchange(app, *requests: bytes, **server_kwargs) -> list[Response]:
