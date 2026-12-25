@@ -1265,8 +1265,10 @@ class HTTP2Sender(BaseSender):
         """Encode a head for the write that brings its content.
 
         ``None`` when there is nothing to add: a head that promises no content
-        has been written, or a second final head refused.
+        has been written, a second final head refused, or the stream has ended.
         """
+        if self._closed:        # encoding would advance the connection's HPACK table
+            return None
         forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
         informational = forbidden and is_informational(status)
         if self._final_head and not informational and await self._refuse_second_head():

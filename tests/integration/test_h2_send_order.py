@@ -38,6 +38,7 @@ class Client:
         self._wire = wire
         self._reader = getattr(wire, 'reader', wire)
         self._encoder, self._decoder = Encoder(), Decoder()
+        self.heads: dict[int, dict] = {}
         self.body: dict[int, bytes] = {}
         self.trailers: dict[int, dict] = {}
         self.ends: dict[int, str | int] = {}        # 'end', or the code of RST_STREAM
@@ -73,8 +74,7 @@ class Client:
                 self.body[stream] = self.body.get(stream, b'') + payload
             elif kind == HEADERS:
                 fields = dict(self._decoder.decode(payload))
-                if ':status' not in fields:
-                    self.trailers[stream] = fields
+                (self.heads if ':status' in fields else self.trailers)[stream] = fields
             elif kind == WINDOW_UPDATE and stream == 0:
                 self.credit += int.from_bytes(payload, 'big')
             elif kind == RST_STREAM:
@@ -568,6 +568,50 @@ def test_a_closed_stream_takes_no_credit_of_the_connection(run):
                 assert await client.finish(3) == 'end'
             assert len(client.body[1]) + len(client.body[3]) == 2 * WINDOW
             assert len(client.body[1]) == WINDOW
+
+    run(main())
+
+
+@LOOPS
+@pytest.mark.parametrize('final', [
+    (NativeResponse(status=200, header=[(b'x-final', b'1')], body=b'hi'),),
+    (b'hi', 200, [(b'x-final', b'1')]),
+], ids=['native', 'bytes'])
+def test_a_head_of_a_stream_reset_meanwhile_leaves_the_header_table_alone(run, final):
+    async def main():
+        app, _ = _app()
+        full, sent = asyncio.Event(), asyncio.Event()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=103, header=[(b'link', b'</a>')]))
+            await full.wait()
+            sending = asyncio.create_task(send(*final))     # the reset cancels the handler only
+            sending.add_done_callback(lambda _: sent.set())
+            await asyncio.wait([sending])
+
+        @app.route(path='/fill')
+        async def fill():
+            return bytes(6_000_000)
+
+        @app.route(path='/next')
+        async def after(conn, receive, send):
+            await sent.wait()
+            await send(NativeResponse(status=200, header=[(b'x-final', b'1')], body=b'ok'))
+
+        async with served(app) as server:
+            wire = await server.lazy_wire(alpn=['h2'], rcvbuf=65_536)
+            client = Client(wire)
+            await client.start('/', '/fill')
+            await client.allow(0, 1 << 25)
+            await client.allow(3, 1 << 25)
+            await asyncio.sleep(0.3)        # the socket takes no more
+            full.set()
+            await asyncio.sleep(0.1)        # the interim head waits for it
+            await client.reset(1)
+            await client.get(5, '/next')
+            assert await client.finish(5) == 'end'
+            assert client.heads[5].get('x-final') == '1'
 
     run(main())
 
