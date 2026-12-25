@@ -22,9 +22,9 @@ frame = WebSocketWire.h2_frame
 
 
 @pytest.fixture
-def write_timeout(monkeypatch):
-    def set_to(seconds):
-        monkeypatch.setenv('BB_WRITE_TIMEOUT', str(seconds))
+def time_limit(monkeypatch):
+    def set_to(seconds, name='BB_WRITE_TIMEOUT'):
+        monkeypatch.setenv(name, str(seconds))
         reset_settings_cache()
     yield set_to
     monkeypatch.undo()
@@ -70,6 +70,7 @@ class Client:
                 if ':status' not in fields:
                     self.trailers[stream] = fields
             elif kind == RST_STREAM:
+                assert stream not in self.ends, 'RST_STREAM after the end of the stream'
                 self.ends[stream] = int.from_bytes(payload, 'big')
             if kind in (DATA, HEADERS) and flags & 1:
                 self.ends[stream] = 'end'
@@ -257,8 +258,33 @@ def test_a_send_cut_by_the_application_does_not_end_normally(run, trailers):
 
 
 @LOOPS
-def test_a_first_chunk_is_not_lost_when_credit_comes_late(run, write_timeout):
-    write_timeout(0.3)
+def test_a_send_cut_by_the_request_timeout_resets_the_stream_once(run, time_limit):
+    time_limit(0.3, 'BB_REQUEST_TIMEOUT')
+
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer():
+            return bytes(100_000)
+
+        @app.route(path='/ok')
+        async def ok():
+            return b''
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/')
+            assert await client.finish(1) == CANCEL
+            await client.get(3, '/ok')
+            assert await client.finish(3) == 'end'
+
+    run(main())
+
+
+@LOOPS
+def test_a_first_chunk_is_not_lost_when_credit_comes_late(run, time_limit):
+    time_limit(0.3)
 
     async def rest(_, send):
         await asyncio.sleep(0.6)
@@ -301,8 +327,8 @@ def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run):
 
 
 @LOOPS
-def test_a_stall_resets_the_stream_while_the_handler_waits(run, write_timeout):
-    write_timeout(0.3)
+def test_a_stall_resets_the_stream_while_the_handler_waits(run, time_limit):
+    time_limit(0.3)
     heard = []
 
     async def main():
@@ -333,9 +359,9 @@ def test_a_stall_resets_the_stream_while_the_handler_waits(run, write_timeout):
 
 
 @LOOPS
-def test_a_stall_ends_a_websocket(run, write_timeout, monkeypatch):
+def test_a_stall_ends_a_websocket(run, time_limit, monkeypatch):
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
-    write_timeout(0.3)
+    time_limit(0.3)
     ended = []
 
     async def main():
@@ -395,8 +421,8 @@ def test_a_send_of_which_nothing_left_can_be_repeated(run):
 # -- waiting for credit -------------------------------------------------------
 
 @LOOPS
-def test_only_the_progress_of_the_stream_extends_its_deadline(run, write_timeout):
-    write_timeout(0.5)
+def test_only_the_progress_of_the_stream_extends_its_deadline(run, time_limit):
+    time_limit(0.5)
 
     async def main():
         app, _ = _app()

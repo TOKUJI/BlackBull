@@ -960,7 +960,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     log_cap_hit('request_timeout',
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
-                    await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
+                    if sid in self._senders:    # else the send it cut reset it
+                        await self.send_frame(
+                            self.factory.rst_stream(sid, ErrorCodes.CANCEL))
                     return False
                 return True
             handle = _timed

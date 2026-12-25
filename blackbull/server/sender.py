@@ -1590,28 +1590,7 @@ class HTTP2Sender(BaseSender):
                     report_dict(body)
                 body = _native_from_asgi(body)
 
-            if isinstance(body, bytes):
-                # RFC 9113 §8.1, as in the dict branch below.
-                if self._end_stream_sent:
-                    if not self._suppress_body:
-                        logger.warning(
-                            'HTTP2Sender: dropping bytes write on stream %d — '
-                            'END_STREAM already sent (ASGI app sent a body after '
-                            'the response was complete)',
-                            self._stream_id)
-                    return
-                headers = self._stated_fields(status, _as_response_fields(headers))
-                if self._remaining is not None and self._remaining != len(body):
-                    self._remaining = None
-                    raise ValueError('Content-Length does not match the response body')
-                if self._buffered_status is not None:
-                    await self._settle_buffered_head()
-                if self._log_record is not None:
-                    self._log_record.status = int(status)
-                    self._log_record.response_bytes += len(body)
-                await self._write_response_start_and_body(body, True, status, headers, False)
-
-            elif isinstance(body, NativeResponse):
+            if isinstance(body, NativeResponse):
                 if self._end_stream_sent:
                     if not self._suppress_body:
                         logger.warning(
@@ -1656,12 +1635,33 @@ class HTTP2Sender(BaseSender):
                                 self._log_record.resp_content_encoding = hv
                         self._log_record.mark('start_arm_out')
                 held = None
-                if body.body is not None:
+                if body._body is not None:
                     held = await self._handle_body_content(
                         body._body, not body.more_body, body)
                 if body._trailers is not None and not self._end_stream_sent:
                     await self._handle_trailers(
                         body._trailers, body.more_trailers, held or b'')
+
+            elif isinstance(body, bytes):
+                # RFC 9113 §8.1, as in the dict branch below.
+                if self._end_stream_sent:
+                    if not self._suppress_body:
+                        logger.warning(
+                            'HTTP2Sender: dropping bytes write on stream %d — '
+                            'END_STREAM already sent (ASGI app sent a body after '
+                            'the response was complete)',
+                            self._stream_id)
+                    return
+                headers = self._stated_fields(status, _as_response_fields(headers))
+                if self._remaining is not None and self._remaining != len(body):
+                    self._remaining = None
+                    raise ValueError('Content-Length does not match the response body')
+                if self._buffered_status is not None:
+                    await self._settle_buffered_head()
+                if self._log_record is not None:
+                    self._log_record.status = int(status)
+                    self._log_record.response_bytes += len(body)
+                await self._write_response_start_and_body(body, True, status, headers, False)
 
             elif isinstance(body, dict):
                 event_type = body.get('type', '')
