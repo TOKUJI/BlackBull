@@ -261,7 +261,7 @@ async def large(conn):
     ...
 ```
 
-Brotli and zstandard are optional extras:
+Gzip uses compression level 6. Brotli and zstandard are optional extras:
 
 ```bash
 pip install 'blackbull[compression]'

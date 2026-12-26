@@ -30,6 +30,27 @@ async def reply(middleware, codec=b'gzip'):
     return response
 
 
+@pytest.mark.asyncio
+async def test_zstd_jobs_do_not_share_a_compressor(monkeypatch):
+    zstd = pytest.importorskip('zstandard')
+    overlap = threading.Barrier(2, timeout=5)
+    instances = []
+
+    class Compressor:
+        def __init__(self, **kwargs):
+            pass
+
+        def compress(self, body):
+            instances.append(self)
+            overlap.wait()
+            return b'compressed'
+
+    monkeypatch.setattr(zstd, 'ZstdCompressor', Compressor)
+    mw = Compression(executor_threshold=1, executor_max_inflight=2)
+    await asyncio.gather(reply(mw, b'zstd'), reply(mw, b'zstd'))
+    assert instances[0] is not instances[1]
+
+
 def test_constructor_keeps_numeric_public_defaults():
     parameters = inspect.signature(Compression).parameters
     for name, default in [('min_size', Settings.compression_min_size),
@@ -76,9 +97,9 @@ async def test_executor_threshold_defaults_to_settings(monkeypatch, threshold, e
     compress = gzip.compress
     threads = []
 
-    def recorded(body):
+    def recorded(body, **kwargs):
         threads.append(threading.get_ident())
-        return compress(body)
+        return compress(body, **kwargs)
 
     monkeypatch.setattr(gzip, 'compress', recorded)
     kwargs = {} if explicit is None else {'executor_threshold': explicit}
@@ -100,13 +121,13 @@ async def test_inflight_limit_defaults_to_settings(monkeypatch, configured, expl
     entered, entered_twice, release = (threading.Event() for _ in range(3))
     calls = []
 
-    def blocked(body):
+    def blocked(body, **kwargs):
         calls.append(threading.get_ident())
         entered.set()
         if len(calls) == 2:
             entered_twice.set()
         assert release.wait(5)
-        return compress(body)
+        return compress(body, **kwargs)
 
     monkeypatch.setattr(gzip, 'compress', blocked)
     kwargs = {} if explicit is None else {'executor_max_inflight': explicit}
