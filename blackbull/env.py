@@ -472,7 +472,7 @@ def parse_setting(field: dataclasses.Field, raw: str | None) -> Any:
             warn_unless_boolean(meta['env'], raw, value)
             return value
     except ValueError:
-        pass
+        pass  # Parse failures and out-of-range values share the warning and fallback below.
     default = custom(None) if custom else field.default
     _warn_replaced(meta['env'], raw, 'not a valid value', default)
     return default
