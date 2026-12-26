@@ -26,7 +26,7 @@ from .messages import (
     MQTTUnsubscribe, MQTTUnsuback, MQTTPingresp, MQTTAuth,
     ProtocolLevel, ReasonCode, SESSION_EXPIRY_NEVER,
     split_shared, topic_matches_filter, validate_topic_name, validate_topic_filter, encode_packet,
-    encode_short_ack, _matches_filter,
+    encode_short_ack, _matches_filter, _InvalidPayloadFormat,
 )
 
 logger = logging.getLogger(__name__)
@@ -442,10 +442,15 @@ class BrokerActor(Actor):
                 msg = await self._inbox.get()
                 try:
                     if self._sweep_pending and not isinstance(msg, _SweepExpired):
-                        self._sweep_pending = False
-                        for will in self._sweep_expired():
-                            await self._publish_will(will)
-                    await self._handle(msg)
+                        try:
+                            await self._handle(_SweepExpired())
+                        except Exception:
+                            logger.exception("MQTT broker failed processing expiry")
+                    try:
+                        await self._handle(msg)
+                    except Exception as error:
+                        await self._retire_failed(msg, error)
+                        logger.exception("MQTT broker failed handling %s", type(msg).__name__)
                 finally:
                     self._inbox.task_done()
                 # A buffered producer/consumer pair must still let admission,
@@ -455,6 +460,20 @@ class BrokerActor(Actor):
             logger.debug("Broker mailbox closed; stopping run loop.")
         finally:
             self.close()
+
+    async def _retire_failed(self, msg: ActorMessage, error: Exception) -> None:
+        self._publish_admission(msg, False)
+        conn = msg.sender
+        if conn is None:
+            return
+        try:
+            await self._on_detach(conn, graceful=False)
+        except Exception as exc:
+            error.add_note(f"Detach failed with {type(exc).__name__}")
+        try:
+            await conn.send(Close(reason_code=ReasonCode.UNSPECIFIED_ERROR))
+        except Exception as exc:
+            error.add_note(f"Close failed with {type(exc).__name__}")
 
     # -- dispatch -----------------------------------------------------------
 
@@ -538,8 +557,14 @@ class BrokerActor(Actor):
         # Retire before the next inbox command, independently of how long the
         # sole writer needs to flush DISCONNECT and its preceding packets.
         await self._on_detach(conn, graceful=False)
-        await conn.send(Send(packet=MQTTDisconnect(reason_code=reason_code)))
-        await conn.send(Close(reason_code=reason_code))
+        await self._send_disconnect(conn, reason_code)
+
+    @staticmethod
+    async def _send_disconnect(conn, reason_code) -> None:
+        try:
+            await conn.send(Send(packet=MQTTDisconnect(reason_code=reason_code)))
+        finally:
+            await conn.send(Close(reason_code=reason_code))
 
     async def _refuse(self, conn, reason_code, *, limit: int | None = None) -> None:
         # [MQTT-3.14.0-1] — DISCONNECT only ever follows CONNACK.
@@ -741,6 +766,25 @@ class BrokerActor(Actor):
             await self._refuse(conn, ReasonCode.QUOTA_EXCEEDED, limit=limit)
             return
 
+        # Validate before taking over a live session.
+        prepared = None
+        if connect.will_topic is not None:
+            if not validate_topic_name(connect.will_topic):
+                await self._refuse(conn, ReasonCode.TOPIC_NAME_INVALID, limit=limit)
+                return
+            properties = dict(connect.will_properties)
+            delay = properties.pop('will_delay_interval', 0)
+            try:
+                packet = MQTTPublish(
+                    topic=connect.will_topic, payload=connect.will_payload or b'',
+                    qos=connect.will_qos, retain=connect.will_retain, properties=properties,
+                    # Delivery allocates a separate id for each subscriber.
+                    packet_id=1 if connect.will_qos else None)
+            except _InvalidPayloadFormat:
+                await self._refuse(conn, ReasonCode.PAYLOAD_FORMAT_INVALID, limit=limit)
+                return
+            prepared = (_Will(msg.connection_id, msg.peer, packet), delay)
+
         # Retire the old connection before takeover so its Detach cannot affect the new one.
         # [MQTT-3.1.2-8] — a Will is withdrawn only by a connection that resumes
         # its session within the Will Delay Interval; Clean Start ends the session.
@@ -754,28 +798,15 @@ class BrokerActor(Actor):
             if taken is not None and (connect.clean_start or not taken[1]):
                 wills += (taken[0],)
             self._retire(existing_conn)
-            await existing_conn.send(Send(packet=MQTTDisconnect(
-                reason_code=ReasonCode.SESSION_TAKEN_OVER)))
-            await existing_conn.send(Close(
-                reason_code=ReasonCode.SESSION_TAKEN_OVER))
+            try:
+                await self._send_disconnect(existing_conn, ReasonCode.SESSION_TAKEN_OVER)
+            except Exception:
+                logger.exception("MQTT broker failed notifying displaced connection")
 
         self._clients[client_id] = conn
 
-        if connect.will_topic is not None:
-            properties = dict(connect.will_properties)
-            # Decides when the Will goes out; not a PUBLISH property.
-            delay = properties.pop('will_delay_interval', 0)
-            will = MQTTPublish(
-                topic=connect.will_topic,
-                payload=connect.will_payload or b'',
-                qos=connect.will_qos,
-                # Placeholder id only to satisfy the QoS>0 invariant; the real id
-                # is allocated per subscriber at delivery time.
-                packet_id=1 if connect.will_qos > 0 else None,
-                retain=connect.will_retain,
-                properties=properties,
-            )
-            self._wills[client_id] = (_Will(msg.connection_id, msg.peer, will), delay)
+        if prepared is not None:
+            self._wills[client_id] = prepared
         else:
             self._wills.pop(client_id, None)
 
@@ -1390,13 +1421,16 @@ class BrokerActor(Actor):
 
     async def _publish_will(self, pending: _Will) -> None:
         """§3.1.2.5 — Message Expiry and retention start from publication."""
-        will = pending.packet
-        expiry = will.properties.get('message_expiry_interval')
-        if expiry is not None:
-            will = _TimedPublish(will, _message_clock() + expiry)
-        if will.retain:
-            # Return deliberately ignored: the client whose Will this is has
-            # already gone, so there is no acknowledgement left to carry a
-            # refusal.  The cap hit still reaches the log.
-            self._store_retained(will, pending)
-        await self._route(will)
+        try:
+            will = pending.packet
+            expiry = will.properties.get('message_expiry_interval')
+            if expiry is not None:
+                will = _TimedPublish(will, _message_clock() + expiry)
+            if will.retain:
+                # Return deliberately ignored: the client whose Will this is has
+                # already gone, so there is no acknowledgement left to carry a
+                # refusal.  The cap hit still reaches the log.
+                self._store_retained(will, pending)
+            await self._route(will)
+        except Exception:
+            logger.exception("MQTT broker failed publishing Will")

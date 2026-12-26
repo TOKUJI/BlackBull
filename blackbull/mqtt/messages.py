@@ -239,6 +239,10 @@ class MQTTDecodeError(ValueError):
     reason_code = ReasonCode.MALFORMED_PACKET
 
 
+class _InvalidPayloadFormat(ValueError):
+    """A Will can be refused with a more specific reason than a malformed packet."""
+
+
 class MQTTProtocolError(MQTTDecodeError):
     """A packet that decodes but breaks a rule the specification calls a
     Protocol Error."""
@@ -335,7 +339,10 @@ def _read_utf8(data, pos, end):
     stop = pos + 2 + (data[pos] << 8 | data[pos + 1])
     if stop > end:
         raise IncompletePacket('string past the end')
-    return data[pos + 2:stop].decode('utf-8'), stop
+    text = data[pos + 2:stop].decode('utf-8')
+    if '\x00' in text:
+        raise MQTTDecodeError('U+0000 in UTF-8 Encoded String')
+    return text, stop
 
 
 def _read_pair(data, pos, end):
@@ -672,7 +679,7 @@ class MQTTPublish(MQTTMessage):
             try:
                 self.payload.decode('utf-8')
             except (UnicodeDecodeError, AttributeError) as exc:
-                raise ValueError(
+                raise _InvalidPayloadFormat(
                     'Payload Format Indicator 1 requires a valid UTF-8 payload') from exc
 
 

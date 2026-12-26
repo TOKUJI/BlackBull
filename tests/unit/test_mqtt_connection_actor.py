@@ -469,18 +469,23 @@ async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_se
     assert hit.scope_path == 'will'
 
 
+async def read_packets(wire, count):
+    framer = PacketFramer()
+    replies = []
+    while len(replies) < count:
+        data = await wire.recv()
+        assert data
+        framer.feed(data)
+        replies.extend(framer)
+    return replies
+
+
 async def connect_mqtt(server, client_id, *packets, clean_start=True, **properties):
     wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
     connect_packet = MQTTConnect(client_id=client_id, clean_start=clean_start, keep_alive=60,
                                  properties=properties)
     await wire.send(b''.join(encode_packet(p) for p in (connect_packet, *packets)))
-    framer = PacketFramer()
-    replies = []
-    while len(replies) < 1 + len(packets):
-        data = await wire.recv()
-        assert data
-        framer.feed(data)
-        replies.extend(framer)
+    replies = await read_packets(wire, 1 + len(packets))
     ack, *rest = replies
     assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
     assert not ack.session_present
@@ -583,3 +588,48 @@ async def test_cap_summary_by_responsible_connection(cap_server):
         await sub.recv_all()
         for cap in caps:
             check_summary(cap, subscriber, closed=True)
+
+
+@pytest.mark.parametrize('fields,reason', [
+    (dict(will_topic='t', will_payload=b'\xff',
+          will_properties={'payload_format_indicator': 1}), ReasonCode.PAYLOAD_FORMAT_INVALID),
+    (dict(will_topic='a/+'), ReasonCode.TOPIC_NAME_INVALID),
+    (dict(will_topic='#'), ReasonCode.TOPIC_NAME_INVALID),
+    (dict(will_topic=''), ReasonCode.TOPIC_NAME_INVALID),
+    (dict(will_topic='a\0b'), ReasonCode.MALFORMED_PACKET),
+    (dict(username='a\0b'), ReasonCode.MALFORMED_PACKET),
+])
+async def test_bad_will_or_username_cannot_take_over(cap_server, fields, reason):
+    app, _ = cap_server
+    async with served(app) as server:
+        owner, _ = await connect_mqtt(server, 'c')
+        other = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
+        await other.send(encode_packet(MQTTConnect(
+            client_id='c', clean_start=True, keep_alive=60, **fields)))
+        ack = decode_packet(await other.recv_all())
+        assert isinstance(ack, MQTTConnack) and ack.reason_code == reason
+        await owner.send(encode_packet(MQTTPingreq()))
+        pong, = await read_packets(owner, 1)
+        assert isinstance(pong, MQTTPingresp)
+        await connect_mqtt(server, 'new')
+
+
+@pytest.mark.parametrize('properties', [
+    {'content_type': 'a\0b'}, {'response_topic': 'a\0b'},
+    {'user_properties': [('a\0b', 'v')]}, {'user_properties': [('k', 'a\0b')]},
+])
+async def test_nul_text_never_reaches_subscriber(cap_server, properties):
+    app, _ = cap_server
+    async with served(app) as server:
+        observer, (ack,) = await connect_mqtt(
+            server, 'sub', MQTTSubscribe(packet_id=1, subscriptions=[('t', 0)]))
+        assert isinstance(ack, MQTTSuback) and ack.reason_codes == [ReasonCode.SUCCESS]
+        publisher, _ = await connect_mqtt(server, 'pub')
+        await publisher.send(encode_packet(MQTTPublish(
+            topic='t', payload=b'\0', properties=properties)))
+        refusal = decode_packet(await publisher.recv_all())
+        assert isinstance(refusal, MQTTDisconnect)
+        assert refusal.reason_code == ReasonCode.MALFORMED_PACKET
+        await observer.send(encode_packet(MQTTPingreq()))
+        pong, = await read_packets(observer, 1)
+        assert isinstance(pong, MQTTPingresp)

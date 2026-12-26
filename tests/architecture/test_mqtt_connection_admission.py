@@ -359,3 +359,75 @@ async def test_wrong_direction_packet_cannot_be_ignored_to_keep_admission(first,
     assert not broker._retained
     assert not broker._clients
     broker.close()
+
+
+async def process_until_detach(broker, peer, caplog):
+    done = asyncio.Event()
+    await broker.send(Detach(sender=peer, processed=done))
+    task = asyncio.create_task(broker.run())
+    try:
+        await asyncio.wait_for(done.wait(), 1)
+        assert len([r for r in caplog.records if r.levelname == 'ERROR' and r.exc_info]) == 1
+    finally:
+        broker.close()
+        await task
+
+
+async def test_broker_fault_retires_only_the_failed_connection(caplog):
+    class Broken(Peer):
+        async def send(self, message):
+            if isinstance(message, Send):
+                raise RuntimeError('unavailable writer')
+            await super().send(message)
+
+    broker, broken, other = BrokerActor(max_sessions=1), Broken(), Peer()
+    await broker.send(Attach(sender=broken, connect=connect()))
+    await broker.send(Attach(sender=other, connect=connect('other')))
+    await process_until_detach(broker, other, caplog)
+    assert isinstance(broken.messages[-1], Close)
+    assert other.packets()[0].reason_code == ReasonCode.SUCCESS
+
+
+async def test_failed_takeover_notice_does_not_block_replacement(caplog):
+    class BrokenPeer(Peer):
+        async def send(self, message):
+            if isinstance(message, Send) and isinstance(message.packet, MQTTDisconnect):
+                raise RuntimeError('unavailable writer')
+            await super().send(message)
+
+    broker, old, new = BrokerActor(max_sessions=1), BrokenPeer(), Peer()
+    await attach(broker, old, 'client')
+    await broker.send(Attach(sender=new, connect=connect('client')))
+    await process_until_detach(broker, old, caplog)
+    assert new.packets()[0].reason_code == ReasonCode.SUCCESS
+    assert isinstance(old.messages[-1], Close)
+
+
+async def test_failed_delayed_will_does_not_discard_next_connection(caplog):
+    class BrokenSubscriber(Peer):
+        async def send(self, message):
+            if isinstance(message, Send) and isinstance(message.packet, MQTTPublish):
+                raise RuntimeError('subscriber unavailable')
+            await super().send(message)
+
+    broker = BrokerActor(inbox_maxsize=1)
+    sub, owner, other = BrokenSubscriber(), Peer(), Peer()
+    await attach(broker, sub, 'sub')
+    await subscribe(broker, sub)
+    await attach(broker, owner, 'owner', will_topic='sentinel',
+                 will_payload=b'gone', will_properties={'will_delay_interval': 1},
+                 properties={'session_expiry_interval': 60})
+    await broker.send(Detach(sender=owner, graceful=False))
+    await drain(broker)
+    await broker.send(Attach(sender=other, connect=connect('other')))
+    await asyncio.sleep(1.1)  # The expiry callback finds the single slot occupied.
+    task = asyncio.create_task(broker.run())
+    try:
+        done = asyncio.Event()
+        await broker.send(Detach(sender=other, processed=done))
+        await asyncio.wait_for(done.wait(), 2)
+        assert other.packets()[0].reason_code == ReasonCode.SUCCESS
+        assert len([r for r in caplog.records if r.levelname == 'ERROR' and r.exc_info]) == 1
+    finally:
+        broker.close()
+        await task
