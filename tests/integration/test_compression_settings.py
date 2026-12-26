@@ -1,3 +1,6 @@
+import asyncio
+import gzip
+
 import pytest
 
 from blackbull import BlackBull, Response
@@ -8,6 +11,38 @@ from tests.harness import served
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('client_type', [HTTP1Client, HTTP2Client])
+@pytest.mark.parametrize('codec', [b'gzip', b'zstd', b'br'])
+async def test_concurrent_compressed_responses(client_type, codec):
+    if codec == b'zstd':
+        decode = pytest.importorskip('zstandard').decompress
+    elif codec == b'br':
+        decode = pytest.importorskip('brotli').decompress
+    else:
+        decode = gzip.decompress
+    app = BlackBull()
+    app.use(Compression(executor_threshold=65536, executor_max_inflight=4))
+    data_block = b''.join(f'{n} sample '.encode() for n in range(8000))
+    bodies = [bytes([i]) + data_block for i in range(4)]
+
+    @app.route(path='/data/{i:int}')
+    async def data(i: int):
+        return Response(bodies[i], content_type='text/plain')
+
+    async def check(port, i):
+        async with client_type('127.0.0.1', port) as client:
+            reply = await client.request('GET', f'/data/{i}', headers=[(b'accept-encoding', codec)])
+            assert reply.status == 200
+            assert reply.headers.get(b'content-encoding') == codec
+            assert decode(reply.body) == bodies[i]
+            if codec == b'gzip':
+                assert len(reply.body) == len(gzip.compress(bodies[i], compresslevel=6))
+
+    async with served(app) as server:
+        await asyncio.gather(*(check(server.server.port, i) for i in range(len(bodies))))
 
 
 @pytest.mark.asyncio
