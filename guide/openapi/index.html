@@ -6595,10 +6595,14 @@ raises <code>TypeError</code> (at registration for the body dataclass's own fiel
 otherwise on first use) rather than going unenforced.</p>
 <p>Malformed JSON, including JSON nested too deeply to decode, is answered
 <code>400</code>.  JSON that does not fit the dataclass raises
-<a class="autorefs autorefs-internal" href="../../api/blackbull/#blackbull.ValidationError"><code>ValidationError</code></a>, answered <code>422</code> with every
+<a class="autorefs autorefs-internal" href="../../api/blackbull/#blackbull.ValidationError"><code>ValidationError</code></a>, answered <code>422</code> with each
 failing field keyed by its dotted path:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"errors"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"lines.1.qty"</span><span class="p">:</span><span class="w"> </span><span class="s2">"must be greater than 0"</span><span class="p">,</span><span class="w"> </span><span class="nt">"titel"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unknown field"</span><span class="p">}}</span>
 </code></pre></div>
+<p>Dataclass binding stops after 100 errors or when another error would
+exceed the 64 KiB response budget (including space for the notice).
+The default <code>422</code> response signals omitted errors with
+<code>"errors": {"": "additional errors omitted"}</code>.</p>
 <p>A dataclass that can contain itself, or contains one that can, accepts at most
 <code>BB_JSON_MAX_NESTING</code> (default 128) levels of objects and arrays in the whole
 body, free-form fields included; deeper input is answered <code>422</code> with
