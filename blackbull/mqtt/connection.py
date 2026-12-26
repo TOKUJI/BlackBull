@@ -304,7 +304,9 @@ class MQTT5Actor(Actor):
         broker = self._broker
         if isinstance(message, MQTTConnect):
             self._keep_alive = message.keep_alive
-            await broker.send(Attach(connect=message, sender=self))
+            await broker.send(Attach(connect=message, sender=self,
+                                     connection_id=self._ctx.connection_id or None,
+                                     peer=self._ctx.peername))
         elif isinstance(message, MQTTPublish):
             # The reader may pipeline before CONNACK. Only the broker knows
             # whether this packet precedes or follows rejection/retirement.

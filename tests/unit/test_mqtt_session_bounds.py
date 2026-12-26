@@ -135,7 +135,7 @@ class TestSubscriptionBound:
 
         session = broker._sessions['c1']
         assert len(session['subscriptions']) == 2
-        assert dict((f, q) for f, q, _ in session['subscriptions'])['a'] == 1
+        assert session['subscriptions']['a'][2]['qos'] == 1
 
     async def test_zero_disables_the_cap(self):
         broker = BrokerActor(max_subscriptions=0)

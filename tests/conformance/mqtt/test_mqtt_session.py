@@ -157,7 +157,7 @@ class TestSessionStatePreservation:
         # Session Present should be True (session was found)
         assert connacks[0].session_present is True
         # §3.1.2.11 — both subscriptions survived the reconnect.
-        filters = [s[0] for s in mqtt.sessions['persist-sub']['subscriptions']]
+        filters = list(mqtt.sessions['persist-sub']['subscriptions'])
         assert sorted(filters) == ['alerts/#', 'sensors/temperature'], (
             f'subscriptions must survive a Clean Start = 0 reconnect; {filters}'
         )
@@ -195,7 +195,7 @@ class TestSessionStatePreservation:
         # Session Present should be False (session was discarded)
         assert connacks[0].session_present is False
         # §3.1.2.3 — the old subscription went with it.
-        assert mqtt.sessions['cs-discard']['subscriptions'] == [], (
+        assert mqtt.sessions['cs-discard']['subscriptions'] == {}, (
             'Clean Start = 1 must discard the old subscriptions'
         )
 

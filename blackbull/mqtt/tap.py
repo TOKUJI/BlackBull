@@ -194,11 +194,21 @@ class TapActor(Actor):
         inbox = self._inbox
         if inbox.full():
             self._dropped += 1
-            logger.warning(
-                'MQTT tap queue full (size=%d); dropped newest message '
-                '(%d dropped total)', inbox.maxsize, self._dropped)
+            if self._dropped % 100 == 1:
+                self._report_drops()
             return
         inbox.put_nowait(TapDeliver(message=_snapshot(message)))
+
+    def _report_drops(self) -> None:
+        logger.warning('MQTT tap queue full (size=%d); %d dropped total',
+                       self._inbox.maxsize, self._dropped)
+
+    async def run(self) -> None:
+        try:
+            await super().run()
+        finally:
+            if self._dropped and self._dropped % 100 != 1:
+                self._report_drops()
 
     @property
     def dropped(self) -> int:

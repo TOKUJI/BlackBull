@@ -341,3 +341,13 @@ def test_user_pairs_in_a_tuple_are_snapshotted():
     msg = Message('a', b'', properties={'user_properties': (pair,)})
     pair[1] = 'changed'
     assert msg.properties['user_properties'] == (('k', 'v'),)
+
+
+@asyncio_test
+async def test_tap_overflow_summary(caplog):
+    async with _running(TapActor([], queue_size=1)) as tap:
+        await asyncio.sleep(0)
+        for _ in range(301):
+            tap.offer(_msg('x'))
+    assert tap.dropped == 300
+    assert [r.args[-1] for r in caplog.records if r.name == 'blackbull.mqtt.tap'] == [1, 101, 201, 300]

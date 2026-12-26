@@ -301,18 +301,16 @@ class TestSessionStateDetails:
             ),
         )
 
-        # §3.1.2.11 — the session holds (filter, qos, options) triples, and
-        # the Subscription Options came through the broker intact.
         subs = mqtt.sessions['opts-client']['subscriptions']
         assert len(subs) == 2
-        chat_sub = [s for s in subs if s[0] == 'chat/room1'][0]
-        alerts_sub = [s for s in subs if s[0] == 'alerts/#'][0]
-        assert chat_sub[1] == 1
-        assert chat_sub[2]['no_local'] is True
-        assert chat_sub[2]['retain_as_published'] is True
-        assert chat_sub[2]['retain_handling'] == 1
-        assert alerts_sub[1] == 2
-        assert alerts_sub[2]['no_local'] is False
+        _, _, chat = subs['chat/room1']
+        _, _, alerts = subs['alerts/#']
+        assert chat['qos'] == 1
+        assert chat['no_local'] is True
+        assert chat['retain_as_published'] is True
+        assert chat['retain_handling'] == 1
+        assert alerts['qos'] == 2
+        assert alerts['no_local'] is False
 
     @pytest.mark.asyncio
     async def test_session_stores_pending_qos1_messages(self, mqtt):

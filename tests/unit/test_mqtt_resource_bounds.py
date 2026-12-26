@@ -13,12 +13,14 @@ round-trips: what matters is the packet the broker emits and the state it
 refuses to grow.
 """
 
+import asyncio
+
 import pytest
 
 from blackbull.actor import Actor
 from blackbull.mqtt.broker import (
     Attach, BrokerActor, ClientPuback, ClientPublish, ClientSubscribe,
-    Close, Send,
+    Close, Detach, Send,
 )
 from blackbull.mqtt.connection import PacketFramer, PacketTooLarge
 from blackbull.mqtt.messages import (
@@ -364,3 +366,58 @@ async def test_junk_prefix_is_terminal(length):
     framer.feed(b'\x00' * length + encode_packet(MQTTPublish(topic='t', payload=b'x')))
     with pytest.raises(MQTTDecodeError):
         next(iter(framer))
+
+
+async def test_filter_search_scales_with_entries_at_capacity():
+    comparisons = 0
+
+    class Topic(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    broker = BrokerActor(max_subscriptions=100)
+    conn = RecordingConn()
+    await _attach(broker, conn)
+    for i in range(100):
+        await _subscribe(broker, conn, Topic(str(i)))
+    comparisons = 0
+    entries = [('new', 0), ('99', 1), ('99', 2)] * 100
+    await broker.send(ClientSubscribe(sender=conn, subscribe=MQTTSubscribe(
+        packet_id=2, subscriptions=entries)))
+    done = asyncio.Event()
+    await broker.send(Detach(sender=conn, processed=done))
+    task = asyncio.create_task(broker.run())
+    try:
+        await asyncio.wait_for(done.wait(), 2)
+    finally:
+        broker.close()
+        await task
+    assert conn.packets()[-1].reason_codes == [ReasonCode.QUOTA_EXCEEDED, 1, 2] * 100
+    assert comparisons < 5 * len(entries)
+
+
+async def test_cap_summary_by_responsible_connection(caplog):
+    broker = BrokerActor(max_subscriptions=1, max_retained=1, max_queued=1)
+    pub, sub = RecordingConn(), RecordingConn()
+    await _attach(broker, sub, client_id='sub', properties={'receive_maximum': 1})
+    await _attach(broker, pub, client_id='pub')
+    await _subscribe(broker, sub, 't')
+    await _publish(broker, pub, 'seed', retain=True)
+    for i in range(302):
+        if i >= 2:
+            await _subscribe(broker, sub, 'extra')
+            await _publish(broker, pub, 'other', retain=True)
+        await _publish(broker, pub, 't', qos=1, packet_id=i + 1)
+    broker.close()
+    ids = []
+    for cap in ('mqtt_max_subscriptions', 'mqtt_max_queued_messages', 'mqtt_max_retained'):
+        records = [r for r in caplog.records if getattr(r, 'cap', None) == cap]
+        assert [getattr(r, "suppressed", 0) for r in records] == [0, 100, 100, 99]
+        assert records[0].connection_id
+        assert all(r.connection_id == records[0].connection_id for r in records)
+        ids.append(records[0].connection_id)
+    assert ids[0] == ids[1] != ids[2]

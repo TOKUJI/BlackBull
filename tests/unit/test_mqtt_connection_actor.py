@@ -71,8 +71,8 @@ def _ctx(conn_id='c'):
 
 
 @contextlib.asynccontextmanager
-async def _running_broker():
-    broker = BrokerActor()
+async def _running_broker(**limits):
+    broker = BrokerActor(**limits)
     task = asyncio.create_task(broker.run())
     try:
         yield broker
@@ -414,3 +414,28 @@ async def test_four_remaining_length_continuations_close_without_more_input(cap,
                 await _drain(task)
     finally:
         reset_settings_cache()
+
+
+async def test_delayed_will_keeps_original_connection_on_retained_refusal(caplog):
+    async with _running_broker(max_retained=1) as broker:
+        reader = _FakeReader()
+        reader.feed_packet(MQTTConnect(
+            client_id='c', clean_start=True, keep_alive=60,
+            properties={'session_expiry_interval': 60},
+            will_topic='will', will_payload=b'gone', will_retain=True,
+            will_properties={'will_delay_interval': 30}))
+        reader.feed_packet(MQTTPublish(topic='seed', payload=b'x', retain=True))
+        reader.feed_packet(MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL))
+        _, first = await _serve(broker, reader, _ctx('original'))
+        await asyncio.wait_for(first, 2)
+        assert not [r for r in caplog.records if getattr(r, 'cap', None) == 'mqtt_max_retained']
+
+        again = _FakeReader()
+        again.feed_packet(MQTTConnect(client_id='c', clean_start=True, keep_alive=60))
+        again.feed_packet(MQTTDisconnect())
+        _, second = await _serve(broker, again, _ctx('replacement'))
+        await asyncio.wait_for(second, 2)
+    hit, = [r for r in caplog.records if getattr(r, 'cap', None) == 'mqtt_max_retained']
+    assert hit.connection_id == 'original'
+    assert hit.peer == _ctx().peername
+    assert hit.scope_path == 'will'

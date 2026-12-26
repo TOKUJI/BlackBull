@@ -128,7 +128,7 @@ class TestTopicValidation:
         await _subscribe(broker, conn, 5, [('a/#/b', 0)])
         suback = [p for p in conn.packets() if isinstance(p, MQTTSuback)][0]
         assert suback.reason_codes == [ReasonCode.TOPIC_FILTER_INVALID]
-        assert broker._sessions['c1']['subscriptions'] == []
+        assert broker._sessions['c1']['subscriptions'] == {}
 
     async def test_subscribe_mixed_valid_and_invalid_keeps_ordering(self):
         broker, conn = BrokerActor(), RecordingConn()
@@ -328,7 +328,7 @@ class TestSubscriptionOptions:
         assert suback.reason_codes == [ReasonCode.SUCCESS]
         assert ReasonCode.SHARED_SUBSCRIPTIONS_NOT_SUPPORTED not in \
             suback.reason_codes
-        assert [s[0] for s in broker._sessions['c1']['subscriptions']] == \
+        assert list(broker._sessions['c1']['subscriptions']) == \
             ['$share/g/t']
 
 
@@ -435,7 +435,7 @@ class TestUnsubscribeFilterValidation:
 
         unsuback = [p for p in conn.packets() if isinstance(p, MQTTUnsuback)][0]
         assert unsuback.reason_codes == [ReasonCode.TOPIC_FILTER_INVALID]
-        assert [s[0] for s in broker._sessions['c1']['subscriptions']] \
+        assert list(broker._sessions['c1']['subscriptions']) \
             == ['ok/1', 'ok/2']
 
     async def test_empty_filter_is_refused(self):
@@ -449,7 +449,7 @@ class TestUnsubscribeFilterValidation:
 
         unsuback = [p for p in conn.packets() if isinstance(p, MQTTUnsuback)][0]
         assert unsuback.reason_codes == [ReasonCode.TOPIC_FILTER_INVALID]
-        subs = [s[0] for s in broker._sessions['c1']['subscriptions']]
+        subs = list(broker._sessions['c1']['subscriptions'])
         assert subs == ['ok/1']
 
     async def test_malformed_share_filter_is_refused(self):
@@ -464,7 +464,7 @@ class TestUnsubscribeFilterValidation:
 
         unsuback = [p for p in conn.packets() if isinstance(p, MQTTUnsuback)][0]
         assert unsuback.reason_codes == [ReasonCode.TOPIC_FILTER_INVALID]
-        assert [s[0] for s in broker._sessions['c1']['subscriptions']] \
+        assert list(broker._sessions['c1']['subscriptions']) \
             == ['$share/g/t']
 
     async def test_mixed_valid_and_invalid_keeps_ordering(self):
@@ -480,7 +480,7 @@ class TestUnsubscribeFilterValidation:
             ReasonCode.SUCCESS, ReasonCode.TOPIC_FILTER_INVALID,
             ReasonCode.SUCCESS]
         # The valid entries took effect; the invalid one changed nothing.
-        assert broker._sessions['c1']['subscriptions'] == []
+        assert broker._sessions['c1']['subscriptions'] == {}
 
     async def test_a_valid_filter_not_subscribed_is_still_success(self):
         """§3.11 — the positive control: refusing invalid filters must not
