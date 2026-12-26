@@ -398,26 +398,3 @@ async def test_filter_search_scales_with_entries_at_capacity():
         await task
     assert conn.packets()[-1].reason_codes == [ReasonCode.QUOTA_EXCEEDED, 1, 2] * 100
     assert comparisons < 5 * len(entries)
-
-
-async def test_cap_summary_by_responsible_connection(caplog):
-    broker = BrokerActor(max_subscriptions=1, max_retained=1, max_queued=1)
-    pub, sub = RecordingConn(), RecordingConn()
-    await _attach(broker, sub, client_id='sub', properties={'receive_maximum': 1})
-    await _attach(broker, pub, client_id='pub')
-    await _subscribe(broker, sub, 't')
-    await _publish(broker, pub, 'seed', retain=True)
-    for i in range(302):
-        if i >= 2:
-            await _subscribe(broker, sub, 'extra')
-            await _publish(broker, pub, 'other', retain=True)
-        await _publish(broker, pub, 't', qos=1, packet_id=i + 1)
-    broker.close()
-    ids = []
-    for cap in ('mqtt_max_subscriptions', 'mqtt_max_queued_messages', 'mqtt_max_retained'):
-        records = [r for r in caplog.records if getattr(r, 'cap', None) == cap]
-        assert [getattr(r, "suppressed", 0) for r in records] == [0, 100, 100, 99]
-        assert records[0].connection_id
-        assert all(r.connection_id == records[0].connection_id for r in records)
-        ids.append(records[0].connection_id)
-    assert ids[0] == ids[1] != ids[2]
