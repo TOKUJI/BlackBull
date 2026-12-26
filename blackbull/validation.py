@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from functools import partial
 from http import HTTPStatus
+from json.encoder import encode_basestring_ascii
 from typing import Annotated, Any, Union, get_args, get_origin
 
 from .env import get_settings
@@ -80,9 +81,42 @@ _QUERY_COERCERS: dict[type, Callable[[str], Any]] = {
 _INVALID = object()
 _MISSING = object()
 # While binding a body whose model can recurse: (union, id of an object or array)
-# -> (result, errors recorded), so trying another branch never binds a subtree twice;
+# -> result, so trying another branch never binds a subtree twice;
 # and class -> the one plan used for it when its annotations do not resolve yet.
 _BINDING: ContextVar[dict | None] = ContextVar('_BINDING', default=None)
+
+
+class _ErrorLimit(Exception):
+    pass
+
+
+class _InputErrors(dict):
+    # Reserve space for the JSON envelope and the truncation notice.
+    remaining = 65536 - 64
+    count = 0
+
+    def add(self, path, message):
+        if self.count >= 100 or len(message) > self.remaining:
+            raise _ErrorLimit
+        parts = tuple(map(str, path))
+        if sum(map(len, parts)) > self.remaining:
+            raise _ErrorLimit
+        key = '.'.join(parts)
+        # json.dumps uses ASCII escapes and two bytes per separator.
+        self.remaining -= len(encode_basestring_ascii(key)) + len(encode_basestring_ascii(message)) + 4
+        if self.remaining < 0:
+            raise _ErrorLimit
+        self[key] = message
+        self.count += 1
+
+
+class _BranchMismatch(Exception):
+    pass
+
+
+def _reject_branch(path, message):
+    raise _BranchMismatch
+
 
 def _is_multiple(value, step) -> bool:
     if isinstance(value, int) and isinstance(step, int):
@@ -182,15 +216,15 @@ def _param_constraints(ann: Any) -> tuple:
 
 
 def _exact(kind: type):
-    def convert(value, path, errors):
+    def convert(value, path, report):
         if type(value) is kind:
             return value
-        errors[path] = _MESSAGES[kind]
+        report(path, _MESSAGES[kind])
         return _INVALID
     return convert
 
 
-def _json_float(value, path, errors):
+def _json_float(value, path, report):
     if type(value) in (int, float):
         try:
             number = float(value)
@@ -198,23 +232,23 @@ def _json_float(value, path, errors):
             number = math.inf
         if math.isfinite(number):
             return number
-    errors[path] = _MESSAGES[float]
+    report(path, _MESSAGES[float])
     return _INVALID
 
 
 def _parsed(kind: type):
     coerce = _QUERY_COERCERS[kind]
 
-    def convert(value, path, errors):
+    def convert(value, path, report):
         try:
             return coerce(value)
         except ValueError:
-            errors[path] = _MESSAGES[kind]
+            report(path, _MESSAGES[kind])
             return _INVALID
     return convert
 
 
-def _pass(value, path, errors):
+def _pass(value, path, report):
     return value
 
 
@@ -227,17 +261,17 @@ def _upload_kind(ann) -> bool | None:
     return None
 
 
-def _upload(value, path, errors):
+def _upload(value, path, report):
     if type(value) is UploadFile:
         return value
-    errors[path] = 'must be a file'
+    report(path, 'must be a file')
     return _INVALID
 
 
-def _uploads(value, path, errors):
+def _uploads(value, path, report):
     if type(value) is list and all(type(v) is UploadFile for v in value):
         return value
-    errors[path] = 'must be files'
+    report(path, 'must be files')
     return _INVALID
 
 
@@ -251,8 +285,8 @@ _SCALARS = {
 
 
 def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
-    """``convert(value, path, errors)`` for *ann*: the converted value, or
-    ``_INVALID`` after recording a message under *path* in *errors*.
+    """``convert(value, path, report)`` for *ann*: the converted value, or
+    ``_INVALID`` after calling report(path, message).
 
     JSON values must already have the annotated type; form strings are parsed.
     """
@@ -264,14 +298,14 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
             return convert
         violation = _checker(checks)
 
-        def checked(value, path, errors):
-            value = convert(value, path, errors)
+        def checked(value, path, report):
+            value = convert(value, path, report)
             if value is _INVALID or value is None:
                 return value
             message = violation(value)
             if message is None:
                 return value
-            errors[path] = message
+            report(path, message)
             return _INVALID
         return checked
 
@@ -306,61 +340,64 @@ def _converter(ann: Any, form: bool, ancestors: frozenset, plan: '_Plan'):
                 return branches[0]
             only = branches[0]
 
-            def optional(value, path, errors):
+            def optional(value, path, report):
                 if value == '' if form else value is None:
                     return None
-                return only(value, path, errors)
+                return only(value, path, report)
             return optional
 
-        def union(value, path, errors):
+        def union(value, path):
             if nullable and (value == '' if form else value is None):
                 return None
             for branch in branches:
-                result = branch(value, path, {})
+                try:
+                    result = branch(value, path, _reject_branch)
+                except _BranchMismatch:
+                    continue
                 if result is not _INVALID:
                     return result
-            errors[path] = 'matches no allowed type'
             return _INVALID
-        if not reaches_cycle:  # a retried branch costs at most what its types allow
-            return union
 
-        def retried(value, path, errors):
-            results = _BINDING.get()
+        def choose(value, path, report):
+            results = _BINDING.get() if reaches_cycle else None
             if results is None or not isinstance(value, (dict, list)):
-                return union(value, path, errors)
-            key = (retried, id(value))  # json.loads gives each object and array one position
-            found = results.get(key)
-            if found is None:
-                recorded: dict = {}
-                found = results[key] = (union(value, path, recorded), recorded)
-            errors.update(found[1])
-            return found[0]
-        return retried
+                result = union(value, path)
+            else:
+                key = (choose, id(value))
+                if key not in results:
+                    results[key] = union(value, path)
+                result = results[key]
+            if result is _INVALID:
+                report(path, 'matches no allowed type')
+            return result
+        return choose
 
     if not form and (origin is list or origin is tuple):
         fixed = origin is tuple and args and args[-1] is not Ellipsis
         items = [_converter(a, form, ancestors, plan) for a in (args if fixed else args[:1])] or [_pass]
 
-        def sequence(value, path, errors):
+        def sequence(value, path, report):
             if not isinstance(value, list):
-                errors[path] = 'must be an array'
+                report(path, 'must be an array')
                 return _INVALID
             if fixed and len(value) != len(items):
-                errors[path] = f'must have {len(items)} items'
+                report(path, f'must have {len(items)} items')
                 return _INVALID
-            out = [(items[i] if fixed else items[0])(v, f'{path}.{i}', errors)
+            out = [(items[i] if fixed else items[0])(v, path + (i,), report)
                    for i, v in enumerate(value)]
-            return _INVALID if any(v is _INVALID for v in out) else origin(out)
+            if any(v is _INVALID for v in out):
+                return _INVALID
+            return out if origin is list else tuple(out)
         return sequence
 
     if not form and origin is dict:
         item = _converter(args[1], form, ancestors, plan) if len(args) == 2 else _pass
 
-        def mapping(value, path, errors):
+        def mapping(value, path, report):
             if not isinstance(value, dict):
-                errors[path] = 'must be an object'
+                report(path, 'must be an object')
                 return _INVALID
-            items = {k: item(v, f'{path}.{k}', errors) for k, v in value.items()}
+            items = {k: item(v, path + (k,), report) for k, v in value.items()}
             return _INVALID if any(v is _INVALID for v in items.values()) else items
         return mapping
 
@@ -425,7 +462,7 @@ def _plan(cls: type, form: bool, ancestors: frozenset = frozenset()) -> _Plan:
     return plan
 
 
-def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, errors: dict) -> Any:
+def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: tuple, report: Callable) -> Any:
     if plan is None:  # Recursive reference to a plan still under construction.
         plan = _PLANS.get((cls, form))
         if plan is None:
@@ -436,20 +473,18 @@ def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, error
                 if plans is not None:
                     plans[cls] = plan
     if not isinstance(data, dict):
-        errors[path] = 'must be an object'
+        report(path, 'must be an object')
         return _INVALID
-    prefix = f'{path}.' if path else ''
-    # A flag, not the size of errors: a key such as "a.b" can name a nested path.
     failed = False
     if not form:
         for key in data:
             if key not in plan.names:
-                errors[prefix + key] = 'unknown field'
+                report(path + (key,), 'unknown field')
                 failed = True
     kwargs = {}
     for name, convert, required, absent in plan.fields:
         if name in data:
-            value = convert(data[name], prefix + name, errors)
+            value = convert(data[name], path + (name,), report)
             if value is _INVALID:
                 failed = True
             else:
@@ -457,14 +492,15 @@ def _bind(cls: type, form: bool, plan: _Plan | None, data: Any, path: str, error
         elif absent is not _MISSING:
             kwargs[name] = absent
         elif required:
-            errors[prefix + name] = 'required'
+            report(path + (name,), 'required')
             failed = True
     if failed:
         return _INVALID
     try:
         return cls(**kwargs)
     except ValidationError as exc:
-        errors.update({prefix + k if k else path: m for k, m in exc.errors.items()})
+        for key, message in exc.errors.items():
+            report(path + (key,) if key else path, message)
     return _INVALID
 
 
@@ -489,25 +525,28 @@ def _nesting_exceeds(data: Any, raw: bytes, limit: int) -> bool:
 
 
 def _bind_model(cls: type, data: Any, *, raw: bytes | None) -> Any:
-    """Build *cls* from parsed input or raise [`ValidationError`][] with every field's error."""
+    """Build *cls* from parsed input or raise [`ValidationError`][]."""
     form = raw is None
     try:
         plan = _PLANS[cls, form]
     except KeyError:
         plan = _plan(cls, form)
-    errors: dict[str, str] = {}
+    errors = _InputErrors()
+    token = None
     if plan.recursive:  # never for a form, which holds no dataclasses
         limit = get_settings().json_max_nesting
         if _nesting_exceeds(data, raw, limit):
             raise ValidationError({'': f'nested more than {limit} levels'},
                                   data if isinstance(data, dict) else None)
         token = _BINDING.set({cls: plan})
-        try:
-            value = _bind(cls, form, plan, data, '', errors)
-        finally:
+    try:
+        value = _bind(cls, form, plan, data, (), errors.add)
+    except _ErrorLimit:
+        errors[''] = 'additional errors omitted'
+        value = _INVALID
+    finally:
+        if token is not None:
             _BINDING.reset(token)
-    else:
-        value = _bind(cls, form, plan, data, '', errors)
     if value is _INVALID:
         raise ValidationError(errors, data if isinstance(data, dict) else None)
     return value
@@ -605,18 +644,22 @@ def _response_fitter(model: Any) -> Callable[[Any], Any]:
     convert = _converter(model, False, frozenset(), _Plan())
     names = frozenset(f.name for f in dataclasses.fields(item))
 
-    def where(path: str) -> str:
-        # Error paths are 'field...' or, for a list, '.index.field...'.  Dict keys
-        # and __post_init__ error keys are data, so only declared names survive.
-        segments = path.split('.')
-        index, segments = (segments[1:2], segments[2:]) if many else ([], segments)
-        return '.'.join(index + [segments[0] if segments and segments[0] in names else '<object>'])
-
     def fit(result):
-        errors: dict[str, str] = {}
+        locations = set()
+
+        def report(path, _message):
+            # Only a list index and declared names may reach the log.
+            if many and path:
+                index = f'{path[0]}.'
+                path = path[1:]
+            else:
+                index = ''
+            field = path[0] if path else None
+            locations.add(index + (field if field in names else '<object>'))
+
         projected = project(result)
-        if convert(projected, '', errors) is _INVALID:
+        if convert(projected, (), report) is _INVALID:
             raise TypeError(f'result does not fit response_model {model!r} at: '
-                            + ', '.join(sorted({where(path) for path in errors})))
+                            + ', '.join(sorted(locations)))
         return projected
     return fit

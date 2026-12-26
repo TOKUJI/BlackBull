@@ -266,12 +266,17 @@ otherwise on first use) rather than going unenforced.
 
 Malformed JSON, including JSON nested too deeply to decode, is answered
 `400`.  JSON that does not fit the dataclass raises
-[`ValidationError`][blackbull.ValidationError], answered `422` with every
+[`ValidationError`][blackbull.ValidationError], answered `422` with each
 failing field keyed by its dotted path:
 
 ```json
 {"errors": {"lines.1.qty": "must be greater than 0", "titel": "unknown field"}}
 ```
+
+Dataclass binding stops after 100 errors or when another error would
+exceed the 64 KiB response budget (including space for the notice).
+The default `422` response signals omitted errors with
+`"errors": {"": "additional errors omitted"}`.
 
 A dataclass that can contain itself, or contains one that can, accepts at most
 `BB_JSON_MAX_NESTING` (default 128) levels of objects and arrays in the whole
