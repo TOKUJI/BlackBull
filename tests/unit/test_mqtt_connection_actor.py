@@ -11,6 +11,8 @@ import contextlib
 
 import pytest
 
+from blackbull import BlackBull
+from blackbull.mqtt import MQTTExtension
 from blackbull.mqtt.broker import BrokerActor
 from blackbull.mqtt.connection import serve_connection
 from blackbull.mqtt.messages import (
@@ -20,9 +22,11 @@ from blackbull.mqtt.messages import (
     MQTTSubscribe, MQTTSuback, MQTTPingreq, MQTTPingresp, MQTTDisconnect, MQTTPacketType,
     encode_packet, decode_packet,
 )
+from blackbull.server.cap_log import log_cap_hit
 from blackbull.server.protocol_registry import ProtocolContext
 from blackbull.server.recipient import AbstractReader
 from blackbull.server.sender import AbstractWriter
+from tests.harness import served
 
 pytestmark = pytest.mark.asyncio
 
@@ -71,8 +75,8 @@ def _ctx(conn_id='c'):
 
 
 @contextlib.asynccontextmanager
-async def _running_broker(**limits):
-    broker = BrokerActor(**limits)
+async def _running_broker():
+    broker = BrokerActor()
     task = asyncio.create_task(broker.run())
     try:
         yield broker
@@ -416,26 +420,41 @@ async def test_four_remaining_length_continuations_close_without_more_input(cap,
         reset_settings_cache()
 
 
-async def test_delayed_will_keeps_original_connection_on_retained_refusal(caplog):
-    async with _running_broker(max_retained=1) as broker:
-        reader = _FakeReader()
-        reader.feed_packet(MQTTConnect(
-            client_id='c', clean_start=True, keep_alive=60,
-            properties={'session_expiry_interval': 60},
-            will_topic='will', will_payload=b'gone', will_retain=True,
-            will_properties={'will_delay_interval': 30}))
-        reader.feed_packet(MQTTPublish(topic='seed', payload=b'x', retain=True))
-        reader.feed_packet(MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL))
-        _, first = await _serve(broker, reader, _ctx('original'))
-        await asyncio.wait_for(first, 2)
-        assert not [r for r in caplog.records if getattr(r, 'cap', None) == 'mqtt_max_retained']
+async def test_delayed_will_keeps_original_connection_on_retained_refusal(caplog, monkeypatch):
+    monkeypatch.setenv('BB_MQTT_MAX_RETAINED', '1')
+    app = BlackBull()
+    app.add_extension(MQTTExtension(port=0))
 
-        again = _FakeReader()
-        again.feed_packet(MQTTConnect(client_id='c', clean_start=True, keep_alive=60))
-        again.feed_packet(MQTTDisconnect())
-        _, second = await _serve(broker, again, _ctx('replacement'))
-        await asyncio.wait_for(second, 2)
-    hit, = [r for r in caplog.records if getattr(r, 'cap', None) == 'mqtt_max_retained']
-    assert hit.connection_id == 'original'
-    assert hit.peer == _ctx().peername
+    @app.intercept('connection_accepted')
+    async def record_identity(event):
+        # Capture the server's ambient connection ID before MQTT handles CONNECT.
+        log_cap_hit('accept_probe', 1, 0, peer=event.detail['peername'])
+
+    def records(cap):
+        return [r for r in caplog.records if getattr(r, 'cap', None) == cap]
+
+    async with served(app) as server:
+        async def session(*packets):
+            wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
+            await wire.send(b''.join(encode_packet(p) for p in packets))
+            ack = decode_packet(await wire.recv_all())
+            assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
+
+        await session(
+            MQTTConnect(client_id='c', clean_start=True, keep_alive=60,
+                        properties={'session_expiry_interval': 60},
+                        will_topic='will', will_payload=b'gone', will_retain=True,
+                        will_properties={'will_delay_interval': 30}),
+            MQTTPublish(topic='seed', payload=b'x', retain=True),
+            MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL),
+        )
+        assert not records('mqtt_max_retained')
+        await session(MQTTConnect(client_id='c', clean_start=True, keep_alive=60),
+                      MQTTDisconnect())
+
+    original, replacement = records('accept_probe')
+    assert original.connection_id and original.connection_id != replacement.connection_id
+    hit, = records('mqtt_max_retained')
+    assert hit.connection_id == original.connection_id
+    assert original.peer and hit.peer == original.peer
     assert hit.scope_path == 'will'
