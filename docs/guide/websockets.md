@@ -472,6 +472,8 @@ while your handler is busy, unless the queue is full.  When it is, the
 read loop blocks rather than buffering without bound.
 
 Choose read-ahead when 300 ms is too long to wait for a `pong`.
+The native server periodically yields to the event loop during continuous
+sends so that control frames can be processed even while the socket is writable.
 
 ### The server asks whether a silent peer is still there
 

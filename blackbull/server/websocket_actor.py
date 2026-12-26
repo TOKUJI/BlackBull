@@ -139,6 +139,7 @@ class WebSocketActor(Actor):
             on_end=self._on_end,
         )
         self._ws_send = SenderFactory.websocket(writer, compressor=compressor)
+        self._sends_since_yield = 0
 
     @property
     def _disconnect_code(self) -> int:
@@ -328,6 +329,11 @@ class WebSocketActor(Actor):
             except ClientDisconnected:
                 if kind not in _CLOSES:
                     raise
+            # A writable transport can complete every send without running the control reader.
+            self._sends_since_yield += 1
+            if self._sends_since_yield >= 64 and kind not in _CLOSES:
+                self._sends_since_yield = 0
+                await asyncio.sleep(0)
 
     def _listed_offer(self) -> str | None:
         """The first subprotocol the client offered that the app lists in

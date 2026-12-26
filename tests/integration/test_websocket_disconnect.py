@@ -413,6 +413,27 @@ def test_a_client_that_goes_away_keeps_its_open_websocket(run):
 
 @LOOPS
 @HTTP2
+def test_small_sends_let_other_tasks_run_before_backpressure(run, http2):
+    async def burst(ws):
+        ready = asyncio.Event()
+        asyncio.get_running_loop().call_soon(ready.set)
+        for _ in range(1024):
+            await ws.send(b'x')
+        return ready.is_set()
+
+    async def main():
+        app, ends = _app(burst)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            assert await ends.next() is True
+            for _ in range(1024):
+                assert await ws.recv() == (2, b'x')
+
+    run(main())
+
+
+@LOOPS
+@HTTP2
 @pytest.mark.parametrize('size', [100, 4096, 100_000])
 def test_a_ping_is_answered_while_a_handler_sends_without_a_pause(run, http2, size):
     async def flood(ws):
