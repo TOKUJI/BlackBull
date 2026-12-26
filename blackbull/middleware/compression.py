@@ -66,11 +66,11 @@ def _detect_codecs(brotli_quality: int = Settings.brotli_quality) -> dict[str, C
         pass  # brotli not installed → 'br' codec unavailable.
     try:
         import zstandard  # type: ignore[import-untyped]
-        cctx = zstandard.ZstdCompressor()
-        available['zstd'] = cctx.compress
+        # Concurrent jobs must not share a ZstdCompressor.
+        available['zstd'] = zstandard.compress
     except ImportError:
         pass  # zstandard not installed → 'zstd' codec unavailable.
-    available['gzip'] = gzip.compress
+    available['gzip'] = functools.partial(gzip.compress, compresslevel=6)
     return available
 
 
