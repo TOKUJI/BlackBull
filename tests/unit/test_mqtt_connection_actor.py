@@ -421,9 +421,9 @@ async def test_four_remaining_length_continuations_close_without_more_input(cap,
 
 
 @pytest.fixture
-def cap_server(caplog, monkeypatch):
+def cap_server(caplog, monkeypatch, request):
     monkeypatch.setenv('BB_MQTT_RECEIVE_MAXIMUM', '302')
-    monkeypatch.setenv('BB_MQTT_MAX_SUBSCRIPTIONS', '1')
+    monkeypatch.setenv('BB_MQTT_MAX_SUBSCRIPTIONS', str(getattr(request, 'param', 1)))
     monkeypatch.setenv('BB_MQTT_MAX_QUEUED_MESSAGES', '1')
     monkeypatch.setenv('BB_MQTT_MAX_RETAINED', '1')
     app = BlackBull()
@@ -469,6 +469,60 @@ async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_se
     assert hit.scope_path == 'will'
 
 
+async def connect_mqtt(server, client_id, *packets, **properties):
+    wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
+    connect_packet = MQTTConnect(client_id=client_id, clean_start=True, keep_alive=60,
+                                 properties=properties)
+    await wire.send(b''.join(encode_packet(p) for p in (connect_packet, *packets)))
+    framer = PacketFramer()
+    replies = []
+    while len(replies) < 1 + len(packets):
+        data = await wire.recv()
+        assert data
+        framer.feed(data)
+        replies.extend(framer)
+    ack, *rest = replies
+    assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
+    assert ack.properties['receive_maximum'] == 302
+    return wire, rest
+
+
+@pytest.mark.parametrize('cap_server', [100], indirect=True)
+async def test_filter_search_scales_with_entries_at_capacity(cap_server, monkeypatch):
+    comparisons = 0
+
+    class Topic(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    def count_filter_comparisons(data):
+        packet = decode_packet(data)
+        if isinstance(packet, MQTTSubscribe) and packet.packet_id == 2:
+            packet.subscriptions[:] = [(Topic(name), qos) for name, qos in packet.subscriptions]
+        return packet
+
+    monkeypatch.setattr('blackbull.mqtt.connection.decode_packet', count_filter_comparisons)
+    app, _ = cap_server
+    entries = [('new', 0), ('99', 1), ('99', 2)] * 100
+    async with served(app) as server:
+        wire, (seed, result) = await connect_mqtt(
+            server, 'sub',
+            MQTTSubscribe(packet_id=1, subscriptions=[(str(i), 0) for i in range(100)]),
+            MQTTSubscribe(packet_id=2, subscriptions=entries),
+        )
+        assert isinstance(seed, MQTTSuback) and seed.packet_id == 1
+        assert seed.reason_codes == [0] * 100
+        assert isinstance(result, MQTTSuback) and result.packet_id == 2
+        assert result.reason_codes == [ReasonCode.QUOTA_EXCEEDED, 1, 2] * 100
+        assert 0 < comparisons < 5 * len(entries)
+        await wire.send(encode_packet(MQTTDisconnect()))
+        await wire.recv_all()
+
+
 async def test_cap_summary_by_responsible_connection(cap_server):
     app, records = cap_server
 
@@ -482,32 +536,13 @@ async def test_cap_summary_by_responsible_connection(cap_server):
             assert hits[-1].peer == owner.peer
 
     async with served(app) as server:
-        port = server.server.protocol_ports['mqtt']
-
-        async def connect(client_id, *packets, **properties):
-            wire = await server.lazy_wire(port=port)
-            connect_packet = MQTTConnect(client_id=client_id, clean_start=True, keep_alive=60,
-                                         properties=properties)
-            await wire.send(b''.join(encode_packet(p) for p in (connect_packet, *packets)))
-            framer = PacketFramer()
-            replies = []
-            while len(replies) < 1 + len(packets):
-                data = await wire.recv()
-                assert data
-                framer.feed(data)
-                replies.extend(framer)
-            ack, *rest = replies
-            assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
-            assert ack.properties['receive_maximum'] == 302
-            return wire, rest
-
-        sub, (granted,) = await connect('sub', MQTTSubscribe(
+        sub, (granted,) = await connect_mqtt(server, 'sub', MQTTSubscribe(
             packet_id=1, subscriptions=[('t', 1)] + [('extra', 1)] * 300
         ), receive_maximum=1)
         assert isinstance(granted, MQTTSuback)
         assert granted.reason_codes == [1] + [ReasonCode.QUOTA_EXCEEDED] * 300
 
-        pub, _ = await connect('pub')
+        pub, _ = await connect_mqtt(server, 'pub')
         await pub.send(encode_packet(MQTTPublish(topic='seed', payload=b'x', retain=True)))
         extra = encode_packet(MQTTPublish(topic='other', payload=b'x', retain=True))
         await pub.send(b''.join(
