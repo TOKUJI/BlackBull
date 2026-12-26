@@ -6813,7 +6813,7 @@ refuses its named codec; a refusal in any duplicate also takes precedence.</p>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">large</span><span class="p">(</span><span class="n">conn</span><span class="p">):</span>
     <span class="o">...</span>
 </code></pre></div>
-<p>Brotli and zstandard are optional extras:</p>
+<p>Gzip uses compression level 6. Brotli and zstandard are optional extras:</p>
 <div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'blackbull[compression]'</span>
 </code></pre></div>
 <p>The default <code>min_size</code> is 100 bytes — responses smaller than that
