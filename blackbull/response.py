@@ -253,15 +253,19 @@ class StreamingResponse:
                  status: int = 200,
                  headers: Mapping | list | None = None,
                  media_type: str = 'text/plain'):
-        self._source = self._content = content
+        self._content = content
         self._status = status
         [default] = _normalize_headers([(b'content-type', media_type)])
         self._headers = _normalize_headers(headers, default)
 
+    @staticmethod
+    def _encode_chunk(chunk):
+        return chunk.encode() if isinstance(chunk, str) else chunk
+
     async def __call__(self, conn, receive, send) -> None:
         h = list(self._headers)
         if self._status in NO_CONTENT_GENERATED_STATUSES or getattr(conn, '_is_head', False):
-            await _abandon(self._source)
+            await _abandon(self._content)
             # Keep an unknown HEAD length unknown, even without a first chunk.
             await send(NativeResponse(status=self._status, header=h, body=b'', more_body=True))
             await send(NativeResponse(body=b''))
@@ -269,9 +273,9 @@ class StreamingResponse:
         await send(NativeResponse(status=self._status, header=h))
         try:
             with _WhileConnected(conn):
-                async for chunk in self._content:
-                    if isinstance(chunk, str):
-                        chunk = chunk.encode()
+                encode = self._encode_chunk
+                async for item in self._content:
+                    chunk = encode(item)
                     if chunk:
                         await send(NativeResponse(body=chunk, more_body=True))
         except BaseException:
@@ -367,19 +371,10 @@ class EventSourceResponse(StreamingResponse):
             status=status, headers=headers,
             media_type='text/event-stream',
         )
-        self._content = self._encode(content)
         if not any(k.lower() == b'cache-control' for k, _ in self._headers):
             self._headers.append((b'cache-control', b'no-cache'))
 
-    @staticmethod
-    async def _encode(events):
-        """Translate a stream of events into pre-formatted SSE byte chunks."""
-        try:
-            async for event in events:
-                yield _format_sse_event(event)
-        except BaseException:
-            await _abandon(events)
-            raise
+    _encode_chunk = staticmethod(_format_sse_event)
 
 
 def WebSocketResponse(content) -> dict:

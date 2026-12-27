@@ -283,8 +283,19 @@ async def test_event_source_mapping_bytes_share_text_boundary_semantics(data):
 
 @pytest.mark.asyncio
 async def test_event_source_response_rejects_invalid_utf8_bytes():
+    closed = False
+
+    async def src():
+        nonlocal closed
+        try:
+            yield b'\xff'
+        finally:
+            closed = True
+
+    source = src()
     with pytest.raises(UnicodeDecodeError):
-        await _public_sse_wire(b'\xff')
+        await EventSourceResponse(source)(None, None, _AsgiCapture())
+    assert closed
 
 
 # ----------------------------------------------------------------------
