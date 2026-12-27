@@ -251,40 +251,6 @@ class TestSessionTableBound:
 # ===========================================================================
 
 class TestSessionExpiry:
-    async def test_cancelling_earliest_deadline_preserves_later_session(self, monkeypatch):
-        broker = BrokerActor()
-        for cid, seconds in [('early', 10), ('late', 20)]:
-            conn = RecordingConn()
-            await _attach(broker, conn, client_id=cid, expiry=seconds)
-            await _detach(broker, conn)
-        early = RecordingConn()
-        await _attach(broker, early, client_id='early', clean_start=False)
-        _advance(monkeypatch, 15)
-        late = RecordingConn()
-        await _attach(broker, late, client_id='late', clean_start=False)
-        assert early.connack().session_present and late.connack().session_present
-        broker.close()
-
-    async def test_repeated_resumes_discard_stale_deadlines(self, monkeypatch):
-        broker = BrokerActor(max_sessions=2)
-        first = RecordingConn()
-        await _attach(broker, first, client_id='early', expiry=1)
-        await _detach(broker, first)
-        for _ in range(100):
-            conn = RecordingConn()
-            await _attach(broker, conn, client_id='late', clean_start=False, expiry=5)
-            await _detach(broker, conn)
-        _advance(monkeypatch, 3)
-        resumed = RecordingConn()
-        await _attach(broker, resumed, client_id='late', clean_start=False, expiry=60)
-        assert resumed.connack().session_present
-        await _detach(broker, resumed)
-        _advance(monkeypatch, 4)
-        again = RecordingConn()
-        await _attach(broker, again, client_id='late', clean_start=False)
-        assert again.connack().session_present
-        broker.close()
-
     async def test_later_deadlines_do_not_reschedule_the_earliest(self):
         broker = BrokerActor()
         first = RecordingConn()

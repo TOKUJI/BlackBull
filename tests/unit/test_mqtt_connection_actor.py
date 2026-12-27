@@ -422,14 +422,19 @@ async def test_four_remaining_length_continuations_close_without_more_input(cap,
         reset_settings_cache()
 
 
+def mqtt_app(monkeypatch):
+    monkeypatch.setenv('BB_MQTT_RECEIVE_MAXIMUM', '302')
+    app = BlackBull()
+    app.add_extension(MQTTExtension(port=0))
+    return app
+
+
 @pytest.fixture
 def cap_server(caplog, monkeypatch, request):
-    monkeypatch.setenv('BB_MQTT_RECEIVE_MAXIMUM', '302')
     monkeypatch.setenv('BB_MQTT_MAX_SUBSCRIPTIONS', str(getattr(request, 'param', 1)))
     monkeypatch.setenv('BB_MQTT_MAX_QUEUED_MESSAGES', '1')
     monkeypatch.setenv('BB_MQTT_MAX_RETAINED', '1')
-    app = BlackBull()
-    app.add_extension(MQTTExtension(port=0))
+    app = mqtt_app(monkeypatch)
 
     @app.intercept('connection_accepted')
     async def record_identity(event):
@@ -447,6 +452,7 @@ async def closed_session(server, *packets):
     await wire.send(b''.join(encode_packet(p) for p in packets))
     ack = decode_packet(await wire.recv_all())
     assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
+    return ack
 
 
 async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_server):
@@ -484,7 +490,8 @@ async def read_packets(wire, count):
     return replies
 
 
-async def connect_mqtt(server, client_id, *packets, clean_start=True, **properties):
+async def connect_mqtt(server, client_id, *packets, clean_start=True,
+                       session_present=False, **properties):
     wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
     connect_packet = MQTTConnect(client_id=client_id, clean_start=clean_start, keep_alive=60,
                                  properties=properties)
@@ -492,9 +499,46 @@ async def connect_mqtt(server, client_id, *packets, clean_start=True, **properti
     replies = await read_packets(wire, 1 + len(packets))
     ack, *rest = replies
     assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
-    assert not ack.session_present
+    assert ack.session_present is session_present
     assert ack.properties['receive_maximum'] == 302
     return wire, rest
+
+
+async def detach_session(server, client_id, expiry):
+    return await closed_session(server, MQTTConnect(
+        client_id=client_id, clean_start=False, keep_alive=60,
+        properties={'session_expiry_interval': expiry}), MQTTDisconnect())
+
+
+@pytest.mark.parametrize('elapsed', [15, 25])
+async def test_cancelling_earliest_deadline_preserves_later_session(
+        caplog, monkeypatch, elapsed):
+    caplog.set_level('DEBUG', logger='blackbull.mqtt.broker')
+    async with served(mqtt_app(monkeypatch)) as server:
+        await detach_session(server, 'early', 10)
+        await detach_session(server, 'late', 20)
+        early, _ = await connect_mqtt(server, 'early', clean_start=False, session_present=True)
+
+        _advance(monkeypatch, elapsed)
+        await early.send(encode_packet(MQTTPingreq()))
+        assert await read_packets(early, 1) == [MQTTPingresp()]
+        assert "MQTT session 'early' expired" not in caplog.messages
+        assert ("MQTT session 'late' expired" in caplog.messages) is (elapsed >= 20)
+        await connect_mqtt(server, 'late', clean_start=False, session_present=elapsed < 20)
+
+
+async def test_repeated_resumes_discard_stale_deadlines(monkeypatch):
+    monkeypatch.setenv('BB_MQTT_MAX_SESSIONS', '2')
+    async with served(mqtt_app(monkeypatch)) as server:
+        await detach_session(server, 'early', 1)
+        for i in range(100):
+            ack = await detach_session(server, 'late', 5)
+            assert ack.session_present is (i > 0)
+        _advance(monkeypatch, 3)
+        resumed = await detach_session(server, 'late', 60)
+        assert resumed.session_present
+        _advance(monkeypatch, 4)
+        await connect_mqtt(server, 'late', clean_start=False, session_present=True)
 
 
 async def test_will_deadline_leaves_later_session_expiry_armed(cap_server, caplog, monkeypatch):
