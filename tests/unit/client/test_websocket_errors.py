@@ -71,9 +71,11 @@ async def _session(transport, frames, replies=None, close_received=None, *,
             outgoing = b''
             if close_received is not None:
                 if transport == 'h1':
-                    head = await wire.recv_exactly(2)
-                    assert head[0] == 0x88
-                    outgoing = head + await wire.recv_exactly(4 + (head[1] & 127))
+                    while True:
+                        head = await wire.recv_exactly(2)
+                        outgoing += head + await wire.recv_exactly(4 + (head[1] & 127))
+                        if head[0] == 0x88:
+                            break
                 else:
                     while True:
                         kind, flags, stream, payload = await read_h2_frame(reader)
@@ -582,3 +584,15 @@ async def test_h2_close_under_zero_send_window_can_be_cancelled(monkeypatch):
                 await asyncio.gather(closing, return_exceptions=True)
             receiving.cancel()
             await asyncio.gather(receiving, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transport', ['h1', 'h2'])
+async def test_send_only_session_answers_ping_and_stops_on_close(transport):
+    replies = bytearray()
+    closed = asyncio.Event()
+    async with _session(transport, b'\x89\x01p\x88\x02\x03\xe8', replies, closed) as session:
+        await asyncio.wait_for(closed.wait(), 1)
+        with pytest.raises(RuntimeError, match='closed'):
+            await session.send_text('late')
+    assert _control_replies(replies) == [(10, b'p'), (8, b'\x03\xe8')]

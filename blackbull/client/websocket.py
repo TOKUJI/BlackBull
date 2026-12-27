@@ -143,6 +143,12 @@ class WebSocketSession(_Messages):
         self._release_started = False
         self._release_done = False
 
+    @classmethod
+    def _connected(cls, reader: AbstractReader, writer: AbstractWriter, **options) -> 'WebSocketSession':
+        session = cls(reader, writer, **options)
+        session._recipient._start_reader()
+        return session
+
     async def send_text(self, data: str) -> None:
         """Send one complete text message."""
         await self._send_frame(data.encode('utf-8'), WSOpcode.TEXT)
@@ -345,7 +351,7 @@ class WebSocketClient(_TransportOwner):
                 headers.getlist(b'sec-websocket-protocol'), offered,
                 has_extensions=b'sec-websocket-extensions' in headers)
 
-            self._session = WebSocketSession(
+            self._session = WebSocketSession._connected(
                 self._reader, self._writer, subprotocol=chosen,
                 release=partial(close_connection, self._raw_writer))
             self._raw_writer = None
