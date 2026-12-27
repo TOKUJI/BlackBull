@@ -111,7 +111,7 @@ def _assert_unregistered(broker):
     assert broker._sessions == {}
     assert broker._clients == {}
     assert broker._connections == {}
-    assert broker._wills == {}
+    assert broker._pending_wills == {}
 
 
 class TestEmptyIdentifierConnack:

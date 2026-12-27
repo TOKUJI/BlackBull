@@ -199,7 +199,7 @@ class TestSessionTableBound:
 
         assert 'b' not in broker._sessions
         assert 'b' not in broker._clients
-        assert 'b' not in broker._wills
+        assert 'b' not in broker._pending_wills
         assert second not in broker._connections
 
     async def test_a_resuming_client_is_admitted_at_the_cap(self):

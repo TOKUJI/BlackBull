@@ -127,6 +127,10 @@ messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.
 
+MQTT UTF-8 strings containing U+0000 are malformed (`0x81`). This restriction
+does not apply to binary fields. The broker refuses an invalid Will topic
+(`0x90`) or a non-UTF-8 Will payload marked as text (`0x99`) before session takeover.
+
 A property its packet may not carry (Table 2-4), including one in the Will
 Properties, Will QoS 3, or a Will QoS or Will Retain without a Will, makes the
 packet Malformed (`0x81`). Repeating a
