@@ -469,9 +469,9 @@ async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_se
     assert hit.scope_path == 'will'
 
 
-async def connect_mqtt(server, client_id, *packets, **properties):
+async def connect_mqtt(server, client_id, *packets, clean_start=True, **properties):
     wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
-    connect_packet = MQTTConnect(client_id=client_id, clean_start=True, keep_alive=60,
+    connect_packet = MQTTConnect(client_id=client_id, clean_start=clean_start, keep_alive=60,
                                  properties=properties)
     await wire.send(b''.join(encode_packet(p) for p in (connect_packet, *packets)))
     framer = PacketFramer()
@@ -483,8 +483,28 @@ async def connect_mqtt(server, client_id, *packets, **properties):
         replies.extend(framer)
     ack, *rest = replies
     assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
+    assert not ack.session_present
     assert ack.properties['receive_maximum'] == 302
     return wire, rest
+
+
+async def test_shared_replacement_with_no_local_disconnects_without_suback(cap_server):
+    app, _ = cap_server
+    async with served(app) as server:
+        wire, (seed,) = await connect_mqtt(server, 'sub', MQTTSubscribe(
+            packet_id=1, subscriptions=[('$share/g/t', 1)]))
+        assert isinstance(seed, MQTTSuback) and seed.packet_id == 1
+        assert seed.reason_codes == [ReasonCode.GRANTED_QOS_1]
+
+        await wire.send(encode_packet(MQTTSubscribe(
+            packet_id=2, subscriptions=[('$share/g/t', 0)],
+            subscription_options=[{'no_local': True}])))
+        assert await wire.recv_all() == encode_packet(
+            MQTTDisconnect(reason_code=ReasonCode.PROTOCOL_ERROR))
+
+        fresh, _ = await connect_mqtt(server, 'sub', clean_start=False)
+        await fresh.send(encode_packet(MQTTDisconnect()))
+        assert await fresh.closed()
 
 
 @pytest.mark.parametrize('cap_server', [100], indirect=True)
