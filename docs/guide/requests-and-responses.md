@@ -654,6 +654,10 @@ carries no content; an explicit, valid `Content-Length` is retained as
 selected-representation metadata, but one is not generated from an attempted
 response body.  Application body events for these statuses are discarded.
 
+For HEAD, 204, 205 and 304, `StreamingResponse` and `EventSourceResponse`
+close the source generator without requesting a chunk. An unstarted generator
+never enters its `try` or `finally` block.
+
 A request's trailer section is read and discarded; it never reaches the
 application.  Its field lines follow the header section's grammar, and it may
 not carry a field RFC 9110 §6.5.1 prohibits (framing, routing,

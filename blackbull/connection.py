@@ -251,6 +251,10 @@ class Connection:
     # ---- path params (lazy — allocated on first access) ------------------
 
     @property
+    def _is_head(self) -> bool:
+        return self.state.get('_original_method', self.method) in ('HEAD', b'HEAD')
+
+    @property
     def disconnected(self) -> bool:
         """True once the client dropped mid-request.
 
