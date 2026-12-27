@@ -172,8 +172,8 @@ async def test_event_source_response_emits_text_event_stream_content_type():
 async def test_event_source_response_streams_one_body_event_per_yield():
     async def src():
         yield 'a'
-        yield 'b'
-        yield 'c'
+        yield b''
+        yield {'data': 'c'}
 
     cap = _AsgiCapture()
     await EventSourceResponse(src())(conn={'type': 'http'},
@@ -184,7 +184,7 @@ async def test_event_source_response_streams_one_body_event_per_yield():
     body_chunks = [e for e in cap.events
                    if e.get('type') == 'http.response.body']
     assert body_chunks[0]['body'] == b'data: a\n\n'
-    assert body_chunks[1]['body'] == b'data: b\n\n'
+    assert body_chunks[1]['body'] == b'data: \n\n'
     assert body_chunks[2]['body'] == b'data: c\n\n'
     # Final chunk: empty + more_body=False.
     assert body_chunks[-1]['body'] == b''

@@ -68,6 +68,57 @@ def _header(events, name: bytes) -> bytes | None:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('vary', [b'Origin', b'*'])
+@pytest.mark.parametrize('origin', [None, 'https://denied.example'])
+async def test_already_varying_denied_response_is_forwarded(vary, origin):
+    from blackbull.native import NativeResponse
+
+    response = NativeResponse(header=[(b'vary', b'Cookie'), (b'vary', vary)], body=b'ok')
+    sent = []
+
+    async def send(event):
+        sent.append(event)
+
+    async def next_(conn, receive, send):
+        await send(response)
+
+    await CORS(allow_origins=['https://a.example'])(_make_scope(origin=origin), None, send, next_)
+    [result] = sent
+    assert result is response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('response', [
+    dict(status=201, body=b'ok', more_body=True, expects_trailers=True,
+         trailers=[(b'grpc-status', b'0')], more_trailers=True),
+    dict(status=200, file_path='/asset'),
+])
+async def test_replacing_cors_headers_preserves_all_other_response_slots(response):
+    from blackbull.native import NativeResponse
+
+    fields = [(b'access-control-allow-origin', b'old'), (b'vary', b'Cookie'),
+              (b'access-control-allow-credentials', b'true'), (b'vary', b'ORIGIN'),
+              (b'access-control-expose-headers', b'old')]
+    original = NativeResponse(header=fields, **response)
+    sent = []
+
+    async def send(event):
+        sent.append(event)
+
+    async def next_(conn, receive, send):
+        await send(original)
+
+    origin = 'https://a.example'
+    await CORS(allow_origins=[origin])(_make_scope(origin=origin), None, send, next_)
+    [result] = sent
+    assert list(original.header) == fields
+    assert list(result.header) == [fields[1], fields[3], (b'access-control-allow-origin', origin.encode())]
+    for name in NativeResponse.__slots__:
+        if name != '_header':
+            assert getattr(result, name) is getattr(original, name)
+
+
+@pytest.mark.asyncio
 async def test_no_origin_passes_through():
     mw = CORS(allow_origins=['https://example.com'])
     scope = _make_scope(origin=None)

@@ -258,9 +258,7 @@ class StreamingResponse:
         [default] = _normalize_headers([(b'content-type', media_type)])
         self._headers = _normalize_headers(headers, default)
 
-    @staticmethod
-    def _encode_chunk(chunk):
-        return chunk.encode() if isinstance(chunk, str) else chunk
+    _encode_chunk = None
 
     async def __call__(self, conn, receive, send) -> None:
         h = list(self._headers)
@@ -274,8 +272,11 @@ class StreamingResponse:
         try:
             with _WhileConnected(conn):
                 encode = self._encode_chunk
-                async for item in self._content:
-                    chunk = encode(item)
+                async for chunk in self._content:
+                    if encode is not None:
+                        chunk = encode(chunk)
+                    elif isinstance(chunk, str):
+                        chunk = chunk.encode()
                     if chunk:
                         await send(NativeResponse(body=chunk, more_body=True))
         except BaseException:

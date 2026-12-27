@@ -310,9 +310,9 @@ class _Capture:
             etag = self._cache._etag(body)
             # The live response and the stored copy must agree on it.
             self._headers.append((b'etag', etag))
-            for buffered in self._held:
+            for index, buffered in enumerate(self._held):
                 if buffered._header is not None:
-                    buffered.header = self._headers
+                    self._held[index] = buffered._with_header(self._headers)
                     break
         if etag is not None:
             key = (self._variant_key if self._vary_fields == self._looked_up_fields

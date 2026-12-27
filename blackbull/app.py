@@ -25,7 +25,7 @@ from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
 from .protocol.field_grammar import FieldError, media_type
-from .native import DictReceive, NativeResponse, NativeSend, ReceiveChannel, asgi_send_boundary
+from .native import DictReceive, NativeSend, ReceiveChannel, _inject_response_headers, asgi_send_boundary
 from .response import _emit_response, wrap_native_send
 from .asgi import ASGIEvent, ASGISendCallable, _ASGIAppAdapter
 from .config import AppConfig
@@ -55,26 +55,6 @@ def _to_asgi_boundary(send: ASGISendCallable, *, websocket_extensions=None):
     [`BlackBull.__call__`][BlackBull.__call__] decides when to install it.
     """
     return asgi_send_boundary(send, warn_dicts=True, websocket_extensions=websocket_extensions)
-
-
-def _inject_response_headers(raw_send, extra_headers):
-    """Wrap *raw_send* to append *extra_headers* to the response.
-
-    A route may declare headers (via the ``_bb_response_headers`` hook) that
-    must appear on all of its responses — success and the centrally-rendered
-    error alike.  Every event but the header arm passes straight through.
-    """
-    # ``event`` is a NativeResponse.  Nested defs in a per-request factory
-    # stay unannotated — tests/architecture/test_per_request_closure_annotations.py.
-    async def _send(event):
-        if (isinstance(event, NativeResponse)
-                and (event._extension is None or event.push is None)):
-            view = event.header
-            if view is not None:
-                view.append(extra_headers)
-        await raw_send(event)
-
-    return _send
 
 
 class _WarmBody:

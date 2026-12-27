@@ -6,7 +6,7 @@ from typing import TypeAlias
 from .protocol import structured_fields as sf
 from .protocol.frame_types import _HOP_BY_HOP_HEADERS
 from .protocol.field_grammar import (
-    FIELD_VALUE_ALLOWED_OCTETS, LOWERCASE_TCHAR_OCTETS, TCHAR_OCTETS)
+    FIELD_VALUE_ALLOWED_OCTETS, LOWERCASE_TCHAR_OCTETS, TCHAR_OCTETS, list_members)
 
 HeaderList: TypeAlias = Iterable[tuple[bytes, bytes]]
 
@@ -83,6 +83,13 @@ class _MinimalResponseHeaders(list):
             self.append(field)
             self._locate(field)
 
+    def add_vary(self, first: int | None, name: bytes) -> None:
+        """Add a missing member to the first Vary field, or create it."""
+        if first is None:
+            self.add_valid(b'vary', name)
+        else:
+            self[first] = (b'vary', self[first][1] + b', ' + name)
+
     def discard(self, name: bytes) -> None:
         """Remove every field named *name* (lowercase)."""
         self[:] = [field for field in self if field[0] != name]
@@ -102,9 +109,11 @@ class _MinimalResponseHeaders(list):
         out.date = self.date
         return out
 
-    def without(self, names: frozenset[bytes]) -> '_MinimalResponseHeaders':
-        """A copy lacking every field whose (lowercase) name is in *names*."""
-        out = type(self)([field for field in self if field[0] not in names])
+    def without(self, names: frozenset[bytes], *, kept=None) -> '_MinimalResponseHeaders':
+        """Reuse retained pairs if the caller already filtered out *names*."""
+        if kept is None:
+            kept = [field for field in self if field[0] not in names]
+        out = type(self)(kept)
         out.content_length = (None if self.content_length is None
                               or b'content-length' in names
                               else list(self.content_length))
@@ -125,6 +134,11 @@ class _MinimalResponseHeaders(list):
                 self.__class__ = _ConnectionSpecificFields
                 if name == b'transfer-encoding':
                     self.transfer_encoding = True
+
+
+def _varies_on(value: bytes, name: bytes) -> bool:
+    members = list_members(value)
+    return b'*' in members or name in members
 
 
 class _ConnectionSpecificFields(_MinimalResponseHeaders):

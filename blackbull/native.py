@@ -259,6 +259,19 @@ class NativeResponse:
         self._extension = None
         return self
 
+    def _with_header(self, fields: _MinimalResponseHeaders) -> 'NativeResponse':
+        """Replace the header arm of a non-push response without copying payloads."""
+        out = NativeResponse.__new__(NativeResponse)
+        out.status = self.status
+        out._header = fields
+        out._body = self._body
+        out.more_body = self.more_body
+        out._trailers = self._trailers
+        out.more_trailers = self.more_trailers
+        out.expects_trailers = self.expects_trailers
+        out._extension = self._extension
+        return out
+
     # File sends and pushes are exclusive; only a push allocates its payload.
     @property
     def file_path(self) -> str | None:
@@ -400,6 +413,25 @@ class NativeResponse:
                 trailer_event['more_trailers'] = True
             events.append(trailer_event)
         return events
+
+
+def _append_fields(header, extra):
+    fields = header.copy()
+    fields.extend(extra)
+    return fields
+
+
+def _inject_response_headers(send, extra, apply=_append_fields):
+    """The policy returns the original fields when no change is needed."""
+    async def inject(event):
+        if (isinstance(event, NativeResponse) and event._header is not None
+                and (event._extension is None or event.push is None)):
+            fields = apply(event._header, extra)
+            if fields is not event._header:
+                event = event._with_header(fields)
+        await send(event)
+
+    return inject
 
 
 def _native_from_asgi(event):

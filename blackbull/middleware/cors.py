@@ -3,20 +3,21 @@
 CORS is browser enforcement, not server authorization. Unallowed origins
 pass through without granting cross-origin access.
 """
-from ..native import NativeResponse
+from ..native import NativeResponse, _inject_response_headers
 from ..connection import Connection
 from ..deprecations import _warn_deprecated
-from ..headers import Headers, _MinimalResponseHeaders, _as_response_fields
+from ..headers import Headers, _MinimalResponseHeaders, _as_response_fields, _varies_on
 from .utils import as_middleware
+
+_MANAGED = frozenset({b'access-control-allow-origin', b'access-control-allow-credentials',
+                      b'access-control-expose-headers'})
 
 
 @as_middleware
 class CORS:
     """Cross-Origin Resource Sharing (CORS) middleware.
 
-    Handles preflight OPTIONS requests and attaches CORS headers to actual
-    cross-origin responses.  Requests without an ``Origin`` header pass through
-    unchanged.
+    Handles preflight OPTIONS requests and sets the CORS policy on responses.
 
     Args:
         allow_origins: Explicit origin strings or ``['*']`` for wildcard.
@@ -63,86 +64,82 @@ class CORS:
                 "allow_credentials=True cannot be combined with allow_origins=['*']. "
                 "List explicit origins instead."
             )
-        self._origins = {origin.encode() for origin in allow_origins}
-        self._wildcard = '*' in allow_origins
         self._reflect_headers = allow_credentials and allow_headers == ['*']
         fields = []
         if allow_credentials:
             fields.append((b'access-control-allow-credentials', b'true'))
         if exposed := ','.join(expose_headers or []).encode():
             fields.append((b'access-control-expose-headers', exposed))
+        origins = [b'*'] if '*' in allow_origins else [o.encode() for o in allow_origins if o]
+        self._origins = {
+            origin: _as_response_fields([*fields, (b'access-control-allow-origin', origin)])
+            for origin in origins
+        }
+        self._wildcard = self._origins.get(b'*')
+        preflight = _as_response_fields(fields)
         if not self._wildcard:
-            fields.append((b'vary', b'Origin'))
-        self._cors_fields = _as_response_fields(fields)
-        preflight = self._cors_fields.copy()
+            preflight.add(b'vary', b'Origin, Access-Control-Request-Headers'
+                          if self._reflect_headers else b'Origin')
         preflight.add(b'access-control-allow-methods',
                       ','.join(allow_methods or ['GET', 'POST', 'HEAD', 'OPTIONS']).encode())
-        if self._reflect_headers:
-            preflight.discard(b'vary')
-            preflight.add(b'vary', b'Origin, Access-Control-Request-Headers')
-        elif allowed := ','.join(allow_headers).encode():
+        if not self._reflect_headers and (allowed := ','.join(allow_headers).encode()):
             preflight.add(b'access-control-allow-headers', allowed)
         if max_age is not None:
             preflight.add(b'access-control-max-age', str(max_age).encode())
         self._preflight_fields = preflight
 
-    def _is_allowed(self, origin: bytes) -> bool:
-        return self._wildcard or origin in self._origins
-
-    def _cors_headers(self, origin: bytes,
-                      template: _MinimalResponseHeaders) -> _MinimalResponseHeaders:
-        hdrs = template.copy()
-        hdrs.add(b'access-control-allow-origin', b'*' if self._wildcard else origin)
-        return hdrs
-
-    def _preflight_headers(self, origin: bytes, headers: Headers) -> _MinimalResponseHeaders:
+    def _preflight_headers(self, fields: _MinimalResponseHeaders, headers: Headers) -> _MinimalResponseHeaders:
         """Build the CORS headers for this preflight."""
-        hdrs = self._cors_headers(origin, self._preflight_fields)
+        hdrs = self._preflight_fields.copy()
+        hdrs.add_valid(*fields[-1])  # The validated Allow-Origin pair.
         if self._reflect_headers:
             allowed = headers.get_combined(b'access-control-request-headers')
             if allowed:
                 hdrs.add(b'access-control-allow-headers', allowed)
         return hdrs
 
-    @staticmethod
-    def _injecting_send(send, cors_hdrs):
-        """Wrap *send* so the response's header arm gains *cors_hdrs*.
-
-        ASGI headers are copied at the native conversion boundary before
-        this wrapper mutates them.
-        """
-        # Unannotated: rebuilt per request.
-        async def cors_send(event):
-            if (isinstance(event, NativeResponse)
-                    and (event._extension is None or event.push is None)):
-                if event._header is not None:
-                    event._header.extend(cors_hdrs)
-            await send(event)
-
-        return cors_send
+    def _actual_headers(self, header, extra):
+        if self._wildcard:
+            fields = header.without(_MANAGED)
+        else:
+            kept = []
+            vary = True
+            first = None
+            for pair in header:
+                name = pair[0]
+                if name in _MANAGED:
+                    continue
+                if name == b'vary' and vary:
+                    vary = not _varies_on(pair[1], b'origin')
+                    if first is None:
+                        first = len(kept)
+                kept.append(pair)
+            if not extra and not vary and len(kept) == len(header):
+                return header
+            fields = header.without(_MANAGED, kept=kept)
+            if vary:
+                fields.add_vary(first, b'Origin')
+        if extra:
+            fields.extend(extra)
+        return fields
 
     async def __call__(self, conn, receive, send, call_next) -> None:
-        if not isinstance(conn, Connection):
-            _warn_deprecated('BBD015', 'calling CORS with a scope dict', stacklevel=None)
+        if not isinstance(conn, Connection) or conn.type != 'http':
+            if not isinstance(conn, Connection):
+                _warn_deprecated('BBD015', 'calling CORS with a scope dict', stacklevel=None)
             await call_next(conn, receive, send)
             return
 
         headers = conn.headers
 
         origin = headers.get(b'origin', b'')
-        if not origin or not self._is_allowed(origin):
-            await call_next(conn, receive, send)
-            return
+        fields = self._wildcard or self._origins.get(origin)
 
-        # Preflight: respond directly, never call call_next
-        if conn.method == 'OPTIONS' and headers.get(b'access-control-request-method'):
-            # Framework-owned producer: emits native, like every other
-            # response BlackBull generates itself.  One object, one send.
+        if (conn.method == 'OPTIONS' and origin and fields
+                and headers.get(b'access-control-request-method')):
             await send(NativeResponse(status=200,
-                                      header=self._preflight_headers(origin, headers),
+                                      header=self._preflight_headers(fields, headers),
                                       body=b''))
             return
 
-        # Actual cross-origin request: inject CORS headers into the response start event
-        cors_hdrs = self._cors_headers(origin, self._cors_fields)
-        await call_next(conn, receive, self._injecting_send(send, cors_hdrs))
+        await call_next(conn, receive, _inject_response_headers(send, fields, self._actual_headers))
