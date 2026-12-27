@@ -217,7 +217,8 @@ as on the server, and `ping()` sends a PING. Bound a read with
 `asyncio.timeout`.
 
 Both clients answer PING automatically. Consume incoming messages to keep
-the bounded read-ahead queue from filling and pausing reads.
+the bounded read-ahead queue from filling and pausing reads. On HTTP/2,
+automatic replies and closing wait for an in-progress frame to finish.
 
 WebSocket sends raise `RuntimeError('session is closed')` once local closing
 starts or the reader detects peer closure, and client `ConnectionError` on both
