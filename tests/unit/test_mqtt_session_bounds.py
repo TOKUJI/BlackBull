@@ -135,7 +135,7 @@ class TestSubscriptionBound:
 
         session = broker._sessions['c1']
         assert len(session['subscriptions']) == 2
-        assert dict((f, q) for f, q, _ in session['subscriptions'])['a'] == 1
+        assert session['subscriptions']['a'].options['qos'] == 1
 
     async def test_zero_disables_the_cap(self):
         broker = BrokerActor(max_subscriptions=0)
@@ -200,7 +200,7 @@ class TestSessionTableBound:
         assert 'b' not in broker._sessions
         assert 'b' not in broker._clients
         assert 'b' not in broker._wills
-        assert id(second) not in broker._client_by_conn
+        assert second not in broker._connections
 
     async def test_a_resuming_client_is_admitted_at_the_cap(self):
         """It occupies a slot already counted — refusing it frees nothing."""

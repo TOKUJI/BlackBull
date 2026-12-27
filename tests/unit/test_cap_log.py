@@ -193,6 +193,26 @@ def test_counter_accepts_explicit_connection_id():
     assert counter.connection_id == 'peer-7-conn-3'
 
 
+@pytest.mark.asyncio
+async def test_independent_threshold_keeps_other_caps_timer(cap_log_caplog):
+    from blackbull.server.cap_log import _PerCapHitCounter
+
+    counter = _PerCapHitCounter(connection_id='peer', flush_threshold=2, flush_interval=0.01)
+    try:
+        for cap in ('a', 'b', 'a', 'b', 'b'):
+            log_cap_hit(cap, 2, 1, counter=counter, protocol='mqtt')
+
+        def summaries():
+            return [(r.cap, r.suppressed) for r in cap_log_caplog.records
+                    if hasattr(r, 'suppressed')]
+
+        assert summaries() == [('b', 2)]
+        await asyncio.sleep(0.05)
+        assert summaries() == [('b', 2), ('a', 1)]
+    finally:
+        counter.flush()
+
+
 def test_counter_flush_omits_caps_with_no_suppression(cap_log_caplog):
     counter = CapHitCounter()
     # Cap hit exactly once — first-hit already named it, no summary needed.
@@ -418,16 +438,16 @@ def test_lazy_holder_starts_unmaterialised():
 
 def test_lazy_holder_no_urandom_until_first_hit(monkeypatch, cap_log_caplog):
     """A healthy (no-cap) connection draws no os.urandom connection id."""
-    import blackbull.server.cap_log as cap_log
+    from blackbull.server import conn_id
     calls = 0
-    real = cap_log._gen_connection_id
+    real = conn_id.new_connection_id
 
     def counted():
         nonlocal calls
         calls += 1
         return real()
 
-    monkeypatch.setattr(cap_log, '_gen_connection_id', counted)
+    monkeypatch.setattr(conn_id, 'new_connection_id', counted)
 
     holder = _LazyCapHitCounter()
     with holder.bind():

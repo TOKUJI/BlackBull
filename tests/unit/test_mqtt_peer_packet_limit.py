@@ -110,7 +110,7 @@ def _assert_within(conn, limit):
 def _assert_unregistered(broker):
     assert broker._sessions == {}
     assert broker._clients == {}
-    assert broker._client_by_conn == {}
+    assert broker._connections == {}
     assert broker._wills == {}
 
 

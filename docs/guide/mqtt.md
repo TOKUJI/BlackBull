@@ -77,8 +77,8 @@ async def enrich(msg: Message):
 By default taps are dispatched on a **decoupled `TapActor`**: the connection
 hands each message off without waiting, so a slow tap can never back-pressure
 delivery or the broker. The `TapActor`'s inbox is bounded; if taps fall behind,
-the newest messages are dropped (best-effort observability) and a running
-dropped-count is logged. Taps are therefore *not* a reliable delivery path — use
+the newest messages are dropped. The tap logs the cumulative count on the
+first drop, every 100 more, and at shutdown if the count changed. Taps are therefore *not* a reliable delivery path — use
 a real MQTT subscription for that. (`MQTTExtension(tap_mode='inline')` runs taps
 inline on the receiving connection instead, so slow taps delay that reader.)
 

@@ -46,6 +46,7 @@ class CapHitCounter:
 
     __slots__ = ('_suppressed', '_connection_id', '_flush_threshold',
                  '_flush_interval', '_timer_task')
+    _independent_thresholds = False
 
     def __init__(
         self,
@@ -64,9 +65,7 @@ class CapHitCounter:
         )
         self._flush_threshold: int = flush_threshold
         self._flush_interval: float = float(flush_interval)
-        # asyncio timer task — lazily created when the first suppressed
-        # hit lands, cancelled on every reset (threshold trigger,
-        # timer fire, or graceful flush).
+        # One timer for all pending summaries.
         self._timer_task: Optional[asyncio.Task] = None
 
     @property
@@ -82,10 +81,10 @@ class CapHitCounter:
         if count is not None:
             self._suppressed[key] = count + 1
             if 0 < self._flush_threshold <= count + 1:
-                self._emit_intermediate_summary()
-                self._cancel_timer()
-            # A threshold flush may already have reset this pair.
-            if count == 0 and self._suppressed.get(key, 0) > 0:
+                self._emit_intermediate_summary(key if self._independent_thresholds else None)
+                if not any(self._suppressed.values()):
+                    self._cancel_timer()
+            elif count == 0:
                 self._start_timer_if_needed()
             return False
         self._suppressed[key] = 0
@@ -136,13 +135,15 @@ class CapHitCounter:
         protocol: Optional[str],
         connection_id: Optional[str],
         message: str,
+        only: Optional[tuple[str, Optional[str]]] = None,
     ) -> None:
         """Emit nonzero suppressed totals without clearing them.
         """
         if not _logger.isEnabledFor(logging.WARNING):
             return
         cid = connection_id if connection_id is not None else self._connection_id
-        for (cap, subsystem), suppressed in self._suppressed.items():
+        entries = self._suppressed.items() if only is None else ((only, self._suppressed[only]),)
+        for (cap, subsystem), suppressed in entries:
             if suppressed > 0:
                 _logger.warning(
                     message, cap, suppressed,
@@ -155,13 +156,14 @@ class CapHitCounter:
                     },
                 )
 
-    def _emit_intermediate_summary(self) -> None:
+    def _emit_intermediate_summary(self, only=None) -> None:
         self._emit_summary_records(
             peer=None, protocol=None, connection_id=None,
             message='cap hit summary: %s suppressed=%d more (connection still open)',
+            only=only,
         )
         # Retain first-hit history across intermediate summaries.
-        for key in self._suppressed:
+        for key in self._suppressed if only is None else (only,):
             self._suppressed[key] = 0
 
     def bind(self) -> '_CapHitCounterScope':
@@ -197,6 +199,13 @@ class CapHitCounter:
             message='cap hit summary: %s suppressed=%d more',
         )
         self._suppressed.clear()
+
+
+class _PerCapHitCounter(CapHitCounter):
+    """Share one interval timer without flushing unrelated caps at a threshold."""
+
+    __slots__ = ()
+    _independent_thresholds = True
 
 
 class _LazyCapHitCounter:
