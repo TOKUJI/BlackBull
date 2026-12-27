@@ -265,21 +265,6 @@ class TestSessionExpiry:
         assert early.connack().session_present and late.connack().session_present
         broker.close()
 
-    async def test_will_deadline_leaves_later_session_expiry_armed(self, monkeypatch):
-        broker = BrokerActor()
-        conn = RecordingConn()
-        await _attach(broker, conn, expiry=30, will_topic='w', will_payload=b'gone',
-                      will_properties={'will_delay_interval': 10})
-        await _detach(broker, conn, graceful=False)
-        _advance(monkeypatch, 15)
-        probe = RecordingConn()
-        await _attach(broker, probe, client_id='probe')
-        _advance(monkeypatch, 20)
-        resumed = RecordingConn()
-        await _attach(broker, resumed, clean_start=False)
-        assert not resumed.connack().session_present
-        broker.close()
-
     async def test_repeated_resumes_discard_stale_deadlines(self, monkeypatch):
         broker = BrokerActor(max_sessions=2)
         first = RecordingConn()

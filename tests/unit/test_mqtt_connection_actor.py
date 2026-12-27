@@ -497,6 +497,33 @@ async def connect_mqtt(server, client_id, *packets, clean_start=True, **properti
     return wire, rest
 
 
+async def test_will_deadline_leaves_later_session_expiry_armed(cap_server, caplog, monkeypatch):
+    caplog.set_level('DEBUG', logger='blackbull.mqtt.broker')
+    app, _ = cap_server
+    async with served(app) as server:
+        watcher, (suback,) = await connect_mqtt(server, 'watcher', MQTTSubscribe(
+            packet_id=1, subscriptions=[('w', 0)]))
+        assert isinstance(suback, MQTTSuback)
+        await closed_session(server, MQTTConnect(
+            client_id='c', clean_start=True, keep_alive=60,
+            properties={'session_expiry_interval': 30},
+            will_topic='w', will_payload=b'gone',
+            will_properties={'will_delay_interval': 10}),
+            MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL))
+
+        _advance(monkeypatch, 15)
+        will, = await read_packets(watcher, 1)
+        assert (will.topic, will.payload) == ('w', b'gone')
+        assert "MQTT session 'c' expired" not in caplog.messages
+
+        _advance(monkeypatch, 20)
+        await watcher.send(encode_packet(MQTTPingreq()))
+        assert await read_packets(watcher, 1) == [MQTTPingresp()]
+        # CONNECT itself sweeps overdue sessions.
+        assert "MQTT session 'c' expired" in caplog.messages
+        await connect_mqtt(server, 'c', clean_start=False)
+
+
 @pytest.mark.parametrize('later_session', [False, True])
 async def test_due_wills_preserve_detach_order_without_pairwise_search(cap_server, monkeypatch, later_session):
     comparisons = 0
