@@ -255,9 +255,12 @@ class TestSharedMembership:
 # ===========================================================================
 
 class TestSharedNoLocal:
-    async def test_no_local_on_shared_disconnects_with_protocol_error(self):
+    @pytest.mark.parametrize('replace', [False, True])
+    async def test_no_local_on_shared_disconnects_with_protocol_error(self, replace):
         broker, conn = BrokerActor(), RecordingConn()
         await _attach(broker, conn, client_id='c1')
+        if replace:
+            await _subscribe(broker, conn, 2, [('$share/g/t', 1)])
         conn.outbox.clear()
         await _subscribe(broker, conn, 1, [('$share/g/t', 0)],
                          options=[{'no_local': True}])

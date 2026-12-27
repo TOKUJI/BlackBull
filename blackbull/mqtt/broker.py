@@ -17,7 +17,7 @@ from typing import Any
 from weakref import WeakSet
 
 from ..actor import Actor, Message as ActorMessage
-from ..server.cap_log import CapHitCounter, log_cap_hit
+from ..server.cap_log import _PerCapHitCounter, log_cap_hit
 from .mailbox import Mailbox, MailboxClosed, MailboxTooLarge
 from .messages import (
     MQTTConnect, MQTTConnack, MQTTDisconnect, MQTTReasonCode,
@@ -274,53 +274,43 @@ class _Held:
 
 
 @dataclass(slots=True)
-class _BrokerCaps:
-    """Broker-owned cap records. A delayed Will keeps no reference to its socket."""
+class _CapSource:
     connection_id: str | None
     peer: tuple | None
-    counters: dict[str, CapHitCounter] | None = None
+    counter: _PerCapHitCounter | None = field(default=None, init=False)
 
     def refused(self, cap, limit, path) -> None:
-        # A threshold flush resets all pairs in a counter. Keep limits independent.
-        if self.counters is None:
-            self.counters = {}
-        counter = self.counters.get(cap)
-        if counter is None:
-            counter = self.counters[cap] = CapHitCounter(connection_id=self.connection_id)
-            self.connection_id = counter.connection_id
+        if self.counter is None:
+            self.counter = _PerCapHitCounter(connection_id=self.connection_id)
         log_cap_hit(cap, requested=limit + 1, limit=limit, scope_path=path,
-                    protocol='mqtt', peer=self.peer, counter=counter)
-
-    def flush(self) -> None:
-        if self.counters:
-            for counter in self.counters.values():
-                counter.flush(peer=self.peer)
-            self.counters = None
+                    protocol='mqtt', peer=self.peer, counter=self.counter)
 
 
 @dataclass(slots=True)
-class _Will:
+class _Will(_CapSource):
+    """A delayed Will must not retain the connection or its session."""
     packet: MQTTPublish
-    origin: _BrokerCaps
 
 
-@dataclass
-class _Window:
-    """§4.9 — one Network Connection's outbound quota.
-
-    ``limit`` is the Receive Maximum this connection declared (65535 when
-    the property is absent), ``awaiting`` the packet ids awaiting PUBACK,
-    PUBCOMP or error PUBREC on this connection — never the session's stored
-    pending count, which spans connections — ``redrives`` what it still owes from the
-    session, in send order.
-    """
-    origin: _BrokerCaps
-    limit: int = 65535
+@dataclass(slots=True)
+class _BrokerConnection(_CapSource):
+    """Network Connection state. Only the session survives a reconnect."""
+    client_id: str
+    session: dict[str, Any]
+    max_packet_size: int | None
+    receive_maximum: int
     awaiting: set[int] = field(default_factory=set)
     redrives: deque[int] = field(default_factory=deque)
 
     def has_room(self) -> bool:
-        return len(self.awaiting) < self.limit
+        return len(self.awaiting) < self.receive_maximum
+
+
+@dataclass(slots=True)
+class _Subscription:
+    topic_filter: str
+    share: tuple[str, str] | None
+    options: dict[str, Any]
 
 
 def _new_broker_session() -> dict[str, Any]:
@@ -394,12 +384,7 @@ class BrokerActor(Actor):
         self._max_sessions = (settings.mqtt_max_sessions
                               if max_sessions is None else max_sessions)
         self._clients = {}          # client_id -> live connection Actor
-        self._client_by_conn = {}   # id(conn) -> client_id
-        # conn -> Maximum Packet Size declared in CONNECT; absent = no limit.
-        self._peer_max_packet_size: dict[Actor, int] = {}
-        # §4.9 — one window per Network Connection.  A session outlives
-        # connections, so it holds QoS flows and never a window.
-        self._window: dict[Actor, _Window] = {}
+        self._connections: dict[Actor, _BrokerConnection] = {}
         self._sessions = {}         # client_id -> session dict
         self._retained = {}         # topic -> MQTTPublish
         self._next_retained_expiry: float | None = None
@@ -425,8 +410,9 @@ class BrokerActor(Actor):
             self._publish_admission(msg, False)
             self._mailbox.task_done()
         self._mailbox.close(discard=True)
-        for window in self._window.values():
-            window.origin.flush()
+        for state in self._connections.values():
+            if state.counter is not None:
+                state.counter.flush(peer=state.peer)
         if self._expiry_timer is not None:
             self._expiry_timer.cancel()
             self._expiry_timer = None
@@ -474,7 +460,7 @@ class BrokerActor(Actor):
 
     async def _handle(self, msg: ActorMessage) -> None:
         if isinstance(msg, Attach):
-            await self._on_attach(msg.sender, msg.connect, _BrokerCaps(msg.connection_id, msg.peer))
+            await self._on_attach(msg)
             return
         if isinstance(msg, Detach):
             try:
@@ -539,10 +525,14 @@ class BrokerActor(Actor):
                 msg.admitted.set_result(admitted)
 
     def _session_for(self, conn):
-        client_id = self._client_by_conn.get(id(conn))
-        if client_id is None or self._clients.get(client_id) is not conn:
-            return None
-        return self._sessions.get(client_id)
+        state = self._connections.get(conn)
+        return state.session if state is not None else None
+
+    def _retire(self, conn):
+        state = self._connections.pop(conn, None)
+        if state is not None and state.counter is not None:
+            state.counter.flush(peer=state.peer)
+        return state
 
     async def _disconnect(self, conn, reason_code) -> None:
         # Retire before the next inbox command, independently of how long the
@@ -593,7 +583,7 @@ class BrokerActor(Actor):
         DISCONNECT, AUTH and PINGRESP.  Await the result.
         """
         send = Send(packet=packet)
-        limit = self._peer_max_packet_size.get(conn)
+        limit = self._connections[conn].max_packet_size
         if limit is not None and len(send.wire_bytes()) > limit:
             short = encode_short_ack(packet)
             if short is None or len(short) > limit:
@@ -646,7 +636,7 @@ class BrokerActor(Actor):
             self._reap_retained()
             if len(self._retained) >= self._max_retained:
                 if origin is None:
-                    origin = _BrokerCaps(None, None)
+                    origin = _CapSource(None, None)
                 origin.refused('mqtt_max_retained', self._max_retained, publish.topic)
                 return False
         self._retained[publish.topic] = publish
@@ -671,11 +661,11 @@ class BrokerActor(Actor):
         self._next_retained_expiry = next_expiry
 
     @staticmethod
-    def _book(session, window, packet_id) -> None:
+    def _book(state, packet_id) -> None:
         """Book a new QoS>0 PUBLISH: its place in send order (§4.4) and one
         window slot (§4.9).  A re-drive only takes the slot."""
-        session['_send_order'][packet_id] = None
-        window.awaiting.add(packet_id)
+        state.session['_send_order'][packet_id] = None
+        state.awaiting.add(packet_id)
 
     @staticmethod
     def _forget(session, bucket, packet_id) -> None:
@@ -686,20 +676,21 @@ class BrokerActor(Actor):
     async def _clear_pending(self, conn, bucket, packet_id) -> None:
         """The client acknowledged this flow: free its slot, drop its state,
         and let one more send through."""
-        session = self._session_for(conn)
-        if session is None or packet_id not in session[bucket]:
+        state = self._connections.get(conn)
+        if state is None or packet_id not in state.session[bucket]:
             return
+        session = state.session
         if (bucket == 'pending_qos2_out'
                 and session[bucket][packet_id]['state'] != _QOS2_OUT_PUBREL_SENT):
             return
-        window = self._window[conn]
-        window.awaiting.discard(packet_id)
+        state.awaiting.discard(packet_id)
         self._forget(session, bucket, packet_id)
-        await self._drain_outbound(conn, session, window)
+        await self._drain_outbound(conn, state)
 
     # -- handlers -----------------------------------------------------------
 
-    async def _on_attach(self, conn, connect, origin) -> None:
+    async def _on_attach(self, msg: Attach) -> None:
+        conn, connect = msg.sender, msg.connect
         if conn is None:
             return
         if conn in self._seen_connections:
@@ -746,17 +737,11 @@ class BrokerActor(Actor):
         if (self._max_sessions
                 and client_id not in self._sessions
                 and len(self._sessions) >= self._max_sessions):
-            origin.refused('mqtt_max_sessions', self._max_sessions, client_id)
+            _CapSource(msg.connection_id, msg.peer).refused('mqtt_max_sessions', self._max_sessions, client_id)
             await self._refuse(conn, ReasonCode.QUOTA_EXCEEDED, limit=limit)
             return
 
-        # §3.1.4-3 — a second CONNECT for a Client Identifier that is already
-        # connected takes the session over: the previous Network Connection
-        # MUST be disconnected (DISCONNECT with SESSION_TAKEN_OVER, then
-        # close).  Dropping its id(conn) → client_id mapping first also
-        # neutralises that connection's teardown Detach (it early-returns on the
-        # missing id), so the new session is left untouched and the old Will is
-        # decided here.
+        # Retire the old connection before takeover so its Detach cannot affect the new one.
         # [MQTT-3.1.2-8] — a Will is withdrawn only by a connection that resumes
         # its session within the Will Delay Interval; Clean Start ends the session.
         wills = ()
@@ -768,18 +753,13 @@ class BrokerActor(Actor):
             taken = self._wills.pop(client_id, None)
             if taken is not None and (connect.clean_start or not taken[1]):
                 wills += (taken[0],)
-            self._client_by_conn.pop(id(existing_conn), None)
-            self._peer_max_packet_size.pop(existing_conn, None)
-            self._window.pop(existing_conn).origin.flush()
+            self._retire(existing_conn)
             await existing_conn.send(Send(packet=MQTTDisconnect(
                 reason_code=ReasonCode.SESSION_TAKEN_OVER)))
             await existing_conn.send(Close(
                 reason_code=ReasonCode.SESSION_TAKEN_OVER))
 
         self._clients[client_id] = conn
-        self._client_by_conn[id(conn)] = client_id
-        if limit is not None:
-            self._peer_max_packet_size[conn] = limit
 
         if connect.will_topic is not None:
             properties = dict(connect.will_properties)
@@ -795,7 +775,7 @@ class BrokerActor(Actor):
                 retain=connect.will_retain,
                 properties=properties,
             )
-            self._wills[client_id] = (_Will(will, origin), delay)
+            self._wills[client_id] = (_Will(msg.connection_id, msg.peer, will), delay)
         else:
             self._wills.pop(client_id, None)
 
@@ -830,8 +810,9 @@ class BrokerActor(Actor):
 
         # §4.9 — the quota belongs to this Network Connection: absent means
         # 65535 *now*, not what the previous connection declared.
-        self._window[conn] = _Window(
-            origin=origin, limit=connect.properties.get('receive_maximum') or 65535)
+        self._connections[conn] = _BrokerConnection(
+            msg.connection_id, msg.peer, client_id, session, limit,
+            connect.properties.get('receive_maximum') or 65535)
         session.setdefault('outbound_queue', deque())
 
         if ack is None:
@@ -863,68 +844,73 @@ class BrokerActor(Actor):
                 continue
             await self._reply(conn, MQTTPubrel(
                 packet_id=packet_id, reason_code=ReasonCode.SUCCESS))
-        redrives = self._window[conn].redrives
+        state = self._connections[conn]
+        redrives = state.redrives
         booked = session['_send_order']
         redrives.extend(booked)
         for name in ('pending_qos1_out', 'pending_qos2_out'):
             redrives.extend(pid for pid in session[name] if pid not in booked)
-        await self._drain_outbound(conn, session, self._window[conn])
+        await self._drain_outbound(conn, state)
 
     async def _on_subscribe(self, conn, subscribe) -> None:
-        session = self._session_for(conn)
-        if session is None:
+        state = self._connections.get(conn)
+        if state is None:
             return
+        session = state.session
         identifiers = tuple(subscribe.properties.get('subscription_identifier', ()))
         reason_codes = []
         subs = session['subscriptions']
         options = subscribe.subscription_options or []
         for index, (topic_filter, qos) in enumerate(subscribe.subscriptions):
-            # §3.8.3 / §4.7 / §4.8.2 — a syntactically invalid Topic Filter
-            # (including a malformed ``$share`` form) is rejected per-entry
-            # with TOPIC_FILTER_INVALID; the SUBACK still carries one reason
-            # code per requested filter, so ordering with the remaining
-            # entries is kept.
-            if not _valid_filter(topic_filter):
-                reason_codes.append(ReasonCode.TOPIC_FILTER_INVALID)
-                continue
+            previous = subs.get(topic_filter)
+            if previous is None:
+                if not _valid_filter(topic_filter):
+                    reason_codes.append(ReasonCode.TOPIC_FILTER_INVALID)
+                    continue
+                share = split_shared(topic_filter)
+            else:
+                share = previous.share
             opts = options[index] if index < len(options) else None
-            share = split_shared(topic_filter)
             if share is not None and opts and opts.get('no_local'):
                 await self._disconnect(conn, ReasonCode.PROTOCOL_ERROR)
                 return
-            # §3.8.4 — a replacement keeps its slot but moves to the end.
-            existed = subs.pop(topic_filter, None) is not None
-            if self._max_subscriptions and not existed and len(subs) >= self._max_subscriptions:
-                self._window[conn].origin.refused('mqtt_max_subscriptions', self._max_subscriptions, topic_filter)
+            if previous is None and self._max_subscriptions and len(subs) >= self._max_subscriptions:
+                state.refused('mqtt_max_subscriptions', self._max_subscriptions, topic_filter)
                 reason_codes.append(ReasonCode.QUOTA_EXCEEDED)
                 continue
             opts = dict(opts) if opts else {}
             if identifiers:
                 opts['subscription_identifier'] = identifiers
             opts['qos'] = qos
-            subs[topic_filter] = (share[1] if share else topic_filter, share, opts)
+            if previous is None:
+                subs[topic_filter] = _Subscription(share[1] if share else topic_filter, share, opts)
+            else:
+                # §3.8.4 — replace all options and move the filter to the end.
+                del subs[topic_filter]
+                previous.options = opts
+                subs[topic_filter] = previous
             reason_codes.append(qos)  # granted QoS == requested QoS
             # §3.3.1.3 Retain Handling — 0: send retained on every SUBSCRIBE;
             # 1: only when the subscription did not already exist; 2: never.
             # Shared subscriptions never receive retained messages (§4.8.2).
             retain_handling = int(opts.get('retain_handling', 0))
             if share is None and retain_handling != 2 \
-                    and not (retain_handling == 1 and existed):
-                await self._deliver_retained(conn, session, topic_filter, qos, identifiers)
+                    and not (retain_handling == 1 and previous is not None):
+                await self._deliver_retained(conn, state, topic_filter, qos, identifiers)
         await self._reply(conn, MQTTSuback(
             packet_id=subscribe.packet_id, reason_codes=reason_codes))
 
-    async def _deliver_retained(self, conn, session, topic_filter, qos, identifiers) -> None:
+    async def _deliver_retained(self, conn, state, topic_filter, qos, identifiers) -> None:
         self._reap_retained()
         if '+' not in topic_filter and '#' not in topic_filter:
             # Shared filters never get here (§4.8.2), so a plain filter names one topic.
             retained = self._retained.get(topic_filter)
             if retained is not None:
-                await self._deliver(conn, session, retained, qos, identifiers, retain=True)
+                await self._deliver(conn, state, retained, qos, identifiers, retain=True)
             return
         for topic, retained in list(self._retained.items()):
             if topic_matches_filter(topic, topic_filter):
-                await self._deliver(conn, session, retained, qos, identifiers, retain=True)
+                await self._deliver(conn, state, retained, qos, identifiers, retain=True)
 
     def _prune_share_rotation(self, removed_filters) -> None:
         """§4.8.2 — drop rotation cursors for share groups that no session
@@ -1050,7 +1036,7 @@ class BrokerActor(Actor):
         # the one failure mode a retained message cannot recover from, since
         # nobody re-publishes what they think already worked.
         routed = publish if deadline is None else _TimedPublish(publish, deadline)
-        retain_refused = publish.retain and not self._store_retained(routed, self._window[conn].origin)
+        retain_refused = publish.retain and not self._store_retained(routed, self._connections[conn])
         ack = ReasonCode.QUOTA_EXCEEDED if retain_refused else ReasonCode.SUCCESS
 
         if publish.qos == 1:
@@ -1097,22 +1083,22 @@ class BrokerActor(Actor):
         subscriptions.
         """
         share_groups: dict[tuple[str, str], list] = {}
-        for client_id, conn in self._clients.items():
-            session = self._sessions.get(client_id)
-            if session is None:
-                continue
+        for conn in self._clients.values():
+            state = self._connections[conn]
             granted = None
             rap = False
             identifiers = ()
-            for topic_filter, share, opts in session['subscriptions'].values():
-                if not _matches_filter(publish.topic, topic_filter):
+            for subscription in state.session['subscriptions'].values():
+                if not _matches_filter(publish.topic, subscription.topic_filter):
                     continue
+                share = subscription.share
+                opts = subscription.options
                 qos = opts['qos']
                 if share is not None:
                     # §4.8.2 — an independent delivery channel: collect the
                     # connected members; exactly-one delivery happens below.
                     share_groups.setdefault(share, []).append(
-                        (conn, session, qos, opts))
+                        (conn, state, qos, opts))
                     continue
                 # §3.8.3.1 No Local — do not echo a client's own message back to
                 # it on a subscription that set the No Local option.
@@ -1128,7 +1114,7 @@ class BrokerActor(Actor):
             # only when a matching subscription requested it; otherwise a routed
             # (non-retained-replay) message always carries RETAIN=0.
             # [MQTT-3.3.4-4] — the one copy names every subscription it serves.
-            await self._deliver(conn, session, publish, granted, identifiers,
+            await self._deliver(conn, state, publish, granted, identifiers,
                                 retain=(rap and publish.retain))
         # §4.8.2 — exactly one copy per share group, rotating across the
         # members that are connected right now.  The cursor is normalised
@@ -1138,9 +1124,9 @@ class BrokerActor(Actor):
             cursor = self._share_rotation.get(share, 0) % len(members)
             self._share_rotation[share] = cursor + 1
             # Deliver to the first member that can receive it.
-            for conn, session, qos, opts in members[cursor:] + members[:cursor]:
+            for conn, state, qos, opts in members[cursor:] + members[:cursor]:
                 rap = bool(opts.get('retain_as_published'))
-                if await self._deliver(conn, session, publish, qos,
+                if await self._deliver(conn, state, publish, qos,
                                        opts.get('subscription_identifier', ()),
                                        retain=(rap and publish.retain)):
                     break
@@ -1187,12 +1173,12 @@ class BrokerActor(Actor):
             props['receive_maximum'] = self._receive_maximum
         return props
 
-    async def _deliver(self, conn, session, publish, granted_qos, identifiers=(), *,
+    async def _deliver(self, conn, state, publish, granted_qos, identifiers=(), *,
                        retain=False) -> bool:
         """One message to one client, naming the subscriptions that caused it
         (§3.3.4); False when §3.1.2-25 discarded it for this peer (the shared
         fan-out then tries another member)."""
-        peer_limit = self._peer_max_packet_size.get(conn)
+        peer_limit = state.max_packet_size
         qos = min(publish.qos, granted_qos)
         if qos == 0:
             properties = _delivery_properties(publish.properties, identifiers)
@@ -1208,7 +1194,7 @@ class BrokerActor(Actor):
             await conn.send(send)
             return True
 
-        if not self._window[conn].has_room() or not self._has_free_pid(session):
+        if not state.has_room() or not self._has_free_pid(state.session):
             # Packet ID and Message Expiry Interval have fixed wire widths.
             properties = _delivery_properties(publish.properties, identifiers)
             if properties is None:
@@ -1219,17 +1205,16 @@ class BrokerActor(Actor):
                         packet_id=1, retain=retain,
                         properties=properties))):
                 return False
-            self._enqueue_outbound(conn, session, publish, qos, retain, identifiers)
+            self._enqueue_outbound(state, publish, qos, retain, identifiers)
             return True
-        return await self._send_qos(conn, session, publish, qos, retain,
-                                    peer_limit, identifiers)
+        return await self._send_qos(conn, state, publish, qos, retain, identifiers)
 
-    def _enqueue_outbound(self, conn, session, publish, qos, retain, identifiers) -> None:
+    def _enqueue_outbound(self, state, publish, qos, retain, identifiers) -> None:
         """Queue within the outbound bound; refuse newest on overflow without evicting promised messages.
         """
-        queue = session['outbound_queue']
+        queue = state.session['outbound_queue']
         if self._max_queued and len(queue) >= self._max_queued:
-            self._window[conn].origin.refused('mqtt_max_queued_messages', self._max_queued, publish.topic)
+            state.refused('mqtt_max_queued_messages', self._max_queued, publish.topic)
             return
         # Held as a *decision*, not a packet: a QoS>0 PUBLISH is invalid
         # without a Packet Identifier (§3.3.2-2), and the identifier belongs to
@@ -1237,8 +1222,9 @@ class BrokerActor(Actor):
         # 65535-wide space for a message that may wait indefinitely.
         queue.append(_Held(publish=publish, qos=qos, retain=retain, identifiers=identifiers))
 
-    async def _send_qos(self, conn, session, publish, qos, retain,
-                        peer_limit, identifiers) -> bool:
+    async def _send_qos(self, conn, state, publish, qos, retain, identifiers) -> bool:
+        session = state.session
+        peer_limit = state.max_packet_size
         properties = _delivery_properties(publish.properties, identifiers, track_delivery=True)
         if properties is None:
             return True
@@ -1257,23 +1243,23 @@ class BrokerActor(Actor):
         else:
             session['pending_qos2_out'][packet_id] = {
                 'state': _QOS2_OUT_PUBLISH_SENT, 'packet': out}
-        self._book(session, self._window[conn], packet_id)
+        self._book(state, packet_id)
         await conn.send(send)
         return True
 
-    async def _drain_outbound(self, conn, session, window) -> None:
+    async def _drain_outbound(self, conn, state) -> None:
         """Fill this connection's send window — re-drives first.
 
         A pending PUBLISH this connection still owes goes out with DUP=1
         (§4.4) before anything the held queue: it was promised first.  One
         freed slot releases one send, which keeps the window a window.
         """
-        if session is None or (not window.redrives
-                               and not session['outbound_queue']):
+        session = state.session
+        if not state.redrives and not session['outbound_queue']:
             return
-        peer_limit = self._peer_max_packet_size.get(conn)
-        while window.has_room():
-            redrive = self._next_redrive(session, window)
+        peer_limit = state.max_packet_size
+        while state.has_room():
+            redrive = self._next_redrive(state)
             if redrive is not None:
                 bucket_name, packet_id, send = redrive
                 if peer_limit is not None \
@@ -1282,29 +1268,30 @@ class BrokerActor(Actor):
                     # cannot receive it at any window size.
                     self._forget(session, bucket_name, packet_id)
                     continue
-                window.awaiting.add(packet_id)  # send order already booked
+                state.awaiting.add(packet_id)  # send order already booked
                 await conn.send(send)
                 continue
             queue = session['outbound_queue']
             if not queue or not self._has_free_pid(session):
                 return
             held = queue.popleft()
-            await self._send_qos(conn, session, held.publish, held.qos,
-                                 held.retain, peer_limit, held.identifiers)
+            await self._send_qos(conn, state, held.publish, held.qos,
+                                 held.retain, held.identifiers)
 
     @staticmethod
-    def _next_redrive(session, window):
+    def _next_redrive(state):
         """The next pending PUBLISH this connection owes, or ``None``.
 
         What a transmitted message waits for is its answer, not another copy,
         so an entry already sent on this connection is skipped, and one
         acknowledged while still owed here is simply gone.
         """
+        session = state.session
         pending1 = session['pending_qos1_out']
         pending2 = session['pending_qos2_out']
-        awaiting = window.awaiting
-        while window.redrives:
-            packet_id = window.redrives.popleft()
+        awaiting = state.awaiting
+        while state.redrives:
+            packet_id = state.redrives.popleft()
             if packet_id in awaiting:
                 continue
             bucket_name = 'pending_qos1_out'
@@ -1335,18 +1322,17 @@ class BrokerActor(Actor):
 
     async def _on_pubrec(self, conn, packet_id,
                          reason_code=ReasonCode.SUCCESS) -> None:
-        session = self._session_for(conn)
-        entry = (session['pending_qos2_out'].get(packet_id)
-                 if session is not None else None)
-        window = self._window[conn]
+        state = self._connections[conn]
+        session = state.session
+        entry = session['pending_qos2_out'].get(packet_id)
         if MQTTReasonCode(reason_code).is_error:
             # §2.2.1 — an error PUBREC acknowledges the PUBLISH and ends the
             # exchange: no PUBREL follows, and the packet identifier is free.
             if entry is None or entry['state'] != _QOS2_OUT_PUBLISH_SENT:
                 return
             self._forget(session, 'pending_qos2_out', packet_id)
-            window.awaiting.discard(packet_id)
-            await self._drain_outbound(conn, session, window)
+            state.awaiting.discard(packet_id)
+            await self._drain_outbound(conn, state)
             return
         await self._reply(conn, MQTTPubrel(
             packet_id=packet_id, reason_code=(ReasonCode.SUCCESS if entry is not None
@@ -1360,13 +1346,10 @@ class BrokerActor(Actor):
     async def _on_detach(self, conn, graceful, session_expiry_interval=None) -> None:
         if conn is not None:
             self._seen_connections.add(conn)
-        self._peer_max_packet_size.pop(conn, None)
-        window = self._window.pop(conn, None)
-        if window is not None:
-            window.origin.flush()
-        client_id = self._client_by_conn.pop(id(conn), None)
-        if client_id is None:
+        state = self._retire(conn)
+        if state is None:
             return
+        client_id = state.client_id
         # Drop the live connection first so a routed Will is not echoed to it.
         if self._clients.get(client_id) is conn:
             self._clients.pop(client_id, None)
@@ -1415,5 +1398,5 @@ class BrokerActor(Actor):
             # Return deliberately ignored: the client whose Will this is has
             # already gone, so there is no acknowledgement left to carry a
             # refusal.  The cap hit still reaches the log.
-            self._store_retained(will, pending.origin)
+            self._store_retained(will, pending)
         await self._route(will)

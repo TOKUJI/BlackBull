@@ -94,7 +94,7 @@ async def test_subscribe_persists_options_in_session():
                                    'retain_handling': 1}]),
         sender=conn))
 
-    opts = broker._sessions['opts-c']['subscriptions']['chat/room1'][2]
+    opts = broker._sessions['opts-c']['subscriptions']['chat/room1'].options
     assert opts['qos'] == 1
     assert opts['no_local'] is True
     assert opts['retain_as_published'] is True
@@ -121,7 +121,7 @@ async def test_subscription_options_survive_clean_start_0_reconnect():
     connack = [p for p in second.packets() if isinstance(p, MQTTConnack)][0]
     assert connack.session_present is True
 
-    opts = broker._sessions['persist-c']['subscriptions']['alerts/#'][2]
+    opts = broker._sessions['persist-c']['subscriptions']['alerts/#'].options
     assert opts['qos'] == 2
     assert opts['no_local'] is True
 
@@ -140,7 +140,7 @@ async def test_resubscribe_same_filter_replaces_options():
 
     subs = broker._sessions['re-c']['subscriptions']
     assert list(subs) == ['t/x']
-    assert subs['t/x'][2]['retain_handling'] == 2
+    assert subs['t/x'].options['retain_handling'] == 2
 
 
 async def test_publish_routed_to_subscriber_and_publisher_acked():

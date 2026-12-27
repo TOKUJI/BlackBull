@@ -303,8 +303,8 @@ class TestSessionStateDetails:
 
         subs = mqtt.sessions['opts-client']['subscriptions']
         assert len(subs) == 2
-        _, _, chat = subs['chat/room1']
-        _, _, alerts = subs['alerts/#']
+        chat = subs['chat/room1'].options
+        alerts = subs['alerts/#'].options
         assert chat['qos'] == 1
         assert chat['no_local'] is True
         assert chat['retain_as_published'] is True
