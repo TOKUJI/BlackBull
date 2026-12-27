@@ -8,6 +8,7 @@ topology smoke tests.
 """
 import asyncio
 import contextlib
+from dataclasses import replace
 
 import pytest
 
@@ -27,6 +28,7 @@ from blackbull.server.protocol_registry import ProtocolContext
 from blackbull.server.recipient import AbstractReader
 from blackbull.server.sender import AbstractWriter
 from tests.harness import served
+from tests.unit.test_mqtt_session_bounds import _advance
 
 pytestmark = pytest.mark.asyncio
 
@@ -440,16 +442,18 @@ def cap_server(caplog, monkeypatch, request):
     return app, records
 
 
+async def closed_session(server, *packets):
+    wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
+    await wire.send(b''.join(encode_packet(p) for p in packets))
+    ack = decode_packet(await wire.recv_all())
+    assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
+
+
 async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_server):
     app, records = cap_server
     async with served(app) as server:
-        async def session(*packets):
-            wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
-            await wire.send(b''.join(encode_packet(p) for p in packets))
-            ack = decode_packet(await wire.recv_all())
-            assert isinstance(ack, MQTTConnack) and ack.reason_code == ReasonCode.SUCCESS
-
-        await session(
+        await closed_session(
+            server,
             MQTTConnect(client_id='c', clean_start=True, keep_alive=60,
                         properties={'session_expiry_interval': 60},
                         will_topic='will', will_payload=b'gone', will_retain=True,
@@ -458,8 +462,8 @@ async def test_delayed_will_keeps_original_connection_on_retained_refusal(cap_se
             MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL),
         )
         assert not records('mqtt_max_retained')
-        await session(MQTTConnect(client_id='c', clean_start=True, keep_alive=60),
-                      MQTTDisconnect())
+        await closed_session(server, MQTTConnect(client_id='c', clean_start=True, keep_alive=60),
+                             MQTTDisconnect())
 
     original, replacement = records('accept_probe')
     assert original.connection_id and original.connection_id != replacement.connection_id
@@ -491,6 +495,65 @@ async def connect_mqtt(server, client_id, *packets, clean_start=True, **properti
     assert not ack.session_present
     assert ack.properties['receive_maximum'] == 302
     return wire, rest
+
+
+@pytest.mark.parametrize('later_session', [False, True])
+async def test_due_wills_preserve_detach_order_without_pairwise_search(cap_server, monkeypatch, later_session):
+    comparisons = 0
+
+    class ClientId(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    frames = PacketFramer.__iter__
+
+    def tracked_client_ids(framer):
+        for packet in frames(framer):
+            if isinstance(packet, MQTTConnect):
+                packet = replace(packet, client_id=ClientId(packet.client_id))
+            yield packet
+
+    monkeypatch.setattr(PacketFramer, '__iter__', tracked_client_ids)
+    count = 48
+    app, _ = cap_server
+    async with served(app) as server:
+        watcher, (suback,) = await connect_mqtt(server, 'watcher', MQTTSubscribe(
+            packet_id=1, subscriptions=[('w', 0)]))
+        assert isinstance(suback, MQTTSuback)
+        if later_session:
+            await closed_session(server, MQTTConnect(
+                client_id='later', clean_start=True, keep_alive=60,
+                properties={'session_expiry_interval': 60}), MQTTDisconnect())
+
+        async def disconnect_with_will(i):
+            await closed_session(server, MQTTConnect(
+                client_id=str(i), clean_start=True, keep_alive=60,
+                properties={'session_expiry_interval': 10 + 10 * (i % 2)},
+                will_topic='w', will_payload=bytes([i]),
+                will_properties={'will_delay_interval': 60}),
+                MQTTDisconnect(reason_code=ReasonCode.DISCONNECT_WITH_WILL))
+
+        for i in range(count):
+            await disconnect_with_will(i)
+        await watcher.send(encode_packet(MQTTPingreq()))
+        assert await read_packets(watcher, 1) == [MQTTPingresp()]
+        comparisons = 0
+        _advance(monkeypatch, 30)
+        publications = await read_packets(watcher, count)
+        assert [(p.topic, p.payload) for p in publications] == [('w', bytes([i])) for i in range(count)]
+        assert comparisons < count * 4
+
+        # A second expiry must publish only the new Will.
+        await disconnect_with_will(count)
+        _advance(monkeypatch, 15)
+        last, = await read_packets(watcher, 1)
+        assert (last.topic, last.payload) == ('w', bytes([count]))
+        await watcher.send(encode_packet(MQTTPingreq()))
+        assert await read_packets(watcher, 1) == [MQTTPingresp()]
 
 
 async def test_shared_replacement_with_no_local_disconnects_without_suback(cap_server):

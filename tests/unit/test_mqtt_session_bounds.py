@@ -312,38 +312,6 @@ class TestSessionExpiry:
         assert broker._expiry_timer is timer
         broker.close()
 
-    @pytest.mark.parametrize('later_session', [False, True])
-    async def test_due_wills_preserve_detach_order_without_pairwise_search(self, monkeypatch, later_session):
-        comparisons = 0
-
-        class ClientId(str):
-            __hash__ = str.__hash__
-
-            def __eq__(self, other):
-                nonlocal comparisons
-                comparisons += 1
-                return super().__eq__(other)
-
-        broker = BrokerActor()
-        count = 48
-        if later_session:
-            other = RecordingConn()
-            await _attach(broker, other, client_id='later', expiry=60)
-            await _detach(broker, other)
-        for i in range(count):
-            conn = RecordingConn()
-            await _attach(broker, conn, client_id=ClientId(str(i)), expiry=1 + i % 2,
-                          will_topic='w', will_payload=bytes([i]),
-                          will_properties={'will_delay_interval': 60})
-            await _detach(broker, conn, graceful=False)
-        _advance(monkeypatch, 3)
-        comparisons = 0
-        wills = broker._sweep_expired()
-        assert [w.packet.payload for w in wills] == [bytes([i]) for i in range(count)]
-        assert comparisons < count * 4
-        assert not broker._sweep_expired()
-        broker.close()
-
     async def test_an_elapsed_session_is_removed_with_its_subscriptions(self, monkeypatch):
         broker = BrokerActor()
         conn = RecordingConn()
