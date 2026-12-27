@@ -6404,8 +6404,8 @@ are tuples. Use <code>dict(msg.properties)</code> before editing or encoding as 
 <p>By default taps are dispatched on a <strong>decoupled <code>TapActor</code></strong>: the connection
 hands each message off without waiting, so a slow tap can never back-pressure
 delivery or the broker. The <code>TapActor</code>'s inbox is bounded; if taps fall behind,
-the newest messages are dropped (best-effort observability) and a running
-dropped-count is logged. Taps are therefore <em>not</em> a reliable delivery path — use
+the newest messages are dropped. The tap logs the cumulative count on the
+first drop, every 100 more, and at shutdown if the count changed. Taps are therefore <em>not</em> a reliable delivery path — use
 a real MQTT subscription for that. (<code>MQTTExtension(tap_mode='inline')</code> runs taps
 inline on the receiving connection instead, so slow taps delay that reader.)</p>
 <p>The broker also runs without any handler at all: <code>on_message</code> is just how an
