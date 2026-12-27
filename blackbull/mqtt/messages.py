@@ -1285,11 +1285,14 @@ def validate_topic_name(topic: str) -> bool:
     """§4.7.1 — A Topic *Name* (used in PUBLISH) is literal: non-empty, no
     wildcards (``+``/``#``) and no null character.  Leading/trailing slashes
     are permitted (they denote zero-length levels)."""
-    if topic == '':
+    return _valid_topic_name(topic, 0)
+
+
+def _valid_topic_name(topic: str, consumed: int) -> bool:
+    # Decoded text has already passed _read_utf8. Direct callers supply raw strings.
+    if not topic or '+' in topic or '#' in topic:
         return False
-    if '\x00' in topic:
-        return False
-    if '+' in topic or '#' in topic:
+    if not consumed and '\x00' in topic:
         return False
     return True
 
@@ -1299,12 +1302,18 @@ def validate_topic_filter(filter_str: str) -> bool:
 
     Return True when valid, False on NUL; raise ValueError for other violations.
     """
-    if filter_str == '':
-        raise ValueError('Topic filter must not be empty')
-
     if '\x00' in filter_str:
         return False
+    _parse_topic_filter(filter_str, True)
+    return True
 
+
+def _parse_topic_filter(filter_str: str, text_checked: bool) -> tuple[str, str] | None:
+    if not filter_str:
+        raise ValueError('Topic filter must not be empty')
+    if not text_checked and '\x00' in filter_str:
+        raise ValueError('U+0000 in topic filter')
+    shared = None
     work = filter_str
     if filter_str.startswith('$share/'):
         shared = split_shared(filter_str)
@@ -1328,4 +1337,4 @@ def validate_topic_filter(filter_str: str) -> bool:
                 raise ValueError("'#' wildcard must be the last level in a topic filter")
         if '+' in level and level != '+':
             raise ValueError("'+' must occupy an entire level")
-    return True
+    return shared
