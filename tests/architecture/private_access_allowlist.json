@@ -133,7 +133,7 @@
  "unit/test_mqtt_qos_validation.py": 5,
  "unit/test_mqtt_resource_bounds.py": 13,
  "unit/test_mqtt_send_quota.py": 41,
- "unit/test_mqtt_session_bounds.py": 29,
+ "unit/test_mqtt_session_bounds.py": 27,
  "unit/test_mqtt_shared_subscriptions.py": 15,
  "unit/test_mqtt_tap.py": 3,
  "unit/test_multiworker_rebind.py": 2,

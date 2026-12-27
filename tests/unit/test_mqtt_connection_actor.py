@@ -510,6 +510,36 @@ async def detach_session(server, client_id, expiry):
         properties={'session_expiry_interval': expiry}), MQTTDisconnect())
 
 
+async def test_later_deadlines_do_not_reschedule_the_earliest(caplog, monkeypatch):
+    caplog.set_level('DEBUG', logger='blackbull.mqtt.broker')
+    loop = asyncio.get_running_loop()
+    call_at = loop.call_at
+    scheduled = []
+
+    def record_timer(when, callback, *args, **kwargs):
+        if isinstance(getattr(callback, '__self__', None), BrokerActor):
+            scheduled.append(when)
+        return call_at(when, callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, 'call_at', record_timer)
+    async with served(mqtt_app(monkeypatch)) as server:
+        watcher, _ = await connect_mqtt(server, 'watcher')
+        await detach_session(server, 'early', 10)
+        await detach_session(server, 'late', 20)
+        assert len(scheduled) == 1
+
+        # A CONNECT would sweep overdue sessions itself. Keep the observer connected.
+        for elapsed, expired in [(15, ['early']), (10, ['early', 'late'])]:
+            _advance(monkeypatch, elapsed)
+            await watcher.send(encode_packet(MQTTPingreq()))
+            assert await read_packets(watcher, 1) == [MQTTPingresp()]
+            observed = [m for m in caplog.messages
+                        if m.startswith('MQTT session ') and m.endswith(' expired')]
+            assert observed == [f'MQTT session {cid!r} expired' for cid in expired]
+        for cid in ('early', 'late'):
+            await connect_mqtt(server, cid, clean_start=False, session_present=False)
+
+
 @pytest.mark.parametrize('elapsed', [15, 25])
 async def test_cancelling_earliest_deadline_preserves_later_session(
         caplog, monkeypatch, elapsed):

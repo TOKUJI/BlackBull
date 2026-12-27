@@ -251,18 +251,6 @@ class TestSessionTableBound:
 # ===========================================================================
 
 class TestSessionExpiry:
-    async def test_later_deadlines_do_not_reschedule_the_earliest(self):
-        broker = BrokerActor()
-        first = RecordingConn()
-        await _attach(broker, first, expiry=60)
-        await _detach(broker, first)
-        timer = broker._expiry_timer
-        second = RecordingConn()
-        await _attach(broker, second, client_id='other', expiry=120)
-        await _detach(broker, second)
-        assert broker._expiry_timer is timer
-        broker.close()
-
     async def test_an_elapsed_session_is_removed_with_its_subscriptions(self, monkeypatch):
         broker = BrokerActor()
         conn = RecordingConn()
