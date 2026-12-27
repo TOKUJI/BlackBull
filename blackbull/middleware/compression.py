@@ -11,14 +11,14 @@ from collections.abc import Callable
 from ..connection import Connection
 from ..deprecations import _warn_deprecated
 from ..env import Settings, get_settings
-from ..headers import _MinimalResponseHeaders
+from ..headers import _varies_on
 from ..native import NativeResponse
 from ..protocol.framing import is_informational
 from ..server.cap_log import log_cap_hit
 from ._accept_encoding import select_encoding
 from .utils import as_middleware
 
-from ..protocol.field_grammar import list_members, media_type
+from ..protocol.field_grammar import media_type
 
 
 class _ConfiguredDefault(int):
@@ -74,48 +74,34 @@ def _detect_codecs(brotli_quality: int = Settings.brotli_quality) -> dict[str, C
     return available
 
 
-def _merge_vary(headers: _MinimalResponseHeaders,
-                field: bytes = b'Accept-Encoding') -> None:
-    """Ensure the response ``Vary`` header lists *field* (RFC 9110 §12.5.5).
-
-    A compressed response's body depends on the request ``Accept-Encoding``;
-    without ``Vary: Accept-Encoding`` a shared cache may replay the encoded
-    body to a client that sent ``identity``/no ``Accept-Encoding``.
-    Folds *field* into an existing ``Vary`` (no duplicate token; a pre-existing
-    ``Vary: *`` already covers everything and is left untouched); otherwise
-    appends ``Vary: Accept-Encoding``.  Mutates *headers* in place.
-    """
-    field_l = field.lower()
-    for i, (k, v) in enumerate(headers):
-        if k == b'vary':
-            tokens = list_members(v)
-            if b'*' in tokens or field_l in tokens:
-                return
-            headers[i] = (k, v + b', ' + field)
-            return
-    headers.add(b'vary', field)
-
-
-def _stamp_vary_if_compressible(header: _MinimalResponseHeaders, status: int) -> bool:
-    """Whether *header* describes a body worth compressing; stamps ``Vary``.
-
-    The decision point shared by every native exit: a compressible
-    Content-Type that is not already encoded is a compression candidate, and
-    its body varies by ``Accept-Encoding`` on *all* outcomes — compressed,
-    too small, executor at cap, or handed to ``sendfile`` — so ``Vary`` is
-    stamped here rather than only where compression succeeds.  Mutates
-    *header* in place (zero-copy; the caller owns the list).
-    """
+def _vary_fields(header, status):
+    """None skips compression. Already varying fields remain borrowed."""
     if status == 206:
-        return False
-    ct = next((value for name, value in header if name == b'content-type'), b'')
-    ct_str = media_type(ct).decode('ascii', errors='ignore')
-    if ct_str.startswith(_SKIP_CONTENT_TYPES):
-        return False
-    if any(k in (b'content-encoding', b'content-range') for k, _ in header):
-        return False
-    _merge_vary(header)
-    return True
+        return None
+    ct = None
+    first = None
+    varies = False
+    for index, (name, value) in enumerate(header):
+        if name in (b'content-encoding', b'content-range'):
+            return None
+        if name == b'content-type' and ct is None:
+            ct = media_type(value).decode('ascii', errors='ignore')
+            if ct.startswith(_SKIP_CONTENT_TYPES):
+                return None
+        elif name == b'vary' and not varies:
+            varies = _varies_on(value, b'accept-encoding')
+            if first is None:
+                first = index
+    if varies:
+        return header
+    fields = header.copy()
+    fields.add_vary(first, b'Accept-Encoding')
+    return fields
+
+
+def _vary_response(event):
+    fields = _vary_fields(event._header, event.status)
+    return event if fields is None or fields is event._header else event._with_header(fields)
 
 
 def _consume_outcome(future) -> None:
@@ -261,7 +247,7 @@ class Compression:
             if (isinstance(event, NativeResponse)
                     and (event._extension is None or event.push is None)
                     and event._header is not None):
-                _stamp_vary_if_compressible(event._header, event.status)
+                event = _vary_response(event)
             await send(event)
         return vary_send
 
@@ -292,7 +278,8 @@ class Compression:
 
         async def _emit_native_complete(status, header, body,
                                         original=None) -> None:
-            if _stamp_vary_if_compressible(header, status) and len(body) >= self._min_size:
+            fields = _vary_fields(header, status)
+            if fields is not None and len(body) >= self._min_size:
                 threshold = self._executor_threshold
                 if threshold > 0 and len(body) >= threshold:
                     compressed = await self._compress(compressor, body)
@@ -306,18 +293,18 @@ class Compression:
                     # upstream content-length and replace it with the
                     # post-compression length (keeps H1 keepalive framing and
                     # strict H2 clients correct).
-                    existing = header.copy()
-                    existing.discard(b'content-length')
-                    existing.add(b'content-encoding', codec_name.encode())
-                    existing.add(b'content-length', str(len(compressed)).encode())
-                    await send(NativeResponse.complete(status, existing, compressed))
+                    if fields is header:
+                        fields = header.copy()
+                    if fields.content_length is not None:
+                        fields.discard(b'content-length')
+                    fields.add(b'content-encoding', codec_name.encode())
+                    fields.add(b'content-length', str(len(compressed)).encode())
+                    await send(NativeResponse.complete(status, fields, compressed))
                     return
-            # Uncompressed forward: pre-encoded / non-compressible / too-small
-            # / executor-at-cap.  Vary is already stamped on *header* when this
-            # response was a candidate, so either way the object carries the
-            # correct cache key.
-            await send(original if original is not None else NativeResponse(
-                status=status, header=header, body=body))
+            if original is not None and (fields is None or fields is header):
+                await send(original)
+            else:
+                await send(NativeResponse.complete(status, header if fields is None else fields, body))
 
         async def _release_pending(held) -> None:
             """Send held headers before a streaming body or pathsend; stop compressing.
@@ -325,8 +312,7 @@ class Compression:
             The sender requires a preceding start for pathsend.
             """
             nonlocal start_forwarded, skip_compression
-            _stamp_vary_if_compressible(held._header, held.status)
-            await send(held)
+            await send(_vary_response(held))
             start_forwarded = True
             skip_compression = True
 
@@ -400,7 +386,7 @@ class Compression:
                 # bytes (sendfile) or no longer hold them in one piece.
                 # Decide once, then relay verbatim.
                 if event._header is not None:
-                    _stamp_vary_if_compressible(event._header, event.status)
+                    event = _vary_response(event)
                     start_forwarded = True
                 skip_compression = True
                 await send(event)
@@ -422,10 +408,7 @@ class Compression:
             # A header arm with no body event behind it (a handler that sent
             # headers and stopped).  Release it rather than swallow the
             # response.
-            held, pending_header = pending_header, None
-            _stamp_vary_if_compressible(held._header, held.status)
-            await send(held)
-            return
+            await _release_pending(pending_header)
 
         # Every other path already emitted its response inside
         # ``intercepting_send`` — the native seam decides and sends in one

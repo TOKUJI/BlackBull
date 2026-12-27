@@ -807,12 +807,14 @@ class TestCapture:
         await capture.send(event)
         await capture.release()
         await capture.release()
-        assert sent == [event]
+        [live] = sent
+        assert live.body == event.body
+        assert list(event.header) == [(b'content-type', b'text/plain')]
         entry = self._entry(mw)
         assert (entry.status, entry.body) == (200, b'hello')
         assert entry.etag.startswith(b'W/"')
         # The live response carries the same ETag the entry stored.
-        assert (b'etag', entry.etag) in event._header
+        assert live.header.getlist(b'etag') == [(b'etag', entry.etag)]
 
     async def test_the_stored_header_is_a_copy(self):
         mw = Cache(max_age=600)

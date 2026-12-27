@@ -422,8 +422,11 @@ Limitations:
 
 ### `CORS`
 
-Handles preflight `OPTIONS` requests and adds the required
-`Access-Control-*` headers to actual cross-origin responses.
+Handles preflight `OPTIONS` requests. On actual responses, the middleware
+replaces the handler's allow-origin, allow-credentials and expose-headers
+fields with its configured policy. Explicit origins add `Vary: Origin`
+even for missing or denied origins. Wildcard mode always sends
+`Access-Control-Allow-Origin: *`.
 
 ```python
 from blackbull import BlackBull

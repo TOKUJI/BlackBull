@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from blackbull.middleware.compression import Compression, _merge_vary
-from blackbull.headers import _as_response_fields
+from blackbull.middleware.compression import Compression
 
 
 async def _noop_receive():
@@ -181,13 +180,50 @@ class TestVaryOnCompressibleButUncompressedPaths:
         assert not _has_vary_accept_encoding(res['headers'])
 
 
-class TestMergeVaryHelper:
-    def test_appends_when_absent(self):
-        hdrs = _as_response_fields([(b'content-type', b'text/plain')])
-        _merge_vary(hdrs)
-        assert (b'vary', b'Accept-Encoding') in hdrs
+@pytest.mark.asyncio
+@pytest.mark.parametrize('encoding', [b'identity', b'gzip'])
+@pytest.mark.parametrize('vary', [b'Accept-Encoding', b'*'])
+async def test_existing_vary_passes_uncompressed_response_through(encoding, vary):
+    from blackbull.native import NativeResponse
 
+    response = NativeResponse(header=[(b'vary', b'Origin'), (b'vary', vary)], body=b'ok')
+    sent = []
+
+    async def send(event):
+        sent.append(event)
+
+    async def next_(conn, receive, send):
+        await send(response)
+
+    await Compression(min_size=128)(_scope(encoding), _noop_receive, send, next_)
+    [result] = sent
+    assert result is response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('vary', [b'Accept-Encoding', b'*'])
+async def test_compressing_already_varying_response_keeps_original(vary):
+    from blackbull.native import NativeResponse
+
+    fields = [(b'vary', vary), (b'content-length', b'1024')]
+    response = NativeResponse(header=fields, body=b'x' * 1024)
+    events = []
+
+    async def next_(conn, receive, send):
+        await send(response)
+
+    await Compression()(_scope(), _noop_receive, _collecting_send(events), next_)
+    assert list(response.header) == fields
+    start, body = events
+    assert start['headers'].count((b'vary', vary)) == 1
+    assert (b'content-encoding', b'gzip') in start['headers']
+    assert [v for k, v in start['headers'] if k == b'content-length'] == [str(len(body['body'])).encode()]
+
+
+class TestMergeVary:
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('hdrs_in,hdrs_out', [
+        pytest.param([], [(b'vary', b'Accept-Encoding')], id='absent'),
         pytest.param([(b'vary', b'Accept-Language')],
                      [(b'vary', b'Accept-Language, Accept-Encoding')], id='folds-into-existing'),
         pytest.param([(b'vary', b'Accept-Encoding')],
@@ -195,10 +231,9 @@ class TestMergeVaryHelper:
         pytest.param([(b'vary', b'*')],
                      [(b'vary', b'*')], id='star-untouched'),
     ])
-    def test_folds_into_existing(self, hdrs_in, hdrs_out):
-        hdrs = _as_response_fields(list(hdrs_in))
-        _merge_vary(hdrs)
-        assert hdrs == hdrs_out
+    async def test_folds_into_existing(self, hdrs_in, hdrs_out):
+        result = await _run(Compression(), b'ok', hdrs_in, accept=b'identity')
+        assert result['headers'] == hdrs_out
 
 
 class TestNoCodecPathForwardsBodiesUntouched:

@@ -1105,6 +1105,7 @@ def _accept_query_hooks(media_types: Iterable[str]):
     each media type, so an invalid entry raises ``ValueError`` at registration
     rather than producing a malformed header per response.
     """
+    from .headers import _as_response_fields  # noqa: PLC0415
     from .protocol.structured_fields import Token, serialize_list  # noqa: PLC0415
 
     types = list(media_types)
@@ -1112,7 +1113,7 @@ def _accept_query_hooks(media_types: Iterable[str]):
         raise ValueError('accept_query must list at least one media type')
     header = serialize_list([(Token(mt), {}) for mt in types])
     accepted = frozenset(mt.strip().lower() for mt in types)
-    response_headers = ((b'accept-query', header),)
+    response_headers = _as_response_fields([(b'accept-query', header)])
 
     def guard(conn) -> None:
         if conn.method != 'QUERY':
