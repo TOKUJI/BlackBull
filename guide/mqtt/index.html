@@ -6447,6 +6447,9 @@ the connection with <code>0x95</code>. The limit belongs to the connection: queu
 messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.</p>
+<p>MQTT UTF-8 strings containing U+0000 are malformed (<code>0x81</code>). This restriction
+does not apply to binary fields. The broker refuses an invalid Will topic
+(<code>0x90</code>) or a non-UTF-8 Will payload marked as text (<code>0x99</code>) before session takeover.</p>
 <p>A property its packet may not carry (Table 2-4), including one in the Will
 Properties, Will QoS 3, or a Will QoS or Will Retain without a Will, makes the
 packet Malformed (<code>0x81</code>). Repeating a
