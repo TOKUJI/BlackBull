@@ -6429,6 +6429,8 @@ served from <code>public/assets/style.css</code>.  Requests that don't match the
 prefix are routed normally and never enter <code>StaticFiles</code> at all —
 static serving costs a non-static request nothing, because the router
 resolves it without ever consulting the static route.</p>
+<p>An uncached HEAD request to <code>app.static()</code> opens the file to check access
+but skips reading its body unless global middleware is installed.</p>
 <p>Each call registers three entries: <code>&lt;prefix&gt;/{filepath:path}</code> for
 files, plus <code>&lt;prefix&gt;</code> and <code>&lt;prefix&gt;/</code> so the <a href="#directory-index">directory
 index</a> can answer the mount root.  An explicit route
