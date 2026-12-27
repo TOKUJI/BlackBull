@@ -10,15 +10,17 @@ import logging
 from collections import deque
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, replace
+from heapq import heapify, heappop, heappush
+from itertools import count
 from math import ceil
 from random import getrandbits
 from time import monotonic as _message_clock
-from typing import Any
+from typing import Any, NamedTuple
 from weakref import WeakSet
 
 from ..actor import Actor, Message as ActorMessage
 from ..server.cap_log import _PerCapHitCounter, log_cap_hit
-from .mailbox import Mailbox, MailboxClosed, MailboxTooLarge
+from .mailbox import Mailbox, MailboxClosed
 from .messages import (
     MQTTConnect, MQTTConnack, MQTTDisconnect, MQTTReasonCode,
     MQTTPublish, MQTTPuback, MQTTPubrec, MQTTPubrel, MQTTPubcomp,
@@ -195,6 +197,68 @@ class Detach(ActorMessage):
     processed: asyncio.Event | None = field(default=None, compare=False, repr=False)
 
 
+class _Deadline(NamedTuple):
+    when: float
+    order: int
+    client_id: str
+    expires_at: float | None
+
+
+class _SessionDeadlines:
+    """One active entry per detached client. Cancelled entries hold no Will payload."""
+
+    def __init__(self):
+        self._live: dict[str, _Deadline] = {}
+        self._heap: list[_Deadline] = []
+        self._order = count()
+        self._latest = 0.0
+
+    def next_deadline(self) -> float | None:
+        return self._heap[0].when if self._heap else None
+
+    def schedule(self, client_id: str, when: float, expires_at: float | None) -> bool:
+        entry = _Deadline(when, next(self._order), client_id, expires_at)
+        self._live[client_id] = entry
+        heappush(self._heap, entry)
+        if when > self._latest:
+            self._latest = when
+        return self._heap[0] is entry
+
+    def cancel(self, client_id: str) -> bool:
+        entry = self._live.pop(client_id, None)
+        if entry is None:
+            return False
+        earliest = self._heap[0] is entry
+        if earliest:
+            self._prune()
+        if len(self._heap) > 2 * len(self._live) + 64:
+            self._heap = list(self._live.values())
+            heapify(self._heap)
+        return earliest
+
+    def _prune(self) -> None:
+        heap = self._heap
+        while heap and self._live.get(heap[0].client_id) is not heap[0]:
+            heappop(heap)
+        if not heap:
+            self._latest = 0.0
+
+    def pop_due(self, now: float):
+        # Cancellation can leave this upper bound late, never early.
+        if now >= self._latest:
+            due, self._live = self._live, {}
+            self._heap.clear()
+            self._latest = 0.0
+            return due.values()
+        entries = []
+        while self._heap and self._heap[0].when <= now:
+            entry = heappop(self._heap)
+            del self._live[entry.client_id]
+            entries.append(entry)
+            self._prune()
+        return entries
+
+
 @dataclass
 class _SweepExpired(ActorMessage):
     """Self-message posted by the expiry timer.
@@ -336,13 +400,7 @@ def _new_broker_session() -> dict[str, Any]:
         # §4.4 (MQTT-4.4.0-2) requires retransmissions in that order, which
         # spans both QoS buckets while each bucket only knows its own.
         '_send_order': {},
-        # The interval the client declared (§3.1.2.11.2), and the monotonic
-        # instant it resolves to.  They are separate because the interval is
-        # session state that survives a reconnect, while the deadline only
-        # exists while the client is *away*: ``None`` means either connected
-        # or never expires, and both are states no sweep may collect.
         '_expiry': 0,
-        '_expires_at': None,
         '_next_pid': 0,
     }
 
@@ -373,7 +431,7 @@ class BrokerActor(Actor):
         self._mailbox = Mailbox(
             settings.mqtt_broker_inbox_maxsize if inbox_maxsize is None else inbox_maxsize,
             settings.mqtt_broker_inbox_max_bytes if inbox_max_bytes is None else inbox_max_bytes,
-            _input_size)
+            _input_size, broker=True)
         self._sweep_pending = False
         self._max_retained = (settings.mqtt_max_retained
                               if max_retained is None else max_retained)
@@ -396,9 +454,8 @@ class BrokerActor(Actor):
         self._sessions = {}         # client_id -> session dict
         self._retained = {}         # topic -> MQTTPublish
         self._next_retained_expiry: float | None = None
-        # §3.1.3.2.2 — client_id -> (Will, loop time it falls due) for a
-        # session that outlived its connection.
-        self._pending_wills: dict[str, tuple[_Will, float]] = {}
+        self._pending_wills: dict[str, _Will] = {}
+        self._deadlines = _SessionDeadlines()
         # Derive share-group membership from live subscriptions; retain only rotation position.
         self._share_rotation: dict[tuple[str, str], int] = {}
         # Armed at the earliest session expiry or pending Will; unarmed while none is due.
@@ -427,21 +484,6 @@ class BrokerActor(Actor):
     @property
     def _inbox(self) -> Mailbox:
         return self._mailbox
-
-    async def send(self, msg: ActorMessage) -> None:
-        try:
-            self._inbox.put_nowait(msg)
-        except (asyncio.QueueFull, MailboxTooLarge) as exc:
-            size = _input_size(msg)
-            byte_cap = self._inbox.queued_bytes + size > self._inbox.max_bytes
-            log_cap_hit(
-                'mqtt_broker_inbox_max_bytes' if byte_cap else 'mqtt_broker_inbox_maxsize',
-                requested=self._inbox.queued_bytes + size if byte_cap else self._inbox.qsize() + 1,
-                limit=self._inbox.max_bytes if byte_cap else self._inbox.maxsize,
-                protocol='mqtt')
-            if isinstance(exc, MailboxTooLarge):
-                raise
-            await self._inbox.put(msg)
 
     async def run(self) -> None:
         try:
@@ -736,7 +778,12 @@ class BrokerActor(Actor):
             assigned_id = client_id
 
         if self._expiry_timer is not None or self._sweep_pending:
-            await self._run_expiry()
+            deadline = self._deadlines.next_deadline()
+            if deadline is not None and deadline <= asyncio.get_running_loop().time():
+                await self._run_expiry()
+
+        session = self._sessions.get(client_id)
+        session_present = session is not None and not connect.clean_start
 
         ack: Send | None = None
         if limit is not None:
@@ -746,8 +793,6 @@ class BrokerActor(Actor):
             # so a refusal leaves no half-attached client behind.  A CONNECT
             # without the property has no limit to answer for and keeps the
             # plain path.
-            session_present = (not connect.clean_start
-                               and client_id in self._sessions)
             props = self._connack_properties()
             if assigned_id is not None:
                 props['assigned_client_identifier'] = assigned_id
@@ -760,7 +805,7 @@ class BrokerActor(Actor):
 
         # Check the session cap before registration; resuming existing state needs no new slot.
         if (self._max_sessions
-                and client_id not in self._sessions
+                and session is None
                 and len(self._sessions) >= self._max_sessions):
             _CapSource(msg.connection_id, msg.peer).refused('mqtt_max_sessions', self._max_sessions, client_id)
             await self._refuse(conn, ReasonCode.QUOTA_EXCEEDED, limit=limit)
@@ -777,9 +822,12 @@ class BrokerActor(Actor):
         # [MQTT-3.1.2-8] — a Will is withdrawn only by a connection that resumes
         # its session within the Will Delay Interval; Clean Start ends the session.
         wills = ()
-        pending = self._pending_wills.pop(client_id, None)
-        if pending is not None and connect.clean_start:
-            wills += (pending[0],)
+        if session is not None:
+            pending = self._pending_wills.pop(client_id, None)
+            if pending is not None and connect.clean_start:
+                wills += (pending,)
+            if self._deadlines.cancel(client_id):
+                self._arm_expiry_timer()
         existing_conn = self._clients.get(client_id)
         if existing_conn is not None and existing_conn is not conn:
             taken = self._retire(existing_conn).will
@@ -792,35 +840,12 @@ class BrokerActor(Actor):
 
         self._clients[client_id] = conn
 
-        expiry = connect.properties.get('session_expiry_interval', 0)
-        session_present = False
-        if connect.clean_start:
-            if client_id in self._sessions:
+        if not session_present:
+            if session is not None:
                 self._drop_session(client_id)
             session = _new_broker_session()
-            session['_expiry'] = expiry
             self._sessions[client_id] = session
-        else:
-            existing = self._sessions.get(client_id)
-            if existing is not None:
-                session_present = True
-                session = existing
-                # Normalise a possibly partial session (e.g. one seeded directly
-                # by a test) so the rest of the broker can rely on all keys.
-                for key, default in _new_broker_session().items():
-                    session.setdefault(key, default)
-                # §3.1.2.11.2: this CONNECT replaces the session expiry interval.
-                session['_expiry'] = expiry
-            else:
-                session = _new_broker_session()
-                session['_expiry'] = expiry
-                self._sessions[client_id] = session
-
-        # Connected again: the away-clock stops.  A session with a live
-        # connection is not a candidate for the sweep at any interval.
-        session['_expires_at'] = None
-        if self._expiry_timer is not None:
-            self._arm_expiry_timer()
+        session['_expiry'] = connect.properties.get('session_expiry_interval', 0)
 
         # §4.9 — the quota belongs to this Network Connection: absent means
         # 65535 *now*, not what the previous connection declared.
@@ -959,38 +984,30 @@ class BrokerActor(Actor):
             logger.exception("MQTT broker failed processing expiry")
 
     def _sweep_expired(self) -> tuple:
-        """Drop elapsed sessions before resume or total-cap decisions and from
-        the expiry timer; return the Wills now due, for the caller to publish."""
         now = asyncio.get_running_loop().time()
-        expired = [cid for cid, session in self._sessions.items()
-                   if (at := session.get('_expires_at')) is not None and at <= now]
-        for client_id in expired:
-            self._drop_session(client_id)
-            logger.debug('MQTT session %r expired', client_id)
-        wills = ()
-        if self._pending_wills:
-            # [MQTT-3.1.2-8] — when the delay elapses or the session ends, whichever is first.
-            due = [cid for cid, (_, at) in self._pending_wills.items()
-                   if at <= now or cid in expired]
-            wills = tuple(self._pending_wills.pop(cid)[0] for cid in due)
+        wills = []
+        for _, order, client_id, expires_at in self._deadlines.pop_due(now):
+            if expires_at is not None:
+                if expires_at <= now:
+                    self._drop_session(client_id)
+                    logger.debug('MQTT session %r expired', client_id)
+                else:
+                    self._deadlines.schedule(client_id, expires_at, expires_at)
+            if self._pending_wills and (will := self._pending_wills.pop(client_id, None)) is not None:
+                wills.append((order, will))
         self._arm_expiry_timer()
-        return wills
+        if not wills:
+            return ()
+        wills.sort()
+        return tuple(will for _, will in wills)
 
     def _arm_expiry_timer(self) -> None:
-        """Arm the earliest session expiry; leave no timer when none is pending.
-        """
         if self._expiry_timer is not None:
             self._expiry_timer.cancel()
             self._expiry_timer = None
-        deadlines = [at for session in self._sessions.values()
-                     if (at := session.get('_expires_at')) is not None]
-        if self._pending_wills:
-            deadlines += [at for _will, at in self._pending_wills.values()]
-        if not deadlines:
-            return
-        loop = asyncio.get_running_loop()
-        delay = max(0.0, min(deadlines) - loop.time())
-        self._expiry_timer = loop.call_later(delay, self._post_sweep)
+        when = self._deadlines.next_deadline()
+        if when is not None and not self._sweep_pending:
+            self._expiry_timer = asyncio.get_running_loop().call_at(when, self._post_sweep)
 
     def _post_sweep(self) -> None:
         """Coalesce expiry work; only the actor loop mutates session state."""
@@ -998,12 +1015,7 @@ class BrokerActor(Actor):
         if self._inbox.closed or self._sweep_pending:
             return
         self._sweep_pending = True
-        try:
-            self._inbox.put_nowait(_SweepExpired())
-        except asyncio.QueueFull:
-            # A queued message already guarantees a wakeup. The actor handles
-            # the coalesced deadline before that message, without a spare slot.
-            pass
+        self._inbox.wake_if_empty(_SweepExpired())
 
     async def _on_unsubscribe(self, conn, unsubscribe) -> None:
         session = self._session_for(conn)
@@ -1426,17 +1438,17 @@ class BrokerActor(Actor):
                         '(§3.14.2.2.2 Protocol Error)', client_id)
             if declared <= 0:
                 self._drop_session(client_id)
-            else:
-                # The session outlives the connection from here.  SESSION_EXPIRY_NEVER
-                # never expires (§3.1.2.11.2), so it gets no deadline — the *total*
-                # cap, not the clock, is what bounds that case.
+            elif declared != SESSION_EXPIRY_NEVER or (will and will.delay):
                 now = asyncio.get_running_loop().time()
-                if declared != SESSION_EXPIRY_NEVER:
-                    session['_expires_at'] = now + declared
-                if will is not None and will.delay:
-                    self._pending_wills[client_id] = (will, now + will.delay)
+                when = now + declared
+                expires_at = None if declared == SESSION_EXPIRY_NEVER else when
+                if will and will.delay:
+                    # MQTT-3.1.2-8: publish at Will Delay or session end, whichever comes first.
+                    self._pending_wills[client_id] = will
+                    when = min(when, now + will.delay)
                     will = None
-            self._arm_expiry_timer()
+                if self._deadlines.schedule(client_id, when, expires_at):
+                    self._arm_expiry_timer()
         if will is not None:
             if self._deferred_wills is None:
                 await self._publish_will(will)

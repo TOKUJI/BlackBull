@@ -16,7 +16,7 @@ from blackbull.mqtt.messages import (
     MQTTConnect, MQTTConnack, MQTTDisconnect, MQTTPingreq, MQTTPingresp,
     MQTTPublish, MQTTPubrel, MQTTSubscribe, decode_packet, encode_packet,
 )
-from blackbull.mqtt.mailbox import MailboxClosed, MailboxTooLarge
+from blackbull.mqtt.mailbox import Mailbox, MailboxClosed, MailboxTooLarge
 from blackbull.mqtt.tap import Message, TapActor
 from blackbull.server.protocol_registry import ProtocolContext
 from blackbull.server.recipient import AbstractReader
@@ -170,12 +170,106 @@ async def test_broker_shutdown_releases_blocked_producer():
     assert broker._inbox.empty()
 
 
-async def test_expiry_notification_survives_full_broker_mailbox():
+async def test_one_free_slot_does_not_retry_every_producer():
+    charged = []
+
+    def charge(item):
+        charged.append(item)
+        return 1
+
+    inbox = Mailbox(1, 10, charge)
+    inbox.put_nowait(Detach())
+    messages = [Detach() for _ in range(32)]
+    tasks = [asyncio.create_task(inbox.put(item)) for item in messages]
+    await settled()
+    inbox.get_nowait()
+    await settled()
+    inbox.close()
+    async with asyncio.timeout(1):
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert results[0] is None and all(isinstance(e, MailboxClosed) for e in results[1:])
+    assert inbox.get_nowait() is messages[0]
+    assert [id(item) for item in charged[1:]] == [id(item) for item in messages]
+
+
+async def test_new_arrivals_cannot_take_a_waiting_writers_slot():
+    inbox = Mailbox(1, 4, lambda _: 1)
+    first, second, third = Detach(), Detach(), Detach()
+    inbox.put_nowait(first)
+    waiting = asyncio.create_task(inbox.put(second))
+    await settled()
+    assert inbox.get_nowait() is first
+    try:
+        with pytest.raises(asyncio.QueueFull):
+            inbox.put_nowait(third)
+        async with asyncio.timeout(1):
+            await waiting
+        assert inbox.get_nowait() is second
+    finally:
+        inbox.close()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def test_reverse_cancellation_preserves_remaining_writers():
+    inbox = Mailbox(1, 4, lambda _: 1)
+    inbox.put_nowait(Detach())
+    messages = [Detach() for _ in range(64)]
+    tasks = [asyncio.create_task(inbox.put(msg)) for msg in messages]
+    await settled()
+    for task in reversed(tasks[1::2]):
+        task.cancel()
+    inbox.get_nowait()
+    async with asyncio.timeout(1):
+        for msg in messages[::2]:
+            assert await inbox.get() is msg
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(task.cancelled() for task in tasks[1::2])
+
+
+async def test_expiry_wakeup_survives_cancellation_after_space_opens():
+    inbox = Mailbox(1, 1, lambda _: 1)
+    inbox.put_nowait(Detach())
+    waiting = asyncio.create_task(inbox.put(Detach()))
+    await settled()
+    inbox.get_nowait()
+    signal = Detach()
+    inbox.wake_if_empty(signal)
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    assert inbox.get_nowait() is signal
+
+
+async def test_wakeup_cannot_bypass_byte_budget():
+    inbox = Mailbox(1, 1, lambda _: 2)
+    with pytest.raises(MailboxTooLarge):
+        inbox.wake_if_empty(Detach())
+    assert inbox.empty()
+
+
+async def test_cancelled_producer_passes_available_bytes_to_waiters():
+    inbox = Mailbox(4, 4, lambda msg: len(msg.packet.payload))
+    first, second, third = [Send(packet=MQTTPublish(topic='t', payload=p))
+                            for p in (b'abcd', b'ab', b'cd')]
+    inbox.put_nowait(first)
+    tasks = [asyncio.create_task(inbox.put(item)) for item in (first, second, third)]
+    await settled()
+    inbox.get_nowait()
+    tasks[0].cancel()
+    async with asyncio.timeout(1):
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert tasks[0].cancelled()
+    assert inbox.get_nowait() is second
+    assert inbox.get_nowait() is third
+
+
+async def test_expiry_notification_survives_full_broker_mailbox(monkeypatch):
     broker = BrokerActor(inbox_maxsize=1)
     conn = Actor()
     await broker._handle(Attach(connect=connect(session_expiry_interval=1), sender=conn))
     await broker._handle(Detach(sender=conn))
-    broker._sessions['c']['_expires_at'] = asyncio.get_running_loop().time() - 1
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    monkeypatch.setattr(loop, 'time', lambda: clock() + 2)
     await broker.send(Detach())
     broker._post_sweep()
     async with running(broker):

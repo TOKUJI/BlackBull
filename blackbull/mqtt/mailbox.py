@@ -7,10 +7,11 @@ room for a sentinel. No task is created for a blocked admission.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 
 from ..actor import Message
+from ..server.cap_log import log_cap_hit
 
 
 class MailboxClosed(RuntimeError):
@@ -33,7 +34,7 @@ class Mailbox(asyncio.Queue[Message]):
     """
 
     def __init__(self, maxsize: int, max_bytes: int,
-                 size_of: Callable[[Message], int]) -> None:
+                 size_of: Callable[[Message], int], *, broker: bool = False) -> None:
         if maxsize <= 0 or max_bytes <= 0:
             raise ValueError('MQTT mailbox limits must be positive')
         super().__init__(maxsize=maxsize)
@@ -41,43 +42,97 @@ class Mailbox(asyncio.Queue[Message]):
         self.queued_bytes = 0
         self.closed = False
         self._size_of = size_of
+        self._broker = broker
         self._sizes: deque[int] = deque()
-        self._space = asyncio.Event()
+        self._writers: OrderedDict[asyncio.Event, int] | None = None
         self._available = asyncio.Event()
 
-    def _put(self, item: Message) -> None:
-        size = self._size_of(item)
+    def _enqueue(self, item: Message, size: int) -> None:
+        super().put_nowait(item)
         self._sizes.append(size)
         self.queued_bytes += size
-        super()._put(item)
         self._available.set()
 
     def _get(self) -> Message:
         item = super()._get()
         self.queued_bytes -= self._sizes.popleft()
-        self._space.set()
+        if self._writers:
+            self._wake_writer(self._writers)
         return item
 
-    def put_nowait(self, item: Message) -> None:
+    def _wake_writer(self, writers: OrderedDict[asyncio.Event, int]) -> None:
+        ready = next(iter(writers))
+        if self.queued_bytes + writers[ready] <= self.max_bytes:
+            ready.set()
+
+    def offer(self, item: Message, size: int | None = None) -> int | None:
+        """Return the wire charge for a rejected offer so retries reuse it."""
         if self.closed:
             raise MailboxClosed('MQTT mailbox is closed')
-        size = self._size_of(item)
+        if size is None:
+            size = self._size_of(item)
+        if self._writers or self.queued_bytes + size > self.max_bytes:
+            return size
+        try:
+            self._enqueue(item, size)
+        except asyncio.QueueFull:
+            return size
+        return None
+
+    def log_limit(self, size: int) -> None:
+        requested = self.queued_bytes + size
+        if requested > self.max_bytes:
+            log_cap_hit('mqtt_broker_inbox_max_bytes' if self._broker else 'mqtt_connection_inbox_max_bytes',
+                        requested=requested,
+                        limit=self.max_bytes, protocol='mqtt')
+        elif self.full():
+            log_cap_hit('mqtt_broker_inbox_maxsize' if self._broker else 'mqtt_connection_inbox_maxsize',
+                        requested=self.qsize() + 1,
+                        limit=self.maxsize, protocol='mqtt')
+
+    def _check_size(self, size: int) -> None:
         if size > self.max_bytes:
             raise MailboxTooLarge('MQTT message exceeds mailbox byte budget')
-        if self.queued_bytes + size > self.max_bytes:
+
+    def put_nowait(self, item: Message) -> None:
+        size = self.offer(item)
+        if size is not None:
+            self._check_size(size)
             raise asyncio.QueueFull
-        super().put_nowait(item)
 
     async def put(self, item: Message) -> None:
-        while True:
-            try:
-                self.put_nowait(item)
-                return
-            except asyncio.QueueFull:
-                # There is no await between the admission check and clear:
-                # a consumer cannot free space in a lost-wakeup interval.
-                self._space.clear()
-                await self._space.wait()
+        size = self.offer(item)
+        if size is None:
+            return
+        self.log_limit(size)
+        self._check_size(size)
+        writers = self._writers
+        if writers is None:
+            writers = self._writers = OrderedDict()
+        ready = asyncio.Event()
+        writers[ready] = size
+        try:
+            while True:
+                await ready.wait()
+                if self.closed:
+                    raise MailboxClosed('MQTT mailbox is closed')
+                if not self.full() and self.queued_bytes + size <= self.max_bytes:
+                    self._enqueue(item, size)
+                    return
+                ready.clear()
+        finally:
+            del writers[ready]
+            if not writers:
+                self._writers = None
+            elif not self.full():
+                self._wake_writer(writers)
+
+    def wake_if_empty(self, item: Message) -> None:
+        """An internal notification must survive cancellation of all waiting writers."""
+        if self.empty() and not self.closed:
+            size = self._size_of(item)
+            self._check_size(size)
+            self._enqueue(item, size)
 
     async def get(self) -> Message:
         while True:
@@ -95,5 +150,7 @@ class Mailbox(asyncio.Queue[Message]):
             while not self.empty():
                 self.get_nowait()
                 self.task_done()
-        self._space.set()
+        if self._writers:
+            for writer in self._writers:
+                writer.set()
         self._available.set()
