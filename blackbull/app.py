@@ -981,6 +981,8 @@ class BlackBull(EventHooks):
         mw = StaticFiles(url_prefix=url_prefix, root_dir=root, cache=cache,
                          index=index, conditional=conditional,
                          production=production)
+        # Later use() calls can still install a body transformer.
+        mw._outer_middleware = self._global_middlewares
         prefix = url_prefix.rstrip('/')
         methods = [HTTPMethod.GET, HTTPMethod.HEAD]
         chain = [mw, self._static_miss()]

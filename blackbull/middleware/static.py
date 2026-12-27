@@ -190,6 +190,7 @@ class StaticFiles:
         # None until the first request resolves it; see `__call__`.
         self._enabled: bool | None = True if production else None
         self._cache_enabled: bool = cache
+        self._outer_middleware: list | None = None
         self._index: str | None = index
         self._conditional: bool = conditional
         # Key by the canonical served path, including precompressed siblings.
@@ -341,8 +342,6 @@ class StaticFiles:
         body: bytes | None = None
         mime: bytes | None = None
         size: int
-        # The body is read only after the 304 and 416 answers, which carry none.
-        read_body = False
 
         # Fast path: cached entry, still within the per-entry stat TTL.
         # Only consulted when caching is enabled — when ``cache=False``
@@ -369,10 +368,7 @@ class StaticFiles:
                 self._cache[served_path] = (
                     mtime_ns, size, body, mime, content_encoding, now)
                 self._cache.move_to_end(served_path)
-            elif size <= self._CACHE_MAX_BYTES_PER_FILE:
-                read_body = True
-            elif self._cache_enabled:
-                # Above the cache threshold it streams; drop any stale entry.
+            elif cached_entry is not None:
                 self._cache.pop(served_path, None)
 
         range_hdr = ranges[0][1] if ranges else None
@@ -420,18 +416,20 @@ class StaticFiles:
             # From the original extension, not the compression suffix.
             mime = (mimetypes.guess_type(path)[0]
                     or 'application/octet-stream').encode()
-        if read_body:
+        # A transforming middleware may need the body to compute GET metadata.
+        metadata_only = conn._is_head and self._can_skip_body(send)
+        if body is None and (metadata_only or size <= self._CACHE_MAX_BYTES_PER_FILE):
             try:
                 with open(served_path, 'rb') as f:
-                    body = f.read()
+                    body = b'' if metadata_only else f.read()
             except OSError:
                 await self._respond(send, HTTPStatus.NOT_FOUND)
                 return
-            if self._cache_enabled:
+            if self._cache_enabled and not metadata_only:
                 self._bounded_put(self._cache, served_path, (
                     mtime_ns, size, body, mime, content_encoding, now))
-
-        body_len = end - start + 1
+        elif metadata_only:
+            body = b''
 
         if content_encoding:
             # When we negotiated a precompressed variant, tell the client
@@ -440,30 +438,20 @@ class StaticFiles:
             extra_headers.append((b'content-encoding', content_encoding))
             extra_headers.append((b'vary', b'Accept-Encoding'))
 
-        if body is not None:
-            chunk = body[start:end + 1] if (start or end != size - 1) else body
-            await send(NativeResponse(
-                status=status,
-                header=[
-                    (b'content-type', mime),
-                    (b'content-length', str(body_len).encode()),
-                    *extra_headers,
-                ],
-                body=chunk))
-            return
-
-        # Use pathsend only for full-file responses on a host advertising it.
-        # TLS, HTTP/2 and Range responses need the threaded-read fallback.
-        pathsend_ok = (status != HTTPStatus.PARTIAL_CONTENT
-                       and 'http.response.pathsend' in conn.extensions)
-
+        body_len = end - start + 1
         header = [
             (b'content-type', mime),
             (b'content-length', str(body_len).encode()),
             *extra_headers,
         ]
 
-        if pathsend_ok:
+        if body is not None:
+            if start or end != size - 1:
+                body = body[start:end + 1]
+            await send(NativeResponse(status=status, header=header, body=body))
+            return
+
+        if status != HTTPStatus.PARTIAL_CONTENT and 'http.response.pathsend' in conn.extensions:
             # Header and the file in one object: the sender flushes the
             # headers and hands the path to ``loop.sendfile``.
             await send(NativeResponse(status=status, header=header,
@@ -487,6 +475,11 @@ class StaticFiles:
                                           more_body=remaining > 0))
         finally:
             await asyncio.to_thread(fobj.close)
+
+    def _can_skip_body(self, send) -> bool:
+        if self._outer_middleware is not None:
+            return not self._outer_middleware
+        return getattr(send, '_head_mode', False)
 
     def _bounded_put(self, cache: OrderedDict, key: str, value: tuple) -> None:
         """Insert as most recent, evicting the least recent past the entry cap."""

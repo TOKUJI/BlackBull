@@ -10,6 +10,7 @@ from http import HTTPStatus
 
 from .headers import _as_response_fields
 from .protocol.field_grammar import COOKIE_OCTETS, COOKIE_PATH_OCTETS, TCHAR_OCTETS
+from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 from .deprecations import _warn_deprecated
 from .native import NativeResponse, WarnedDict, _native_from_asgi
 from .request import ClientDisconnected
@@ -202,8 +203,7 @@ def _octets_within(text: str, allowed: bytes) -> bool:
 
 
 async def _abandon(iterator) -> None:
-    """Close an async generator a failure left suspended, so its ``finally``
-    runs now; a cleanup error is logged so the failure itself propagates."""
+    """Close a suspended generator without masking a send failure."""
     if inspect.isasyncgen(iterator):
         try:
             await iterator.aclose()
@@ -253,13 +253,19 @@ class StreamingResponse:
                  status: int = 200,
                  headers: Mapping | list | None = None,
                  media_type: str = 'text/plain'):
-        self._content = content
+        self._source = self._content = content
         self._status = status
         [default] = _normalize_headers([(b'content-type', media_type)])
         self._headers = _normalize_headers(headers, default)
 
     async def __call__(self, conn, receive, send) -> None:
         h = list(self._headers)
+        if self._status in NO_CONTENT_GENERATED_STATUSES or getattr(conn, '_is_head', False):
+            await _abandon(self._source)
+            # Keep an unknown HEAD length unknown, even without a first chunk.
+            await send(NativeResponse(status=self._status, header=h, body=b'', more_body=True))
+            await send(NativeResponse(body=b''))
+            return
         await send(NativeResponse(status=self._status, header=h))
         try:
             with _WhileConnected(conn):
@@ -357,10 +363,11 @@ class EventSourceResponse(StreamingResponse):
                  status: int = 200,
                  headers: Mapping | list | None = None):
         super().__init__(
-            self._encode(content),
+            content,
             status=status, headers=headers,
             media_type='text/event-stream',
         )
+        self._content = self._encode(content)
         if not any(k.lower() == b'cache-control' for k, _ in self._headers):
             self._headers.append((b'cache-control', b'no-cache'))
 

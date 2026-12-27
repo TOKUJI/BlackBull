@@ -25,6 +25,9 @@ prefix are routed normally and never enter `StaticFiles` at all —
 static serving costs a non-static request nothing, because the router
 resolves it without ever consulting the static route.
 
+An uncached HEAD request to `app.static()` opens the file to check access
+but skips reading its body unless global middleware is installed.
+
 Each call registers three entries: `<prefix>/{filepath:path}` for
 files, plus `<prefix>` and `<prefix>/` so the [directory
 index](#directory-index) can answer the mount root.  An explicit route
