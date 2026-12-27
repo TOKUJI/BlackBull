@@ -33,6 +33,12 @@ from blackbull.mqtt.messages import (
 pytestmark = pytest.mark.asyncio
 
 
+def _advance(monkeypatch, seconds):
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    monkeypatch.setattr(loop, 'time', lambda: clock() + seconds)
+
+
 
 class RecordingConn(Actor):
     """A fake connection actor that records what the broker sends it."""
@@ -217,15 +223,13 @@ class TestSessionTableBound:
         assert again.connack().reason_code == ReasonCode.SUCCESS
         assert again.connack().session_present is True
 
-    async def test_an_expired_session_frees_its_slot(self):
+    async def test_an_expired_session_frees_its_slot(self, monkeypatch):
         """The cap binds live state, not state that should already be gone."""
         broker = BrokerActor(max_sessions=1)
         gone = RecordingConn()
         await _attach(broker, gone, client_id='old', expiry=1)
         await _detach(broker, gone)
-        # Reach past the wall clock rather than sleeping for it.
-        broker._sessions['old']['_expires_at'] = \
-            asyncio.get_running_loop().time() - 0.001
+        _advance(monkeypatch, 2)
 
         fresh = RecordingConn()
         await _attach(broker, fresh, client_id='new', expiry=SESSION_EXPIRY_NEVER)
@@ -247,7 +251,7 @@ class TestSessionTableBound:
 # ===========================================================================
 
 class TestSessionExpiry:
-    async def test_an_elapsed_session_is_removed_with_its_subscriptions(self):
+    async def test_an_elapsed_session_is_removed_with_its_subscriptions(self, monkeypatch):
         broker = BrokerActor()
         conn = RecordingConn()
         await _attach(broker, conn, client_id='c', expiry=1)
@@ -255,8 +259,7 @@ class TestSessionExpiry:
         await _detach(broker, conn)
         assert 'c' in broker._sessions, 'removed before its interval elapsed'
 
-        broker._sessions['c']['_expires_at'] = \
-            asyncio.get_running_loop().time() - 0.001
+        _advance(monkeypatch, 2)
         broker._sweep_expired()
 
         assert 'c' not in broker._sessions
@@ -276,12 +279,7 @@ class TestSessionExpiry:
             await broker.send(Detach(graceful=True, sender=conn, processed=detached))
             await detached.wait()
             assert 'c' in broker._sessions
-            # Bring the deadline forward and re-arm the way a detach would.
-            broker._sessions['c']['_expires_at'] = \
-                asyncio.get_running_loop().time() + 0.05
-            broker._arm_expiry_timer()
-
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(1.1)
             assert 'c' not in broker._sessions, (
                 'the expiry timer never fired — the time column is still '
                 'a claim, not a bound')
@@ -340,7 +338,7 @@ class TestSessionExpiry:
             'a client that asked for its session to end on disconnect '
             'still has one')
 
-    async def test_an_expired_session_does_not_come_back_as_session_present(self):
+    async def test_an_expired_session_does_not_come_back_as_session_present(self, monkeypatch):
         """An expired session that replays is worse than one that is gone.
 
         ``session_present=True`` tells the client its subscriptions and
@@ -355,8 +353,7 @@ class TestSessionExpiry:
         broker._sessions['c']['pending_qos1_out'][7] = MQTTPublish(
             topic='t', payload=b'stale', qos=1, packet_id=7)
         await _detach(broker, conn)
-        broker._sessions['c']['_expires_at'] = \
-            asyncio.get_running_loop().time() - 0.001
+        _advance(monkeypatch, 2)
 
         again = RecordingConn()
         await _attach(broker, again, client_id='c', clean_start=False, expiry=1)
