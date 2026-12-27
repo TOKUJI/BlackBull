@@ -6981,8 +6981,11 @@ makes of them.</p>
   forwarded straight through without caching.</li>
 </ul>
 <h3 id="cors"><code>CORS</code><a class="headerlink" href="#cors" title="Permanent link">&para;</a></h3>
-<p>Handles preflight <code>OPTIONS</code> requests and adds the required
-<code>Access-Control-*</code> headers to actual cross-origin responses.</p>
+<p>Handles preflight <code>OPTIONS</code> requests. On actual responses, the middleware
+replaces the handler's allow-origin, allow-credentials and expose-headers
+fields with its configured policy. Explicit origins add <code>Vary: Origin</code>
+even for missing or denied origins. Wildcard mode always sends
+<code>Access-Control-Allow-Origin: *</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">blackbull</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackBull</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackbull.middleware</span><span class="w"> </span><span class="kn">import</span> <span class="n">CORS</span>
 
