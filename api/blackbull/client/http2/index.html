@@ -6872,9 +6872,8 @@ programming error, not a second subscription.  The depth is
     <div class="doc doc-contents ">
 
         <p>Send one request and await the matching response.</p>
-<p>Adds <code>:authority</code> automatically from <code>host:port</code>.  Header names
-and values may be <code>str</code> or <code>bytes</code>; they are normalised to ASCII
-<code>str</code> for HPACK encoding.</p>
+<p>Adds <code>:authority</code> automatically. Header values preserve bytes
+and encode text as UTF-8.</p>
 
 
     </div>

@@ -7330,24 +7330,13 @@ raises <code>ProtocolError</code> if it is not.</p>
     <div class="doc doc-contents ">
 
         <p>Validate and render everything that can fail before wire I/O.</p>
-<p>The high-level client claims response ownership only after this method
-succeeds.  A caller error such as a mismatched Content-Length or an
-unencodable request target therefore cannot retire an untouched
-keep-alive connection.</p>
-<p>Framing belongs to the sender, so the whole field pair is decided
-here: a caller's <code>Content-Length</code> is checked against the body and
-then written once, canonically.  A caller's <code>Transfer-Encoding</code> is
-honoured only where rewriting it cannot change what the body means —
-the value <code>chunked</code>, the one framing this client writes — and
-refused otherwise.
-A body whose length is known goes out as that many raw octets, a
-stream included, with the total checked as it goes; one whose length
-is not knowable up front is chunk-framed instead.</p>
-<p>The return value is internal: pass it to <a class="autorefs autorefs-internal" title="send_prepared(prepared)
+<p>Known lengths are checked and emitted once. Streams without a
+declared length use chunked framing. Pass the result unchanged
+to <a class="autorefs autorefs-internal" title="send_prepared(prepared)
 
   
       async
-  " href="#blackbull.client.http1.HTTP1RequestSender.send_prepared"><code>send_prepared</code></a> unchanged.</p>
+  " href="#blackbull.client.http1.HTTP1RequestSender.send_prepared"><code>send_prepared</code></a>.</p>
 
 
     </div>

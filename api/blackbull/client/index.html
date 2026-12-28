@@ -9284,24 +9284,13 @@ raises <code>ProtocolError</code> if it is not.</p>
     <div class="doc doc-contents ">
 
         <p>Validate and render everything that can fail before wire I/O.</p>
-<p>The high-level client claims response ownership only after this method
-succeeds.  A caller error such as a mismatched Content-Length or an
-unencodable request target therefore cannot retire an untouched
-keep-alive connection.</p>
-<p>Framing belongs to the sender, so the whole field pair is decided
-here: a caller's <code>Content-Length</code> is checked against the body and
-then written once, canonically.  A caller's <code>Transfer-Encoding</code> is
-honoured only where rewriting it cannot change what the body means —
-the value <code>chunked</code>, the one framing this client writes — and
-refused otherwise.
-A body whose length is known goes out as that many raw octets, a
-stream included, with the total checked as it goes; one whose length
-is not knowable up front is chunk-framed instead.</p>
-<p>The return value is internal: pass it to <a class="autorefs autorefs-internal" title="send_prepared(prepared)
+<p>Known lengths are checked and emitted once. Streams without a
+declared length use chunked framing. Pass the result unchanged
+to <a class="autorefs autorefs-internal" title="send_prepared(prepared)
 
   
       async
-  " href="http1/#blackbull.client.http1.HTTP1RequestSender.send_prepared"><code>send_prepared</code></a> unchanged.</p>
+  " href="http1/#blackbull.client.http1.HTTP1RequestSender.send_prepared"><code>send_prepared</code></a>.</p>
 
 
     </div>
@@ -9871,9 +9860,8 @@ programming error, not a second subscription.  The depth is
     <div class="doc doc-contents ">
 
         <p>Send one request and await the matching response.</p>
-<p>Adds <code>:authority</code> automatically from <code>host:port</code>.  Header names
-and values may be <code>str</code> or <code>bytes</code>; they are normalised to ASCII
-<code>str</code> for HPACK encoding.</p>
+<p>Adds <code>:authority</code> automatically. Header values preserve bytes
+and encode text as UTF-8.</p>
 
 
     </div>
@@ -10507,7 +10495,7 @@ only one concurrent session per <code>WebSocketClient</code> is supported.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Upgrade to WebSocket, closing the connection on failure.</p>
+        <p>Upgrade to WebSocket. A failed exchange closes the connection.</p>
 <p><code>response_timeout=None</code> disables the handshake response deadline.</p>
 
 

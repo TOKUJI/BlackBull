@@ -6427,7 +6427,12 @@ dispatcher has no way to <em>select</em> it.</p>
 Reaching for <code>Client</code> on a plaintext port to "let it work out" silently gets
 you HTTP/1.1 every time.</p>
 <h3 id="the-two-clients-are-not-the-same-size">The two clients are not the same size<a class="headerlink" href="#the-two-clients-are-not-the-same-size" title="Permanent link">&para;</a></h3>
-<p>They share <code>request()</code> and a <code>ClientResponse</code>, and diverge past that:</p>
+<p>Both clients accept <code>str</code> or <code>bytes</code> header pairs in <code>request()</code>. Text values
+use UTF-8 and byte values pass through unchanged. Percent-encode spaces and
+non-ASCII characters in paths. Invalid methods, targets and header fields
+are rejected before sending the request. Pass IPv6 addresses as <code>::1</code> without
+brackets. The client adds brackets on the wire.</p>
+<p>The clients share <code>request()</code> and a <code>ClientResponse</code>:</p>
 <ul>
 <li><strong><code>HTTP1Client.stream()</code> has no HTTP/2 counterpart.</strong> It yields body chunks
   without buffering, which is how a response larger than memory is read. Every
