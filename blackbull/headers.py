@@ -44,20 +44,6 @@ class _MinimalResponseHeaders(list):
     __slots__ = ('content_length', 'transfer_encoding', 'date')
     connection_specific = False
 
-    def __eq__(self, other: object) -> bool:
-        """Field and framing-fact equality: the class stores both, so both
-        decide.  Anything that is not a ``_MinimalResponseHeaders`` keeps
-        plain ``list`` equality."""
-        if isinstance(other, _MinimalResponseHeaders):
-            return (list.__eq__(self, other)
-                    and self.content_length == other.content_length
-                    and self.transfer_encoding == other.transfer_encoding
-                    and self.date == other.date
-                    and self.connection_specific == other.connection_specific)
-        return list.__eq__(self, other)
-
-    __hash__ = None  # unhashable like list; equality spans mutable state
-
     def __reduce__(self):
         # Rebuilt from the fields: the default list reduction replays
         # ``extend`` before the slots exist.
