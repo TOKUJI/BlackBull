@@ -44,20 +44,6 @@ class _MinimalResponseHeaders(list):
     __slots__ = ('content_length', 'transfer_encoding', 'date')
     connection_specific = False
 
-    def __eq__(self, other: object) -> bool:
-        """Field and framing-fact equality: the class stores both, so both
-        decide.  Anything that is not a ``_MinimalResponseHeaders`` keeps
-        plain ``list`` equality."""
-        if isinstance(other, _MinimalResponseHeaders):
-            return (list.__eq__(self, other)
-                    and self.content_length == other.content_length
-                    and self.transfer_encoding == other.transfer_encoding
-                    and self.date == other.date
-                    and self.connection_specific == other.connection_specific)
-        return list.__eq__(self, other)
-
-    __hash__ = None  # unhashable like list; equality spans mutable state
-
     def __reduce__(self):
         # Rebuilt from the fields: the default list reduction replays
         # ``extend`` before the slots exist.
@@ -159,12 +145,25 @@ _CONNECTION_SPECIFIC = _HOP_BY_HOP_HEADERS | {b'te'}
 _FRAMING_NAMES = frozenset((b'content-length', b'date')) | _CONNECTION_SPECIFIC
 
 
+_PAIR_ERROR = 'each header must be a (name, value) pair'
+
+
+def _field_pair(field) -> tuple:
+    if type(field) is not tuple:
+        if not isinstance(field, (tuple, list)):
+            raise TypeError(_PAIR_ERROR)
+        field = tuple(field)
+    if len(field) != 2:
+        raise TypeError(_PAIR_ERROR)
+    return field
+
+
 def _as_response_fields(fields: Iterable) -> _MinimalResponseHeaders:
     """Return *fields* when they already keep the response-field contract,
     else a validated copy with names lowercased and values trimmed of edge
     SP/HTAB (RFC 9110 §5.5: not part of the value).
 
-    *fields* holds ``(name, value)`` pairs in any two-item form ASGI allows.
+    Each pair must be a tuple or list. Keep an immutable snapshot.
     Raises ``ValueError``/``TypeError`` for a field that cannot remain one
     field on the wire.
     """
@@ -174,7 +173,12 @@ def _as_response_fields(fields: Iterable) -> _MinimalResponseHeaders:
     content_length = None
     transfer_encoding = date = False
     for i, field in enumerate(head):
-        name, value = field
+        if type(field) is not tuple:
+            head[i] = field = _field_pair(field)
+        try:
+            name, value = field
+        except ValueError:
+            raise TypeError(_PAIR_ERROR) from None
         if (type(name) is not bytes or type(value) is not bytes
                 or not name or name.translate(None, LOWERCASE_TCHAR_OCTETS)
                 or value.translate(None, FIELD_VALUE_ALLOWED_OCTETS)):
