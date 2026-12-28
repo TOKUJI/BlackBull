@@ -6417,6 +6417,9 @@ groups, and a brief pointer to WebSocket routes.</p>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">list_tasks</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">receive</span><span class="p">,</span> <span class="n">send</span><span class="p">):</span>
     <span class="k">await</span> <span class="n">send</span><span class="p">(</span><span class="n">Response</span><span class="p">(</span><span class="sa">b</span><span class="s1">'[]'</span><span class="p">))</span>
 </code></pre></div>
+<p>You can stack <code>@app.route</code> decorators. Each route binds its own parameters
+and options, including <code>accept_query</code>. Calling the decorated function
+directly uses its original signature and bypasses routing.</p>
 <p>Use <code>Scheme.http</code> for both HTTP and HTTPS. Routing and OpenAPI use the
 schemes captured at registration, even if you later change the input list.</p>
 <p><code>methods</code> defaults to <code>[HTTPMethod.GET]</code>.  Pass a list to accept
