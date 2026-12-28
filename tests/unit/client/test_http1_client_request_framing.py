@@ -25,13 +25,14 @@ what the body means, so it refuses instead of rewriting.
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 
 import pytest
 
 from blackbull.client.exceptions import ConnectionError, ProtocolError
 from blackbull.client.http1 import HTTP1Client, HTTP1RequestSender
 from blackbull.headers import Headers
-from blackbull.server.sender import AbstractWriter
+from blackbull.server.sender import AbstractWriter, AsyncioWriter
 
 from tests.harness import Wire, fed, peer
 
@@ -403,11 +404,25 @@ async def _call(client: HTTP1Client, api: str, **kwargs) -> None:
             pass
 
 
-def test_sender_checks_fields_even_when_replacing_framing():
-    for field in [(b'X', b'bad\r'), (b'Content-Length', b'1\n')]:
-        headers = Headers([(b'host', b'example.test'), field])
-        with pytest.raises(ValueError):
-            HTTP1RequestSender.prepare('POST', '/x', headers, b'x')
+@pytest.mark.asyncio
+async def test_sender_checks_fields_even_when_replacing_framing():
+    received = []
+
+    async def origin(reader, writer):
+        received.append(await Wire(reader, writer).recv_all())
+
+    async with (
+        peer(origin) as port,
+        aclosing(Wire(*await asyncio.open_connection('127.0.0.1', port))) as wire,
+    ):
+        sender = HTTP1RequestSender(AsyncioWriter(wire.writer))
+        for field in [(b'X', b'bad\r'), (b'Content-Length', b'1\n')]:
+            headers = Headers([(b'host', b'example.test'), field])
+            with pytest.raises(ValueError):
+                await sender.send('POST', '/x', headers, b'x')
+        wire.half_close()
+        assert await wire.recv_all() == b''
+    assert received == [b'']
 
 
 @pytest.mark.parametrize('api', ['request', 'stream'])
