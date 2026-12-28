@@ -6845,6 +6845,10 @@ params and <code>body</code>:</p>
 </tr>
 </tbody>
 </table>
+<p>On an external ASGI host, <code>conn.root_path</code> is the mount prefix. Routing and
+<code>conn.path</code> omit it once when it matches whole path segments. An already
+stripped path stays unchanged. <code>conn.raw_path</code> and <code>conn.as_scope()['path']</code>
+retain the host's encoded and decoded paths, respectively.</p>
 <p><code>body()</code> drains the receive channel at most once; <code>json()</code> and
 <code>text()</code> share the same cache, and a handler that also declares
 <code>body: bytes</code> (or a dataclass body parameter) receives the same
