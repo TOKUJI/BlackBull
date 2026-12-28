@@ -8,6 +8,13 @@ rules here.
 Independent reviewers must use [independent-review](skills/independent-review/SKILL.md).
 Apply these rules to both independent and automatic pull request reviews.
 
+- **Bytecode measurement exception.** In BlackBull, the main agent or the
+  independent reviewer may spawn additional lightweight subagents (e.g.
+  Luna, Sonnet or Flash) solely to run [bytecode-compare](skills/bytecode-compare/SKILL.md)
+  and report evidence. These workers are exempt from the parent directory's
+  reviewer-only rule and do not count toward its per-session subagent limit.
+  Keep one independent reviewer. Workers may not delegate, review or
+  change the implementation.
 - Review correctness and security first. Check that equivalent operations
   behave consistently across affected protocols, including HTTP/1.1, HTTP/2
   and gRPC. Check that the implementation is concise and fits the existing

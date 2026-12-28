@@ -19,6 +19,41 @@ def _run(tmp_path: Path, *argv: str, timeout: float = 120) -> subprocess.Complet
                           timeout=timeout, env={**env, 'BENCH_RESULTS_ROOT': str(tmp_path)})
 
 
+@pytest.mark.skipif(sys.version_info < (3, 12), reason='sys.monitoring needs Python 3.12+')
+def test_dispatch_comparison_checks_both_sources_and_results(tmp_path):
+    done = _run(tmp_path, 'bench/micro/bytecode_compare.py', '--base', '.', '--target', '.')
+    assert done.returncode == 0, done.stderr
+    run, = (tmp_path / 'bytecode_compare').iterdir()
+    data = json.loads((run / 'comparison.json').read_text())
+    assert data['base']['sources'] == data['target']['sources']
+    assert 'blackbull/app.py' in data['base']['sources']
+    assert {'native', 'h1', 'h2', 'grpc', 'ws', 'native-mount'} <= data['cases'].keys()
+    for row in data['cases'].values():
+        assert row['base'] == row['target'] > 0
+        assert row['delta'] == 0 and not row['functions']
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason='sys.monitoring needs Python 3.12+')
+def test_bytecode_comparison_rejects_different_bodies(tmp_path):
+    cases = tmp_path / 'cases.py'
+    cases.write_text("""
+from pathlib import Path
+import blackbull
+from blackbull.testing.native import build_connection
+
+async def request():
+    conn = build_connection('GET', '/')
+    return [200, conn.path, Path(blackbull.__file__).parent.parent.name]
+
+def cases():
+    return {'request': request}
+""")
+    done = _run(tmp_path, 'bench/micro/bytecode_compare.py', '--base', '.', '--target', '.',
+                '--cases', str(cases))
+    assert done.returncode != 0
+    assert 'outcome mismatch' in done.stdout + done.stderr
+
+
 def test_the_parser_benchmark_validates_every_parser_before_timing(tmp_path):
     done = _run(tmp_path, 'bench/micro/parser_microbench.py', '--iters', '20', '--counts', '1', '4')
     assert done.returncode == 0, done.stderr

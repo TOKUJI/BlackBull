@@ -129,6 +129,8 @@ Entry points are in **bold**; everything else is a part of the tool on its row.
 | File | Role |
 |---|---|
 | **`bench/micro/count_instructions.py`** | executed bytecode instructions per request |
+| **`bench/micro/bytecode_compare.py`** | [compare executed instructions](../skills/bytecode-compare/SKILL.md) for matched application operations across revisions |
+| `bench/micro/dispatch_cases.py` | default Native and external ASGI operations for the instruction comparison |
 | **`bench/micro/testing_client.py`** | TestClient A/A and ABBA, bytecode comparison and executed helper instructions |
 | **`bench/micro/websocket_client.py`** | Wire WebSocket client CPU/wall A/A, source-path control, ABBA, static and executed bytecode; fixed peer on a separate CPU |
 | **`bench/micro/loop_touches.py`** | event-loop touches per request; `--check` is the CI budget |
