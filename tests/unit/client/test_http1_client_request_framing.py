@@ -33,7 +33,7 @@ from blackbull.client.http1 import HTTP1Client, HTTP1RequestSender
 from blackbull.headers import Headers
 from blackbull.server.sender import AbstractWriter
 
-from tests.harness import fed
+from tests.harness import Wire, fed, peer
 
 
 class _Writer(AbstractWriter):
@@ -384,10 +384,10 @@ class TestDeclaredLengthStream:
 # A refusal must cost the connection only what it actually damaged
 # ---------------------------------------------------------------------------
 
-def _client(reader: _Reader, writer: _Writer | None = None) -> HTTP1Client:
+def _client(reader: _Reader) -> HTTP1Client:
     client = HTTP1Client('example.test', 80)
     client._reader = reader
-    client._writer = writer or _Writer()
+    client._writer = _Writer()
     return client
 
 
@@ -413,14 +413,20 @@ async def test_sender_checks_fields_even_when_replacing_framing():
 @pytest.mark.parametrize('api', ['request', 'stream'])
 @pytest.mark.asyncio
 async def test_request_wire_order(api):
-    writer = _Writer()
-    client = _client(_Reader(_OK), writer)
+    requests = []
+
+    async def origin(reader, writer):
+        wire = Wire(reader, writer)
+        requests.append(await wire.recv_until())
+        await wire.send(_OK)
+
     fields = [('X-Test', ' café\t'), ('Host', 'example.test'), ('x-test', b'\xff'),
               ('Content-Length', '0')]
-    await _call(client, api, headers=iter(fields))
-    assert writer.head == (
+    async with peer(origin) as port, HTTP1Client('127.0.0.1', port) as client:
+        await _call(client, api, headers=iter(fields))
+    assert requests == [
         b'POST / HTTP/1.1\r\nX-Test:  caf\xc3\xa9\t\r\nHost: example.test\r\n'
-        b'x-test: \xff\r\ncontent-length: 0')
+        b'x-test: \xff\r\ncontent-length: 0\r\n\r\n']
 
 
 class TestConnectionFate:
