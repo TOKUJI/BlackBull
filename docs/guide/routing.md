@@ -21,6 +21,10 @@ async def list_tasks(conn, receive, send):
     await send(Response(b'[]'))
 ```
 
+You can stack `@app.route` decorators. Each route binds its own parameters
+and options, including `accept_query`. Calling the decorated function
+directly uses its original signature and bypasses routing.
+
 Use `Scheme.http` for both HTTP and HTTPS. Routing and OpenAPI use the
 schemes captured at registration, even if you later change the input list.
 
