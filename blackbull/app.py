@@ -76,6 +76,28 @@ class _WarmBody:
                 'more_body': False}
 
 
+class _MountedConnection(Connection):
+    """Route locally but pass the host's full path to nested ASGI apps."""
+
+    __slots__ = ('_host_path',)
+
+    @classmethod
+    def from_scope(cls, scope, receive=None):
+        root = scope['root_path'].rstrip('/')
+        path = scope.get('path', '')
+        if not root or (path != root and not path.startswith(root + '/')):
+            return Connection.from_scope(scope, receive)
+        conn = super().from_scope(scope, receive)
+        conn._host_path = path
+        conn.path = path[len(root):] or '/'
+        return conn
+
+    def as_scope(self):
+        scope = super().as_scope()
+        scope['path'] = self._host_path
+        return scope
+
+
 class _HostBody(OneReader):
     """An external host's ASGI ``receive`` as a native body channel.
 
@@ -741,22 +763,23 @@ class BlackBull(EventHooks):
             request = conn
             if self._asgi and conn.type != 'websocket':
                 send = _to_asgi_boundary(send)
-        elif conn.get('type') == 'lifespan':
+        elif (kind := conn.get('type')) == 'lifespan':
             await self._handle_lifespan(receive, send)
             return
         else:
             send = _to_asgi_boundary(
                 send, websocket_extensions=(conn.get('extensions') or {}
-                                            if conn.get('type') == 'websocket' else None))
+                                            if kind == 'websocket' else None))
             # Reuse the stashed native Connection on compatibility scopes.
             # No WebSocket extra needs the scope dict past this point: each is
             # derived from a request header or set by the actor.
             request = conn.get(CONNECTION_STASH_KEY)
             if request is None:
-                if conn.get('type') == 'http' and receive is not None:
+                if kind == 'http' and receive is not None:
                     receive = _HostBody(receive)
                 try:
-                    request = Connection.from_scope(conn, receive)
+                    factory = _MountedConnection if conn.get('root_path') else Connection
+                    request = factory.from_scope(conn, receive)
                 except FieldError:
                     await refuse_scope(conn, send)
                     return
@@ -803,7 +826,7 @@ class BlackBull(EventHooks):
             raise RuntimeError(
                 'to_asgi() requires BlackBull(asgi=True); an asgi=False app '
                 'is wired for BlackBull\u2019s own native server')
-        return self.__call__
+        return self
 
     def route(self, methods: str | HTTPMethod | Iterable[str | HTTPMethod] = [HTTPMethod.GET],
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,

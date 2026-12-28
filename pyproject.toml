@@ -152,6 +152,7 @@ testing = [
     "beartype>=0.23,<0.24",
     "pytest-beartype>=0.3,<0.4",
     "httpx[http2]",
+    "uvicorn>=0.26",
     "websockets>=14",
     "hypothesis",
     # tools.api_surface, the public-API gate.
