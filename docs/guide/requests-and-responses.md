@@ -40,6 +40,11 @@ Read-side surface:
 | `await conn.text(encoding='utf-8')` | body decoded as text (`errors='replace'`) |
 | `conn.as_scope()` | a freshly-derived ASGI scope dict (escape hatch) |
 
+On an external ASGI host, `conn.root_path` is the mount prefix. Routing and
+`conn.path` omit it once when it matches whole path segments. An already
+stripped path stays unchanged. `conn.raw_path` and `conn.as_scope()['path']`
+retain the host's encoded and decoded paths, respectively.
+
 `body()` drains the receive channel at most once; `json()` and
 `text()` share the same cache, and a handler that also declares
 `body: bytes` (or a dataclass body parameter) receives the same

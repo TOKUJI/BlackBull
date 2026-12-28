@@ -133,6 +133,9 @@ _CONNECTION_FIELDS: list[_FieldSpec] = [
 
 # Scope conversions share this subset of the field registry.
 _SCOPE_FIELDS: list[_FieldSpec] = [s for s in _CONNECTION_FIELDS if s.scope_key is not None]
+_DIRECT_SCOPE_KEYS = tuple(s.attr for s in _SCOPE_FIELDS
+                           if s.from_scope is _identity and s.attr == s.scope_key)
+_CONVERTED_SCOPE_FIELDS = tuple(s for s in _SCOPE_FIELDS if s.attr not in _DIRECT_SCOPE_KEYS)
 
 
 def _scope_fields() -> list[_FieldSpec]:
@@ -321,8 +324,8 @@ class Connection:
         Raises ``FieldError`` for headers that cannot meet it.  Unknown keys
         are ignored; missing optional keys take the field defaults.
         """
-        kwargs: dict[str, Any] = {}
-        for spec in _SCOPE_FIELDS:
+        kwargs = {key: scope[key] for key in _DIRECT_SCOPE_KEYS if key in scope}
+        for spec in _CONVERTED_SCOPE_FIELDS:
             if spec.scope_key in scope:
                 kwargs[spec.attr] = spec.from_scope(scope[spec.scope_key])
         if 'headers' in kwargs:

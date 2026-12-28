@@ -339,7 +339,7 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
                 await send(NativeWSMessage.close())
                 return
             exchange = _Exchange(conn, raw_receive(receive), send)
-            exchange.scope['root_path'] = conn.root_path + prefix
+            exchange.scope['root_path'] = conn.root_path.rstrip('/') + prefix
             exchange.scope['method'] = conn.state.get('_original_method', conn.method)
             exchange.scope['state'] = self._lifespan_state.copy()
             try:
