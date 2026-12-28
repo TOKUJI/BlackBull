@@ -51,29 +51,52 @@ to the actual transport, including helpers unchanged by the diff.
   when the code looks different. Distinguish shared code from work done once.
   Consider reusing an existing result, combining passes or sharing a rule.
   Explain the trade-off if consolidation would couple owners or weaken checks.
+- Compare how often each operation runs with how often its inputs change.
+  Check what can move from each message or request to connection setup,
+  registration or startup. Look for no-op calls and generic conversions
+  applied to unchanged values, including in existing code.
 
 ## Compare performance after correctness and security fixes
 
-For runtime changes, verify existing measurements or fill gaps using the
-[benchmark guide](../../bench/README.md). Compare the PR base and final code
-on the same interpreter, inputs and outcomes. Separate setup and teardown
-from steady-state requests, and normal traffic from exceptional paths.
+For runtime changes, independently verify the bytecode evidence even when
+the implementer collected it. Before reporting, use the
+[benchmark guide](../../bench/README.md) to measure missing paths and test
+viable improvements locally without waiting for another request. Use an
+isolated copy for experiments. Leave a check open only if a specific
+technical constraint or required approval blocks it. Explain the blocker
+and complete all other checks.
 
-Count executed Python instructions per operation including callees. Report
-base, final and delta by path. Use disassembly to locate changes. Static
-counts alone cannot establish executed work or elapsed time. Cross-check
-with timed runs (ABBA where feasible), reporting variability. Investigate
-disagreements and identify any unmeasured paths. After an optimization,
-repeat the affected comparisons against the original base.
+Compare the PR base and final code on the same interpreter
+with matching inputs and outcomes. Separate setup and teardown from
+steady-state requests, and normal traffic from exceptional paths.
+
+Count executed Python instructions per operation including callees. State
+the counting boundary and exclusions. Include a table for the user with
+base, final and delta for every path, even when unchanged or no finding
+remains. Flag missing measurements and different outcomes explicitly.
+Use disassembly to explain changes. Check whether removing redundant work
+in the surrounding path can offset added cost without weakening checks.
+Repeat comparisons against the original base after optimization.
+
+Do not use elapsed time, throughput or ABBA results as review evidence.
+Environment noise can obscure small changes. Instruction counts describe
+Python work and cannot establish latency or the cost of native calls.
 
 ## Hand off findings and proposals
 
 Lead with blockers. Summarize simplicity, responsibility boundaries, duplicate
-work and speed separately. Rank proposals by impact. For each, give the file
-and line, evidence, smallest viable change, trade-offs and a way to verify it.
+work and executed bytecode separately. Rank recommended changes by impact.
+For each, give the file and line, evidence, smallest viable change, trade-offs
+and a way to verify it. List rejected alternatives and why. If no candidate
+emerges, identify the paths examined and the evidence for that conclusion.
 Label unmeasured gains as hypotheses. Distinguish required work from avoidable
 overhead and pre-existing opportunities from regressions.
 
 Report the test boundaries checked, results and remaining uncertainty even
 when there are no findings. Recheck fixes and affected behavior with the
 same reviewer until no material findings remain.
+
+For runtime changes, report performance review status separately. Both
+reviewer and implementer must keep the overall review open until they have
+verified the per-path counts, explained the deltas and assessed nearby
+opportunities to reduce work. State what remains if evidence is missing.

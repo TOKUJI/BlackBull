@@ -14,11 +14,11 @@ Apply these rules to both independent and automatic pull request reviews.
   code. Look for repeated work that can be shared across old and new paths
   within established responsibility boundaries. Keep comments and docs to
   what users or maintainers need to avoid mistakes.
-- Once correctness and security findings are resolved, measure the affected
-  paths together against the PR base. Prefer both elapsed-time measurements
-  (ABBA where feasible) and executed bytecode counts on the same workloads.
-  Investigate suspected regressions, implement justified improvements and
-  repeat the comparison against the same base.
+- After correctness and security fixes, compare executed Python bytecode
+  against the PR base. Show the user base, final and delta for every affected
+  path, including increases, unchanged counts and gaps. Investigate increases,
+  remove avoidable work and recheck against the same base. Do not use timing
+  results (including ABBA) to infer or rule out a regression.
 - Post only actionable findings introduced or worsened by the change on GitHub.
   Include the affected line, evidence,
   and impact for each finding. Keep the overall assessment and reviewed
