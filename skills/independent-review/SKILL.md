@@ -58,8 +58,14 @@ to the actual transport, including helpers unchanged by the diff.
 
 ## Compare performance after correctness and security fixes
 
-For runtime changes, independently verify the bytecode evidence even when
-the implementer collected it. Before reporting, use the
+Use [bytecode-compare](../bytecode-compare/SKILL.md) for application calls.
+Under the [measurement exception](../../AGENTS.md#code-review-rules), you
+may delegate counting to lightweight workers beyond the session limit.
+Specify the revisions, boundaries, cases and expected behavior. Independently
+verify coverage, outcomes, delta signs and source locations against the
+artifacts, whoever collected them. Keep review decisions with the reviewer.
+
+Before reporting, use the
 [benchmark guide](../../bench/README.md) to measure missing paths and test
 viable improvements locally without waiting for another request. Use an
 isolated copy for experiments. Leave a check open only if a specific
