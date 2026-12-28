@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
 from .asgi import ASGIReceiveCallable
-from .headers import _MinimalResponseHeaders, _as_response_fields, _owned_response_fields
+from .headers import _MinimalResponseHeaders, _as_response_fields, _field_pair, _owned_response_fields
 from .deprecations import _warn_deprecated
 
 
@@ -64,7 +64,8 @@ class _HeaderView:
         else:
             name_or_pairs = ((name_or_pairs, value),)
         push = self._owner is not None and isinstance(self._owner._extension, _PushPath)
-        for name, field_value in name_or_pairs:
+        for pair in name_or_pairs:
+            name, field_value = _field_pair(pair)
             if push and name.lower() == b'host':
                 raise ValueError(_PUSH_HOST)
             self._items.add(name, field_value)
@@ -379,21 +380,12 @@ class NativeResponse:
         if isinstance(extension, _PushPath):
             return [{'type': 'http.response.push', 'path': extension.path,
                      'headers': list(self._header) if self._header is not None else []}]
-        # Both sections before the first event: the external-ASGI boundary
-        # sends the returned list in order, so a bad trailer found after the
-        # start/body would be too late.  Each is a copy, so an append on the
-        # live response (CORS) cannot reach an event the cache middleware
-        # stored.
-        header = (_owned_response_fields(self._header)
-                  if self._header is not None else None)
-        trailers = (_owned_response_fields(self._trailers)
-                    if self._trailers is not None else None)
-
+        # ASGI middleware may edit these lists. Never export the checked type.
         events: list[dict] = []
-        if header is not None:
+        if self._header is not None:
             start: dict = {'type': 'http.response.start',
                            'status': self.status,
-                           'headers': header}
+                           'headers': list(self._header)}
             if self.expects_trailers:
                 start['trailers'] = True
             events.append(start)
@@ -404,10 +396,10 @@ class NativeResponse:
             events.append({'type': 'http.response.body',
                            'body': self._body,
                            'more_body': self.more_body})
-        if trailers is not None:
+        if self._trailers is not None:
             trailer_event: dict = {
                 'type': 'http.response.trailers',
-                'headers': trailers,
+                'headers': list(self._trailers),
             }
             if self.more_trailers:
                 trailer_event['more_trailers'] = True

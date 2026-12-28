@@ -93,13 +93,13 @@ def test_a_native_response_refuses_a_breaking_field_when_built(field, message):
         NativeResponse(status=200, header=[field])
 
 
-@pytest.mark.parametrize('field, message', [
-    ((b'', b'value'), 'header name'),
-    ((b'x-extra', b'value', b'third'), 'unpack'),
+@pytest.mark.parametrize('field, error, message', [
+    ((b'', b'value'), ValueError, 'header name'),
+    ((b'x-extra', b'value', b'third'), TypeError, 'pair'),
 ], ids=['empty-name', 'three-items'])
-def test_assigning_a_malformed_field_is_refused(field, message):
+def test_assigning_a_malformed_field_is_refused(field, error, message):
     native = NativeResponse(status=200)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(error, match=message):
         native.header = [(b'x-ok', b'value'), field]
 
 

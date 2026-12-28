@@ -56,7 +56,7 @@ def _app_accept_headers(raw) -> _MinimalResponseHeaders | None:
     """
     if not raw:
         return None
-    out = _as_response_fields((name, value) for name, value in raw)
+    out = _as_response_fields(raw)
     for name, _ in out:
         if name in _HANDSHAKE_OWNED:
             raise ValueError(

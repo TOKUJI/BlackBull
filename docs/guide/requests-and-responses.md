@@ -571,6 +571,10 @@ await send(JSONResponse({'ok': True}, headers=[
 ]))
 ```
 
+Use a two-item tuple or list for each header or trailer, including in ASGI
+events. Other pair shapes raise `TypeError`. The server snapshots mutable
+pairs and checks fields again when they return from ASGI middleware.
+
 Each field name must be a non-empty RFC 9110 `token`; it is sent lowercase.
 Values may contain HTAB, spaces, visible ASCII, and `obs-text` bytes, but not
 NUL, CR, LF, other C0 controls, or DEL. Each field is checked once, when it
