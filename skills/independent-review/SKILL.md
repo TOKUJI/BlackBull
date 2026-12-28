@@ -46,15 +46,12 @@ to the actual transport, including helpers unchanged by the diff.
 - Identify removable state, branches, helpers and prose. Check names and
   interfaces against nearby code. Keep protocol rules and lifecycle decisions
   with their owners. Check whether optional features burden unrelated paths.
-- Follow data through unchanged callers, callees and sibling paths. Look for
-  repeated parsing, validation, scans, copies, conversions and cleanup, even
-  when the code looks different. Distinguish shared code from work done once.
-  Consider reusing an existing result, combining passes or sharing a rule.
-  Explain the trade-off if consolidation would couple owners or weaken checks.
-- Compare how often each operation runs with how often its inputs change.
-  Check what can move from each message or request to connection setup,
-  registration or startup. Look for no-op calls and generic conversions
-  applied to unchanged values, including in existing code.
+
+## Check duplicate work
+
+Every review must run [duplicate-work-review](../duplicate-work-review/SKILL.md).
+Identify candidates before counting. Use the comparison below to verify them
+and include consolidation decisions and coverage gaps in the handoff.
 
 ## Compare performance after correctness and security fixes
 
