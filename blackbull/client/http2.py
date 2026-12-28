@@ -759,6 +759,9 @@ class HTTP2Client(HTTP2Connection):
     async def attach_stream_reader(self, stream_id: int) -> HTTP2StreamReader:
         """Deliver *stream_id*'s DATA to a reader from now on, crediting as it
         is consumed; frames already queued for the raw stream go first."""
+        return await self._attach_stream_reader(stream_id, None)
+
+    async def _attach_stream_reader(self, stream_id: int, head) -> HTTP2StreamReader:
         queue = self._raw_streams.pop(stream_id)
 
         async def credit(n: int) -> None:
@@ -775,6 +778,8 @@ class HTTP2Client(HTTP2Connection):
 
         reader = HTTP2StreamReader(DEFAULT_INITIAL_WINDOW_SIZE, credit)
         self._stream_readers[stream_id] = reader
+        if head is not None and head.end_stream:
+            await self._to_reader(reader, head)
         while not queue.empty():
             await self._to_reader(reader, queue.get_nowait())
         return reader
@@ -789,6 +794,8 @@ class HTTP2Client(HTTP2Connection):
             await self._reject_stream(frame.stream_id, refused,
                                       'DATA past the stream window')
             await self._credit_connection(frame.length)
+        elif ftype == FrameTypes.HEADERS and frame.end_stream:
+            reader.put_disconnect()
         elif ftype == FrameTypes.RST_STREAM:
             self._stream_readers.pop(frame.stream_id, None)
             reader.put_disconnect()

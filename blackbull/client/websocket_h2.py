@@ -6,18 +6,47 @@ factory and flow control; a second HPACK context corrupts sibling streams.
 import asyncio
 import ssl as _ssl
 
-from ..native import NativeResponse
 from ..protocol.frame import FrameFactory
+from ..protocol.framing import is_informational, parse_status
 from ..protocol.frame_types import (ErrorCodes, FrameTypes, HeaderFrameFlags,
                                     PseudoHeaders)
 from ..request import ClientDisconnected
 from ..server.http2_ws import HTTP2StreamReader, HTTP2WSWriter
-from ._connect import DEFAULT_CONNECT_TIMEOUT
-from .client import Client
+from ._connect import DEFAULT_CONNECT_TIMEOUT, negotiated_h2
 from .exceptions import HandshakeError
 from .http2 import HTTP2Client
 from .websocket import (WebSocketSession, _validate_negotiation,
                         _WEBSOCKET_VERSION_HEADER)
+
+
+class _WebSocketHTTP2Client(HTTP2Client):
+    _extended_connect: bool | None = None
+    _settings_ready: asyncio.Event | None = None
+
+    async def _send_preface(self) -> None:
+        if self._ssl is not None and not negotiated_h2(self._raw_writer):
+            raise HandshakeError('WebSocketH2Client requires ALPN h2 over TLS')
+        await super()._send_preface()
+
+    def _apply_settings(self, frame) -> None:
+        super()._apply_settings(frame)
+        self._extended_connect = getattr(frame, 'enable_connect_protocol', self._extended_connect) == 1
+        if self._settings_ready is not None:
+            self._settings_ready.set()
+            self._settings_ready = None
+
+    def _end_raw_streams(self) -> None:
+        if self._settings_ready is not None:
+            self._settings_ready.set()
+        super()._end_raw_streams()
+
+    async def require_extended_connect(self) -> None:
+        if self._extended_connect is None and not self._connection_lost:
+            if self._settings_ready is None:
+                self._settings_ready = asyncio.Event()
+            await self._settings_ready.wait()
+        if not self._extended_connect:
+            raise HandshakeError('peer did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL')
 
 
 class WebSocketH2Client:
@@ -41,17 +70,14 @@ class WebSocketH2Client:
         self._ssl = ssl
         self._connect_timeout = connect_timeout
         self._stream_id = stream_id
-        self._client: HTTP2Client | None = None
+        self._client: _WebSocketHTTP2Client | None = None
         self._session: WebSocketSession | None = None
         self._connect_status: int | None = None
 
     async def __aenter__(self) -> 'WebSocketH2Client':
-        client_type = HTTP2Client if self._ssl is None else Client
-        client = await client_type(self._host, self._port, ssl=self._ssl,
-                                   connect_timeout=self._connect_timeout).__aenter__()
-        if not isinstance(client, HTTP2Client):
-            await client.__aexit__(None, None, None)
-            raise HandshakeError('WebSocketH2Client requires ALPN h2 over TLS')
+        client = _WebSocketHTTP2Client(self._host, self._port, ssl=self._ssl,
+                                       connect_timeout=self._connect_timeout)
+        await client.__aenter__()
         self._client = client
         return self
 
@@ -67,7 +93,7 @@ class WebSocketH2Client:
                 self._session = None
                 self._client = None
 
-    def _require_client(self) -> HTTP2Client:
+    def _require_client(self) -> _WebSocketHTTP2Client:
         """The underlying connection, or a message saying how to open one."""
         if self._client is None:
             raise RuntimeError(
@@ -114,38 +140,42 @@ class WebSocketH2Client:
         h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = client._authority
         h_frame.headers.append(_WEBSOCKET_VERSION_HEADER)
 
+        async with asyncio.timeout(response_timeout):
+            await client.require_extended_connect()
+            return await self._connect_stream(client, h_frame)
+
+    async def _connect_stream(self, client: HTTP2Client, h_frame) -> WebSocketSession:
         queue = client.register_raw_stream(self._stream_id)
         sender = frame = None
         try:
             sender = client._make_sender(self._stream_id)
             await sender.send_headers(h_frame)
-            try:
-                frame = await asyncio.wait_for(queue.get(), response_timeout)
-            except asyncio.TimeoutError as e:
-                raise TimeoutError(
-                    f'no CONNECT response within {response_timeout}s') from e
-            if frame.FrameType() != FrameTypes.HEADERS:
-                raise HandshakeError(
-                    f'expected HEADERS response for Extended CONNECT, '
-                    f'got frame type {frame.FrameType()!r}')
-            status = frame.pseudo_headers.get(PseudoHeaders.STATUS, b'')
-            try:
-                self._connect_status = int(status)
-            except (TypeError, ValueError):
-                raise HandshakeError(
-                    f'invalid :status pseudo-header in CONNECT response: '
-                    f'{status!r}') from None
-            if self._connect_status != 200:
-                raise HandshakeError(
-                    f'server rejected WebSocket-over-H2 CONNECT: '
-                    f':status={self._connect_status}')
+            interim = 0
+            while True:
+                frame = await queue.get()
+                if frame.FrameType() != FrameTypes.HEADERS:
+                    raise HandshakeError('expected HEADERS response for Extended CONNECT')
+                raw = frame.pseudo_headers.get(PseudoHeaders.STATUS, b'')
+                status = 200 if raw == b'200' else parse_status(raw)
+                if status == 200:
+                    self._connect_status = 200
+                    break
+                if status is None or status == 101:
+                    raise HandshakeError('invalid :status in CONNECT response')
+                if not is_informational(status):
+                    self._connect_status = status
+                    raise HandshakeError(f'server rejected WebSocket-over-H2 CONNECT: :status={status}')
+                interim += 1
+                limit = client._settings.client_max_interim_responses
+                if frame.end_stream or (limit and interim > limit):
+                    raise HandshakeError('invalid interim CONNECT response')
         except BaseException:
             if sender is not None and sender.headers_sent and not _ended(frame, queue):
                 client._cancel_stream(self._stream_id)
             client.unregister_raw_stream(self._stream_id)
             raise
 
-        reader = await client.attach_stream_reader(self._stream_id)
+        reader = await client._attach_stream_reader(self._stream_id, frame)
         try:
             _validate_negotiation(frame.headers)
         except HandshakeError:
@@ -177,22 +207,21 @@ def _stream_session(client: HTTP2Client, stream_id: int,
     """A session on *stream_id* of *client*; closing it unregisters the stream."""
     if sender is None:
         sender = client._make_sender(stream_id)
+    writer = HTTP2WSWriter(sender)
 
     async def write(data: bytes) -> None:
-        await sender(NativeResponse(body=data, more_body=True))
+        await writer.send_frame(data)
         if sender.transport_gone:  # the sender drops the write that found it
             raise ClientDisconnected
 
     async def end_send(data: bytes) -> None:
-        await sender(NativeResponse(body=data))
+        await writer.send_frame(data, end_stream=True)
 
     async def release() -> None:
         client.unregister_raw_stream(stream_id)
 
-    # Replies the read side sends go through HTTP2WSWriter, which drops them
-    # on a gone peer; application sends raise.
-    return WebSocketSession(reader, HTTP2WSWriter(sender), write=write,
-                            release=release, end_send=end_send)
+    return WebSocketSession._connected(reader, writer, write=write,
+                                       release=release, end_send=end_send)
 
 
 def __getattr__(name):

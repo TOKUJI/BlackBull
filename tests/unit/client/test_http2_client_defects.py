@@ -22,7 +22,7 @@ from blackbull.client.exceptions import ConnectionError as ClientConnectionError
 from blackbull.client.exceptions import HandshakeError
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client import WebSocketSession
-from blackbull.client.websocket_h2 import WebSocketH2Client
+from blackbull.client.websocket_h2 import WebSocketH2Client, _WebSocketHTTP2Client
 from blackbull.websocket import WebSocketDisconnect
 from blackbull.protocol.frame_types import (ErrorCodes, FrameTypes,
                                             HeaderFrameFlags, PseudoHeaders,
@@ -101,12 +101,21 @@ class _FakeRawWriter:
         pass
 
 
-def _client(writer=None, reader=None) -> HTTP2Client:
-    c = HTTP2Client('localhost', 1)
+def _client(writer=None, reader=None, client_type=HTTP2Client) -> HTTP2Client:
+    c = client_type('localhost', 1)
     c._writer = writer or _RecordingWriter()
     if reader is not None:
         c._reader = reader
     return c
+
+
+async def _websocket_pair(reader):
+    client = _client(reader=reader, client_type=_WebSocketHTTP2Client)
+    client._control_sender = lambda frame: asyncio.sleep(0)
+    await client.on_settings(client.factory.settings(enable_connect_protocol=True))
+    ws = WebSocketH2Client('localhost', 1)
+    ws._client = client
+    return client, ws
 
 
 def _frame_types_written(writer: _RecordingWriter) -> list[int]:
@@ -388,9 +397,7 @@ class TestRawStreamTeardown:
         only passes if the handshake ended because the connection did.
         """
         reader = _BlockingReader()
-        c = _client(reader=reader)
-        ws_client = WebSocketH2Client('localhost', 1)
-        ws_client._client = c
+        c, ws_client = await _websocket_pair(reader)
 
         task = asyncio.ensure_future(
             ws_client.connect('/ws', response_timeout=30.0))
@@ -939,21 +946,15 @@ class TestRawStreamFrameFilter:
         reads a WebSocket frame out of DATA, through the real consumers."""
         from blackbull.server.ws_codec import encode_frame
 
-        c = _client(reader=_BlockingReader())
-
-        async def _send(frame):
-            pass
-
-        c._control_sender = _send
-        ws_client = WebSocketH2Client('localhost', 1)
-        ws_client._client = c
+        reader = _BlockingReader()
+        c, ws_client = await _websocket_pair(reader)
         task = asyncio.ensure_future(
             ws_client.connect('/ws', response_timeout=5.0))
         await asyncio.sleep(0)
 
         loop_task = asyncio.ensure_future(c._receive_loop())
         block = Encoder().encode([(':status', '200')])
-        c._reader.feed(
+        reader.feed(
             self._priority() * 4
             + self._wire(FrameTypes.HEADERS.value, block, 1,
                          int(HeaderFrameFlags.END_HEADERS))

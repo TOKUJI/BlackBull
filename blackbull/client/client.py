@@ -2,7 +2,7 @@
 import ssl as _ssl
 from typing import Union
 
-from ._connect import DEFAULT_CONNECT_TIMEOUT, open_connection as _open_connection
+from ._connect import DEFAULT_CONNECT_TIMEOUT, negotiated_h2, open_connection as _open_connection
 from .http1 import HTTP1Client
 from .http2 import HTTP2Client
 
@@ -42,14 +42,8 @@ class Client:
         conn = await _open_connection(self._host, self._port, ctx,
                                       self._connect_timeout)
 
-        proto: str | None = None
-        if ctx is not None:
-            ssl_obj = conn.get_extra_info('ssl_object')
-            if ssl_obj is not None:
-                proto = ssl_obj.selected_alpn_protocol()
-
         inner: NegotiatedClient
-        if proto == 'h2':
+        if ctx is not None and negotiated_h2(conn):
             inner = HTTP2Client._adopt(self._host, self._port, conn, ssl=ctx)
         else:
             inner = HTTP1Client._adopt(self._host, self._port, conn, ssl=ctx)

@@ -29,8 +29,7 @@ import asyncio
 
 import pytest
 
-from blackbull.client.http2 import HTTP2Client
-from blackbull.client.websocket_h2 import WebSocketH2Client, WebSocketH2Session
+from blackbull.client.websocket_h2 import WebSocketH2Client, WebSocketH2Session, _WebSocketHTTP2Client
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import (FrameTypes, HeaderFrameFlags,
                                             PseudoHeaders)
@@ -66,27 +65,32 @@ class _CaptureWriter(AbstractWriter):
         self.data += data
 
 
+class _AnsweringClient(_WebSocketHTTP2Client):
+    def register_raw_stream(self, stream_id):
+        queue = super().register_raw_stream(stream_id)
+        frame = FrameFactory().create(FrameTypes.HEADERS, HeaderFrameFlags.END_HEADERS, stream_id)
+        frame.pseudo_headers[PseudoHeaders.STATUS] = b'200'
+        queue.put_nowait(frame)
+        return queue
+
+
 def _wired_pair(stream_id: int = 1):
     """A ``WebSocketH2Client`` over a connected-looking ``HTTP2Client``.
 
     Stands in for ``__aenter__``, which is where the real connection —
     and so the connection's HPACK context — comes into being.
     """
-    client = HTTP2Client(_HOST, _PORT)
+    client = _AnsweringClient(_HOST, _PORT)
     writer = _CaptureWriter()
     client._writer = writer
     ws = WebSocketH2Client(_HOST, _PORT, stream_id=stream_id)
+    client._extended_connect = True
     ws._client = client
     return client, ws, writer
 
 
 async def _until_written(writer: _CaptureWriter, coro) -> tuple[asyncio.Future, bytes]:
-    """Run *coro* until it has put a frame on the wire; return the new bytes.
-
-    Both ``request()`` and ``connect()`` park on an answer that no receive
-    loop is going to bring here.  The send is what this file is about, so the
-    task is abandoned once its bytes are out.
-    """
+    """Run *coro* until it has put a frame on the wire; return the new bytes."""
     before = len(writer.data)
     task = asyncio.ensure_future(coro)
     for _ in range(200):
@@ -146,18 +150,6 @@ def _sent_connect_block() -> dict:
     }
 
 
-def _connect_response(peer: FrameFactory, stream_id: int, status: str = '200'):
-    """The server's ``:status`` answer to Extended CONNECT.
-
-    Handed to the client as a frame object on its raw-stream queue, which is
-    where its receive loop would put it.
-    """
-    frame = peer.create(FrameTypes.HEADERS, HeaderFrameFlags.END_HEADERS,
-                        stream_id)
-    frame.pseudo_headers[PseudoHeaders.STATUS] = status
-    return frame
-
-
 # ═══════════════════════════════════════════════════════════════════════
 # The seam — no second context exists to diverge
 # ═══════════════════════════════════════════════════════════════════════
@@ -189,9 +181,7 @@ class TestOneContextPerConnection:
     @pytest.mark.asyncio
     async def test_session_uses_the_connections_factory(self):
         client, ws, writer = _wired_pair()
-        peer = FrameFactory()
         task, _block = await _until_written(writer, ws.connect(_WS_PATH))
-        client._raw_streams[1].put_nowait(_connect_response(peer, 1))
         session = await asyncio.wait_for(task, 2)
         strays = [name for name, value in vars(session).items()
                   if isinstance(value, FrameFactory)
@@ -236,7 +226,6 @@ class TestSingleDecoderPeerReadsEveryBlock:
         t_a1, block_a1 = await _until_written(
             writer, client.request('GET', _REQ_PATH, headers=[_PROBE]))
         t_b, block_b = await _until_written(writer, ws.connect(_WS_PATH))
-        client._raw_streams[1].put_nowait(_connect_response(peer, 1))
         session = await asyncio.wait_for(t_b, 2)
         t_a2, block_a2 = await _until_written(
             writer, client.request('GET', _REQ_PATH, headers=[_PROBE]))

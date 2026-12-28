@@ -142,37 +142,32 @@ class HTTP2WSWriter(AbstractWriter):
                 return
         self._writing = False
 
-    async def write(self, data: bytes) -> None:
-        # Framework-owned producer on BlackBull's own send path: native, like
-        # StaticFiles and CORS.  The header arm went out with the RFC 8441
-        # handshake, so these carry a body arm only; ``more_body`` keeps
-        # END_STREAM withheld and the session open.
-        if self._writing:
-            await self._next_turn()
-        self._writing = True
-        try:
-            await self._sender(NativeResponse(body=data, more_body=True))
-        except (ClientDisconnected, FlowControlStalled):
-            self.peer_gone = True
-        finally:
-            if self._waiting:
-                self._pass_turn()
-            else:
-                self._writing = False
-
-    async def close(self) -> None:
+    async def send_frame(self, data: bytes, *, end_stream: bool = False) -> None:
         if self._writing:
             await self._next_turn()
         self._writing = True
         try:
             if self._ended:
                 return
-            self._ended = True
-            await self._sender(NativeResponse(body=b'', more_body=False))
-        except ClientDisconnected:
-            pass  # no stream end to send to a gone peer
+            self._ended = end_stream
+            await self._sender(NativeResponse(body=data, more_body=not end_stream))
         finally:
-            self._pass_turn()
+            if self._waiting:
+                self._pass_turn()
+            else:
+                self._writing = False
+
+    async def write(self, data: bytes) -> None:
+        try:
+            await self.send_frame(data)
+        except (ClientDisconnected, FlowControlStalled):
+            self.peer_gone = True
+
+    async def close(self) -> None:
+        try:
+            await self.send_frame(b'', end_stream=True)
+        except ClientDisconnected:
+            pass
         if self._reader is not None:
             self._reader.put_disconnect()
 
