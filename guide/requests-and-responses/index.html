@@ -7309,6 +7309,9 @@ non-ASCII URLs before passing them in. Extra <code>headers=</code> are merged in
     <span class="p">(</span><span class="sa">b</span><span class="s1">'cache-control'</span><span class="p">,</span> <span class="sa">b</span><span class="s1">'no-store'</span><span class="p">),</span>
 <span class="p">]))</span>
 </code></pre></div>
+<p>Use a two-item tuple or list for each header or trailer, including in ASGI
+events. Other pair shapes raise <code>TypeError</code>. The server snapshots mutable
+pairs and checks fields again when they return from ASGI middleware.</p>
 <p>Each field name must be a non-empty RFC 9110 <code>token</code>; it is sent lowercase.
 Values may contain HTAB, spaces, visible ASCII, and <code>obs-text</code> bytes, but not
 NUL, CR, LF, other C0 controls, or DEL. Each field is checked once, when it
