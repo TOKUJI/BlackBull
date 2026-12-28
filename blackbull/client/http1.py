@@ -10,12 +10,12 @@ from typing import NamedTuple, Union
 
 import logging
 from ..env import get_settings
-from ..headers import Headers, HeaderList
+from ..headers import Headers
 from ..server.cap_log import log_cap_hit
 from ..server.rate_window import ByteRateFloor
 from ..server.recipient import AbstractReader
 from ..protocol.framing import _CRLF, is_informational
-from ..protocol.field_grammar import TCHAR_OCTETS
+from ..protocol.field_grammar import TCHAR_OCTETS, validate_fields
 from ..protocol.http1 import (CHUNKED, CLOSE_DELIMITED, LENGTH, NO_BODY,
                               ChunkedDecoder, FieldsTooLarge, IncompleteReadError,
                               LineCache, MessageError, ReadLimitExceeded,
@@ -26,6 +26,7 @@ from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportClos
                        open_connection as _open_connection)
 from .exceptions import ClientError, ConnectionError, ProtocolError, ResponseTooLarge
 from .http2 import ClientResponse  # shared dataclass
+from ._request import RequestHeaders, authority, method_bytes, request_fields, target_bytes
 from blackbull.fault_injection._scenario import _ClientDriver
 from blackbull.fault_injection.scenario_h1 import (
     Scenario,
@@ -111,52 +112,60 @@ class HTTP1RequestSender:
                 headers: Headers, body: RequestBody = b'') -> _PreparedRequest:
         """Validate and render everything that can fail before wire I/O.
 
-        The high-level client claims response ownership only after this method
-        succeeds.  A caller error such as a mismatched Content-Length or an
-        unencodable request target therefore cannot retire an untouched
-        keep-alive connection.
-
-        Framing belongs to the sender, so the whole field pair is decided
-        here: a caller's ``Content-Length`` is checked against the body and
-        then written once, canonically.  A caller's ``Transfer-Encoding`` is
-        honoured only where rewriting it cannot change what the body means —
-        the value ``chunked``, the one framing this client writes — and
-        refused otherwise.
-        A body whose length is known goes out as that many raw octets, a
-        stream included, with the total checked as it goes; one whose length
-        is not knowable up front is chunk-framed instead.
-
-        The return value is internal: pass it to [`send_prepared`][] unchanged.
+        Known lengths are checked and emitted once. Streams without a
+        declared length use chunked framing. Pass the result unchanged
+        to [`send_prepared`][].
         """
-        if b'host' not in headers:
-            raise ProtocolError('HTTP/1.1 request requires a Host header')
+        fields = list(headers)
+        validate_fields(fields)
+        prepared, _ = cls._prepare(method, path, fields, body, None)
+        return prepared
 
-        method_text = str(method)
-        declared = _declared_content_length(headers)
-        pairs = [(name, value) for name, value in headers
-                 if name.lower() not in (b'content-length', b'transfer-encoding')]
+    @staticmethod
+    def _prepare(method: str | HTTPMethod, path: str, fields: list[tuple[bytes, bytes]],
+                 body: RequestBody, host: bytes | None) -> tuple[_PreparedRequest, Headers | None]:
+        """Render checked fields and retain only those used for framing or handoff."""
+        method_raw = method_bytes(str(method))
+        chunks = [method_raw, b' ', target_bytes(path), b' HTTP/1.1\r\n']
+        control = []
+        has_host = False
+        for name, value in fields:
+            key = name.lower()
+            if key in (b'content-length', b'transfer-encoding'):
+                control.append((key, value))
+                continue
+            if key == b'host':
+                has_host = True
+            elif key in (b'connection', b'upgrade'):
+                control.append((key, value))
+            chunks.append(name + b': ' + value + _CRLF)
+        if not has_host:
+            if host is None:
+                raise ProtocolError('HTTP/1.1 request requires a Host header')
+            chunks.append(b'host: ' + host + _CRLF)
+        headers = Headers.from_lowered(control) if control else None
+        declared = _declared_content_length(headers) if headers else None
 
         if isinstance(body, (bytes, bytearray, memoryview)):
-            fixed_body = bytes(body)
-            expected = len(fixed_body)
+            body = bytes(body)
+            expected = len(body)
             if declared is not None and declared != expected:
                 raise ProtocolError(
                     f'caller-supplied Content-Length ({declared}) does not '
                     f'match body length ({expected} bytes); rejecting to '
                     f'avoid CL.CL smuggling on the wire')
-            if (declared is not None or expected > 0
-                    or method_text.upper().encode() in _BODY_ALLOWED_METHODS):
-                pairs.append((b'content-length', str(expected).encode()))
-            return _PreparedRequest(
-                cls._build_start(method_text, path, pairs), fixed_body, expected)
-
+            emit_length = declared is not None or expected > 0 or method_raw.upper() in _BODY_ALLOWED_METHODS
+            declared = expected
+        elif not isinstance(body, AsyncIterable):
+            raise TypeError('body must be bytes, bytearray, memoryview or an async iterable of bytes')
+        else:
+            emit_length = True
         if declared is None:
-            pairs.append((b'transfer-encoding', b'chunked'))
-            return _PreparedRequest(
-                cls._build_start(method_text, path, pairs), body, None)
-        pairs.append((b'content-length', str(declared).encode()))
-        return _PreparedRequest(
-            cls._build_start(method_text, path, pairs), body, declared)
+            chunks.append(b'transfer-encoding: chunked\r\n')
+        elif emit_length:
+            chunks.append(b'content-length: ' + str(declared).encode() + _CRLF)
+        chunks.append(_CRLF)
+        return _PreparedRequest(b''.join(chunks), body, declared), headers
 
     async def send_prepared(self, prepared: _PreparedRequest) -> None:
         """Write a request returned by [`prepare`][]."""
@@ -190,14 +199,6 @@ class HTTP1RequestSender:
             await self._writer.write(chunk)
         if sent != declared:
             raise ProtocolError('request body is shorter than Content-Length')
-
-    @staticmethod
-    def _build_start(method: str, path: str, headers: HeaderList) -> bytes:
-        chunks: list[bytes] = [f'{method} {path} HTTP/1.1'.encode() + _CRLF]
-        for k, v in headers:
-            chunks.append(k + b': ' + v + _CRLF)
-        chunks.append(_CRLF)
-        return b''.join(chunks)
 
 
 class Fate(enum.Enum):
@@ -768,6 +769,7 @@ class HTTP1Client(_TransportOwner):
                  record_wire_bytes: bool = False,
                  connect_timeout: float | None = DEFAULT_CONNECT_TIMEOUT) -> None:
         self._host = host
+        self._authority = authority(host, port)
         self._port = port
         self._ssl = ssl
         self._reader: AbstractReader | None = None
@@ -852,12 +854,22 @@ class HTTP1Client(_TransportOwner):
             except Exception:
                 pass  # best-effort: the peer may already be gone.
 
-    def _begin_response(self, recipient: HTTP1ResponseRecipient) -> None:
-        if self._active_response is not None:
-            raise ConnectionError(
-                'a response body is still being consumed on this connection')
+    def _start_request(self, method: str | HTTPMethod, path: str, headers: RequestHeaders,
+                       body: RequestBody) -> tuple[HTTP1RequestSender, _PreparedRequest, HTTP1ResponseRecipient]:
         self._refuse_if_desynced()
+        assert self._writer is not None and self._reader is not None
+        sender = HTTP1RequestSender(self._writer)
+        prepared, control = sender._prepare(
+            method, path, request_fields(headers) if headers else [], body, self._authority)
+        recipient = HTTP1ResponseRecipient(request_method=method)
+        recipient.offered_protocols = ()
+        if control:
+            options = recipient._connection_options(control)
+            recipient.request_close = b'close' in options
+            if b'upgrade' in options:
+                recipient.offered_protocols = recipient._upgrade_protocols(control.get_combined(b'upgrade') or b'')
         self._active_response = recipient
+        return sender, prepared, recipient
 
     def _finish_response(self, recipient: HTTP1ResponseRecipient, *,
                          complete: bool,
@@ -898,19 +910,9 @@ class HTTP1Client(_TransportOwner):
                 'connection is not reusable after a non-reusable response')
 
     async def request(self, method: str | HTTPMethod, path: str, *,
-                      headers: HeaderList = (),
+                      headers: RequestHeaders = (),
                       body: RequestBody = b'') -> ClientResponse:
-        self._refuse_if_desynced()
-        assert self._writer is not None and self._reader is not None
-        h = self._headers_with_host(headers)
-        sender = HTTP1RequestSender(self._writer)
-        prepared = sender.prepare(method, path, h, body)
-        options = HTTP1ResponseRecipient._connection_options(h)
-        recipient = HTTP1ResponseRecipient(request_method=method)
-        recipient.request_close = b'close' in options
-        recipient.offered_protocols = (recipient._upgrade_protocols(h.get_combined(b'upgrade') or b'')
-                                       if b'upgrade' in options else ())
-        self._begin_response(recipient)
+        sender, prepared, recipient = self._start_request(method, path, headers, body)
         complete = False
         try:
             await sender.send_prepared(prepared)
@@ -921,7 +923,7 @@ class HTTP1Client(_TransportOwner):
             self._finish_response(recipient, complete=complete)
 
     async def stream(self, method: str | HTTPMethod, path: str, *,
-                     headers: HeaderList = (),
+                     headers: RequestHeaders = (),
                      body: RequestBody = b'') -> AsyncIterator[bytes]:
         """Send a request and yield body chunks lazily.
 
@@ -930,17 +932,7 @@ class HTTP1Client(_TransportOwner):
         headers are not exposed by this method; use ``request()`` if you
         need them.
         """
-        self._refuse_if_desynced()
-        assert self._writer is not None and self._reader is not None
-        h = self._headers_with_host(headers)
-        sender = HTTP1RequestSender(self._writer)
-        prepared = sender.prepare(method, path, h, body)
-        options = HTTP1ResponseRecipient._connection_options(h)
-        recipient = HTTP1ResponseRecipient(request_method=method)
-        recipient.request_close = b'close' in options
-        recipient.offered_protocols = (recipient._upgrade_protocols(h.get_combined(b'upgrade') or b'')
-                                       if b'upgrade' in options else ())
-        self._begin_response(recipient)
+        sender, prepared, recipient = self._start_request(method, path, headers, body)
         complete = False
         try:
             await sender.send_prepared(prepared)
@@ -949,12 +941,6 @@ class HTTP1Client(_TransportOwner):
             complete = True
         finally:
             self._finish_response(recipient, complete=complete)
-
-    def _headers_with_host(self, headers: HeaderList) -> Headers:
-        h = Headers(list(headers))
-        if b'host' not in h:
-            h.append(b'host', f'{self._host}:{self._port}'.encode())
-        return h
 
     def handoff(self) -> HTTP1UpgradeSession:
         """Transfer a completed CONNECT/101 transport to a raw session.

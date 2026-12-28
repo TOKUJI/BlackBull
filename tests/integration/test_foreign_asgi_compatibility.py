@@ -4,7 +4,7 @@ import ssl
 import pytest
 
 from blackbull import ASGIApp, BlackBull
-from blackbull.client import HTTP1Client, HTTP2Client, WebSocketClient
+from blackbull.client import HTTP1Client, HTTP2Client, WebSocketClient, WebSocketH2Client
 from blackbull.client.exceptions import HandshakeError
 from hpack import Decoder, Encoder
 
@@ -180,16 +180,11 @@ async def test_foreign_websocket_can_reject_with_lifespan_state(transport, monke
     app = ForeignApp(reject)
     adapter = ASGIApp(app)
     events = _listen(adapter, ['scope_completed'])
-    ws_type = HTTP2Client if client_type is HTTP2Client else WebSocketClient
+    ws_type = WebSocketH2Client if client_type is HTTP2Client else WebSocketClient
     async with served(adapter, tls=tls) as server:
         async with ws_type('127.0.0.1', server.server.port, ssl=context) as client:
-            if client_type is HTTP2Client:
-                reply = await client.request(
-                    'CONNECT', '/ws', headers=[(b':protocol', b'websocket'), (b'sec-websocket-version', b'13')])
-                assert reply.status == 403
-            else:
-                with pytest.raises(HandshakeError, match='status=403'):
-                    await client.connect('/ws')
+            with pytest.raises(HandshakeError, match='status=403'):
+                await client.connect('/ws')
     assert [scope['type'] for scope in app.requests] == ['websocket']
     assert len(events['scope_completed']) == 1
     assert app.phases == ['startup', 'shutdown']

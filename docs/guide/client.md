@@ -49,7 +49,13 @@ you HTTP/1.1 every time.
 
 ### The two clients are not the same size
 
-They share `request()` and a `ClientResponse`, and diverge past that:
+Both clients accept `str` or `bytes` header pairs in `request()`. Text values
+use UTF-8 and byte values pass through unchanged. Percent-encode spaces and
+non-ASCII characters in paths. Invalid methods, targets and header fields
+are rejected before sending the request. Pass IPv6 addresses as `::1` without
+brackets. The client adds brackets on the wire.
+
+The clients share `request()` and a `ClientResponse`:
 
 - **`HTTP1Client.stream()` has no HTTP/2 counterpart.** It yields body chunks
   without buffering, which is how a response larger than memory is read. Every

@@ -13,6 +13,7 @@ from ..protocol.frame_types import (ErrorCodes, FrameTypes, HeaderFrameFlags,
 from ..request import ClientDisconnected
 from ..server.http2_ws import HTTP2StreamReader, HTTP2WSWriter
 from ._connect import DEFAULT_CONNECT_TIMEOUT, negotiated_h2
+from ._request import target_bytes
 from .exceptions import HandshakeError
 from .http2 import HTTP2Client
 from .websocket import (WebSocketSession, _validate_negotiation,
@@ -136,7 +137,7 @@ class WebSocketH2Client:
         h_frame.pseudo_headers[PseudoHeaders.METHOD] = b'CONNECT'
         h_frame.pseudo_headers[PseudoHeaders.PROTOCOL] = b'websocket'
         h_frame.pseudo_headers[PseudoHeaders.SCHEME] = client._scheme
-        h_frame.pseudo_headers[PseudoHeaders.PATH] = path.encode('utf-8')
+        h_frame.pseudo_headers[PseudoHeaders.PATH] = target_bytes(path)
         h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = client._authority
         h_frame.headers.append(_WEBSOCKET_VERSION_HEADER)
 
