@@ -5,7 +5,8 @@ rules here.
 
 ## Code Review Rules
 
-For automatic reviews triggered when a pull request is opened:
+Independent reviewers must use [independent-review](skills/independent-review/SKILL.md).
+Apply these rules to both independent and automatic pull request reviews.
 
 - Review correctness and security first. Check that equivalent operations
   behave consistently across affected protocols, including HTTP/1.1, HTTP/2

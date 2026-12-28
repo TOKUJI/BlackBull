@@ -403,11 +403,11 @@ async def _call(client: HTTP1Client, api: str, **kwargs) -> None:
             pass
 
 
-@pytest.mark.asyncio
-async def test_sender_checks_fields_even_when_replacing_framing():
+def test_sender_checks_fields_even_when_replacing_framing():
     for field in [(b'X', b'bad\r'), (b'Content-Length', b'1\n')]:
+        headers = Headers([(b'host', b'example.test'), field])
         with pytest.raises(ValueError):
-            await _send(headers=[field], body=b'x')
+            HTTP1RequestSender.prepare('POST', '/x', headers, b'x')
 
 
 @pytest.mark.parametrize('api', ['request', 'stream'])
