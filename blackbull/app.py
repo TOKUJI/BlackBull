@@ -603,11 +603,6 @@ class BlackBull(EventHooks):
                 await self._handle(conn, receive, send, handler, False)
                 return
 
-        # ``raw_send`` is retained so a route with declared response headers can
-        # re-wrap with the injector *below* the adapter (see the hook block).
-        raw_send = send
-        send = _wrap_send_native(send, conn)
-
         # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
         method = _METHOD_BY_VALUE.get(conn.method, conn.method)
 
@@ -618,7 +613,7 @@ class BlackBull(EventHooks):
         try:
             function = self._router[(path, method, Scheme.http)]
         except (MethodNotApplicable, PathNotRegistered) as miss:
-            await self._answer_miss(conn, receive, send, path, method, miss)
+            await self._answer_miss(conn, receive, _wrap_send_native(send, conn), path, method, miss)
             return
 
         # Per-route hooks, applied uniformly: this block names no method and no
@@ -626,9 +621,9 @@ class BlackBull(EventHooks):
         # QUERY-specific logic lives inside the guard, not here.
         resp_headers = getattr(function, '_bb_response_headers', None)
         if resp_headers is not None:
-            # Wrapped around raw_send, so the header also lands on the
-            # centrally-rendered error response (e.g. a guard's 415).
-            send = _wrap_send_native(_inject_response_headers(raw_send, resp_headers), conn)
+            # Guard errors (e.g. 415) must carry the route's headers too.
+            send = _inject_response_headers(send, resp_headers)
+        send = _wrap_send_native(send, conn)
         guard = getattr(function, '_bb_request_guard', None)
         if guard is not None:
             try:

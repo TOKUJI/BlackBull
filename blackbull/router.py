@@ -1425,16 +1425,19 @@ class Router:
         def register(fn):
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
-            original = fn
-            fn, plan = self._adapt(fn, path, scheme, response_model, status)
+            handler, plan = self._adapt(fn, path, scheme, response_model, status)
 
             if hooks is not None:
-                fn._bb_response_headers, fn._bb_request_guard = hooks
+                if handler is fn:
+                    # Full handlers have no route-local adapter to own the hooks.
+                    handler = partial(fn)
+                    handler.__name__ = getattr(fn, '__name__', type(fn).__name__)
+                handler._bb_response_headers, handler._bb_request_guard = hooks
 
             logger.debug((path, methods, scheme))
-            self[(path, methods, scheme)] = fn
+            self[(path, methods, scheme)] = handler
 
-            self._record_route(path, original, name, methods, scheme, response_model, status, plan)
+            self._record_route(path, fn, name, methods, scheme, response_model, status, plan)
             return fn
 
         return register
