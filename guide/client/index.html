@@ -6584,7 +6584,8 @@ Non-101 responses are rejected without reading their bodies. An upgrade is
 rejected if it or a preceding interim response declares an HTTP body.
 Only one upgrade is allowed per connection. The returned WebSocket session
 closes the transport on <code>close()</code>; leaving the client context also closes it.
-HTTP/2 Extended CONNECT sends <code>Sec-WebSocket-Version: 13</code>. It rejects unoffered
+Use a fresh <code>WebSocketH2Client</code> context for each session. Extended CONNECT
+requires the peer to advertise <code>SETTINGS_ENABLE_CONNECT_PROTOCOL=1</code> and sends <code>Sec-WebSocket-Version: 13</code>. It rejects unoffered
 subprotocols or extensions by resetting the stream while keeping the connection open.</p>
 <p>Both WebSocket clients return one <code>WebSocketSession</code> with the server
 <a href="../websockets/"><code>WebSocket</code></a>'s message API: <code>receive()</code> returns <code>str</code> for text
@@ -6593,6 +6594,9 @@ close code; <code>receive_text()</code>, <code>receive_bytes()</code>, <code>rec
 <code>send_text()</code>, <code>send_bytes()</code>, <code>send_json()</code>, <code>send()</code> and <code>async for</code> behave
 as on the server, and <code>ping()</code> sends a PING. Bound a read with
 <code>asyncio.timeout</code>.</p>
+<p>Both clients answer PING automatically. Consume incoming messages to keep
+the bounded read-ahead queue from filling and pausing reads. On HTTP/2,
+automatic replies and closing wait for an in-progress frame to finish.</p>
 <p>WebSocket sends raise <code>RuntimeError('session is closed')</code> once local closing
 starts or the reader detects peer closure, and client <code>ConnectionError</code> on both
 transports from the first send that finds the connection gone. Concurrent <code>session.close()</code> calls
