@@ -21,7 +21,7 @@ from blackbull.protocol.field_grammar import (
     HOST_FORBIDDEN_BYTES,
 )
 from blackbull.server.http1_actor import MessageError, HTTP1Actor
-from blackbull.server.request_target import TARGET_ALLOWED_OCTETS
+from blackbull.protocol.field_grammar import TARGET_ALLOWED_OCTETS
 
 
 def _target_forbidden_reference(b: int) -> bool:

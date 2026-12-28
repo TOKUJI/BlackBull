@@ -4,7 +4,6 @@ response state and deadlines are stream-owned.
 import asyncio
 import logging
 import ssl as _ssl
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPMethod
@@ -30,6 +29,7 @@ from ..server.sender import AbstractWriter, AsyncioWriter, HTTP2Sender
 from ..utils import HTTP2 as _HTTP2_PREFACE, create_eager_task
 from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection,
                        open_connection as _open_connection)
+from ._request import RequestHeaders, authority, method_bytes, request_fields, target_bytes
 from .exceptions import (ClientError, ConnectionError, ProtocolError,
                          ResponseTooLarge, StreamReset)
 # Module-level and at runtime, as ``http1.py`` imports its own scenario
@@ -270,7 +270,7 @@ class HTTP2Client(HTTP2Connection):
         self._ssl = ssl
         self._connect_timeout = connect_timeout
         self._scheme = b'https' if ssl is not None else b'http'
-        self._authority = f'{host}:{port}'.encode('utf-8')
+        self._authority = authority(host, port)
 
         self._reader: AbstractReader | None = None
         self._writer: AbstractWriter | None = None
@@ -473,13 +473,12 @@ class HTTP2Client(HTTP2Connection):
         return self.factory
 
     async def request(self, method: str | HTTPMethod, path: str, *,
-                      headers: Iterable[tuple[str | bytes, str | bytes]] = (),
+                      headers: RequestHeaders = (),
                       body: bytes = b'') -> ClientResponse:
         """Send one request and await the matching response.
 
-        Adds ``:authority`` automatically from ``host:port``.  Header names
-        and values may be ``str`` or ``bytes``; they are normalised to ASCII
-        ``str`` for HPACK encoding.
+        Adds ``:authority`` automatically. Header values preserve bytes
+        and encode text as UTF-8.
         """
         if self._goaway_received:
             raise ConnectionError(
@@ -490,9 +489,12 @@ class HTTP2Client(HTTP2Connection):
         if self._writer is None:
             raise ConnectionError('client is not connected')
 
+        if not isinstance(body, bytes):
+            raise TypeError('body must be bytes')
         method_text = str(method)
-        method_bytes = method_text.encode('utf-8')
-        path_bytes = path.encode('utf-8')
+        method_raw = method_bytes(method_text)
+        path_bytes = target_bytes(path)
+        fields = request_fields(headers, http2=True) if headers else None
         stream_id = self._allocate_stream_id()
         loop = asyncio.get_running_loop()
         future: asyncio.Future[ClientResponse] = loop.create_future()
@@ -506,15 +508,15 @@ class HTTP2Client(HTTP2Connection):
             flags |= int(HeaderFrameFlags.END_STREAM)
 
         h_frame = self.factory.create(FrameTypes.HEADERS, flags, stream_id)
-        h_frame.pseudo_headers[PseudoHeaders.METHOD] = method_bytes
+        h_frame.pseudo_headers[PseudoHeaders.METHOD] = method_raw
         h_frame.pseudo_headers[PseudoHeaders.PATH] = path_bytes
         h_frame.pseudo_headers[PseudoHeaders.SCHEME] = self._scheme
         h_frame.pseudo_headers[PseudoHeaders.AUTHORITY] = self._authority
 
         sender = None
         try:
-            for name, value in headers:
-                h_frame.headers.append((_to_str(name).lower(), _to_str(value)))
+            if fields:
+                h_frame.headers = fields
             sender = self._make_sender(stream_id)
             await sender.send_headers(h_frame)
 
@@ -1583,10 +1585,6 @@ class HTTP2Client(HTTP2Connection):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _to_str(value: str | bytes) -> str:
-    return value.decode('ascii') if isinstance(value, (bytes, bytearray)) else value
-
 
 def _to_bytes(value: str | bytes) -> bytes:
     return value.encode('ascii') if isinstance(value, str) else bytes(value)

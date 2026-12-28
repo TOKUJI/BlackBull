@@ -2,10 +2,8 @@
 from functools import lru_cache
 from urllib.parse import unquote
 
+from ..protocol.field_grammar import TARGET_ALLOWED_OCTETS
 from ..protocol.http1 import MessageError
-
-# RFC 9112 §2.1 / RFC 3986 — a request-target may carry only visible ASCII.
-TARGET_ALLOWED_OCTETS = bytes(range(0x21, 0x7F))
 
 
 # Clients repeat their targets; bounded because the bytes are the peer's.

@@ -5,6 +5,9 @@ from operator import itemgetter
 import re
 from typing import Iterable
 
+#: RFC 9112 §2.1 / RFC 3986 — a request-target may carry only visible ASCII.
+TARGET_ALLOWED_OCTETS = bytes(range(0x21, 0x7F))
+
 #: RFC 9110 §5.6.2 tchar — a field name's octets.
 TCHAR_OCTETS = (b"!#$%&'*+-.^_`|~"
                 b'0123456789'
@@ -114,15 +117,20 @@ def normalized_fields(pairs: Iterable) -> list[tuple[bytes, bytes]]:
                   for name, value in pairs]
     except (TypeError, ValueError) as exc:
         raise FieldError(f'field is not two bytes strings: {exc}') from None
+    validate_fields(fields)
+    return fields
+
+
+def validate_fields(fields: list[tuple[bytes, bytes]]) -> None:
+    """Check the octets without changing field spelling or whitespace."""
     names = [*map(_NAME, fields)]
     # One scan per section; only a refusal walks the fields to name the culprit.
-    if (b'' in names or b''.join(names).translate(None, LOWERCASE_TCHAR_OCTETS)
+    if (b'' in names or b''.join(names).translate(None, TCHAR_OCTETS)
             or b''.join(map(_VALUE, fields)).translate(None, FIELD_VALUE_ALLOWED_OCTETS)):
         for name, value in fields:
-            if not name or name.translate(None, LOWERCASE_TCHAR_OCTETS):
+            if not name or name.translate(None, TCHAR_OCTETS):
                 raise FieldError(f'invalid field name {name!r}')
             field_value(value)
-    return fields
 
 
 _NAME, _VALUE = itemgetter(0), itemgetter(1)

@@ -384,10 +384,10 @@ class TestDeclaredLengthStream:
 # A refusal must cost the connection only what it actually damaged
 # ---------------------------------------------------------------------------
 
-def _client(reader: _Reader) -> HTTP1Client:
+def _client(reader: _Reader, writer: _Writer | None = None) -> HTTP1Client:
     client = HTTP1Client('example.test', 80)
     client._reader = reader
-    client._writer = _Writer()
+    client._writer = writer or _Writer()
     return client
 
 
@@ -401,6 +401,26 @@ async def _call(client: HTTP1Client, api: str, **kwargs) -> None:
     else:
         async for _ in client.stream('POST', '/', **kwargs):
             pass
+
+
+@pytest.mark.asyncio
+async def test_sender_checks_fields_even_when_replacing_framing():
+    for field in [(b'X', b'bad\r'), (b'Content-Length', b'1\n')]:
+        with pytest.raises(ValueError):
+            await _send(headers=[field], body=b'x')
+
+
+@pytest.mark.parametrize('api', ['request', 'stream'])
+@pytest.mark.asyncio
+async def test_request_wire_order(api):
+    writer = _Writer()
+    client = _client(_Reader(_OK), writer)
+    fields = [('X-Test', ' café\t'), ('Host', 'example.test'), ('x-test', b'\xff'),
+              ('Content-Length', '0')]
+    await _call(client, api, headers=iter(fields))
+    assert writer.head == (
+        b'POST / HTTP/1.1\r\nX-Test:  caf\xc3\xa9\t\r\nHost: example.test\r\n'
+        b'x-test: \xff\r\ncontent-length: 0')
 
 
 class TestConnectionFate:

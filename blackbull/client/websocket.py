@@ -14,8 +14,7 @@ from typing import Iterable
 
 from .._cleanup import wait_for_cleanup
 
-from ..headers import Headers
-from ..protocol.field_grammar import TCHAR_OCTETS
+from ..protocol.field_grammar import method_token_is_valid
 from ..request import ClientDisconnected
 from ..server.recipient import (_WS_EVENT_QUEUE_DEPTH, AbstractReader,
                                 ProtocolError as RecipientProtocolError,
@@ -29,6 +28,7 @@ from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportOwne
                        close_connection, open_connection as _open_connection)
 from .exceptions import ConnectionError, HandshakeError, ProtocolError
 from .http1 import HTTP1RequestSender, HTTP1ResponseHeadReader
+from ._request import authority
 
 
 
@@ -89,8 +89,7 @@ def _validate_negotiation(fields: Iterable[tuple[bytes, bytes]],
     chosen = None
     for name, value in fields:
         if name == b'sec-websocket-protocol':
-            if (chosen is not None or not value
-                    or value.translate(None, TCHAR_OCTETS)
+            if (chosen is not None or not method_token_is_valid(value)
                     or value not in offered):
                 raise HandshakeError(
                     f'invalid or unoffered WebSocket subprotocol {value!r}')
@@ -273,6 +272,7 @@ class WebSocketClient(_TransportOwner):
                  ssl: _ssl.SSLContext | None = None,
                  connect_timeout: float | None = DEFAULT_CONNECT_TIMEOUT) -> None:
         self._host = host
+        self._authority = authority(host, port)
         self._port = port
         self._ssl = ssl
         self._connect_timeout = connect_timeout
@@ -305,31 +305,32 @@ class WebSocketClient(_TransportOwner):
     async def connect(self, path: str, *,
                       subprotocols: Iterable[bytes] = (),
                       response_timeout: float | None = 5.0) -> WebSocketSession:
-        """Upgrade to WebSocket, closing the connection on failure.
+        """Upgrade to WebSocket. A failed exchange closes the connection.
 
         ``response_timeout=None`` disables the handshake response deadline.
         """
         if self._raw_writer is None:
             raise HandshakeError('WebSocket connect requires an open connection')
+        assert self._writer is not None and self._reader is not None
+        offered = list(subprotocols)
+        if not all(map(method_token_is_valid, offered)):
+            raise ValueError('invalid WebSocket subprotocol')
+        key = b64encode(os.urandom(_NONCE_BYTES))
+        expected_accept = b64encode(sha1(key + _WEBSOCKET_GUID).digest())
+        request_headers = [
+            (b'host', self._authority),
+            (b'upgrade', b'websocket'),
+            (b'connection', b'upgrade'),
+            (b'sec-websocket-key', key),
+            _WEBSOCKET_VERSION_HEADER,
+        ]
+        if offered:
+            request_headers.append((b'sec-websocket-protocol', b', '.join(offered)))
+
+        sender = HTTP1RequestSender(self._writer)
+        prepared, _ = sender._prepare('GET', path, request_headers, b'', None)
         try:
-            assert self._writer is not None and self._reader is not None
-
-            nonce = os.urandom(_NONCE_BYTES)
-            key = b64encode(nonce)
-            expected_accept = b64encode(sha1(key + _WEBSOCKET_GUID).digest())
-
-            request_headers = Headers([
-                (b'host', f'{self._host}:{self._port}'.encode()),
-                (b'upgrade', b'websocket'),
-                (b'connection', b'upgrade'),
-                (b'sec-websocket-key', key),
-                _WEBSOCKET_VERSION_HEADER,
-            ])
-            offered = list(subprotocols)
-            if offered:
-                request_headers.append(b'sec-websocket-protocol', b', '.join(offered))
-
-            await HTTP1RequestSender(self._writer).send('GET', path, request_headers)
+            await sender.send_prepared(prepared)
             recipient = HTTP1ResponseHeadReader()
             if response_timeout is None:
                 version, status, headers = await recipient.receive_head(self._reader)

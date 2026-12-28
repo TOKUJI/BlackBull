@@ -109,11 +109,11 @@ async def test_a_completed_response_is_not_reset():
 async def test_a_request_refused_before_its_headers_left_sends_nothing():
     cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'204', end=True)))
     async with cm as port, HTTP2Client('127.0.0.1', port) as client:
-        with pytest.raises(UnicodeDecodeError):
-            await client.request('GET', '/', headers=[(b'x', b'\xff')])
+        with pytest.raises(ValueError):
+            await client.request('GET', '/', headers=[(b'x', b'\n')])
         response = await client.request('GET', '/')
     assert response.status == 204
-    assert [(type_, sid) for type_, _, sid, _ in seen if type_ in (_HEADERS, _RST)] == [(_HEADERS, 3)]
+    assert [(type_, sid) for type_, _, sid, _ in seen if type_ in (_HEADERS, _RST)] == [(_HEADERS, 1)]
 
 
 async def test_a_raw_stream_left_before_its_headers_is_not_reset():
