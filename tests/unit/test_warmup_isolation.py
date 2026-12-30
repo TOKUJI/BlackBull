@@ -64,7 +64,7 @@ def test_no_task_of_a_hook_outlives_the_warm_up_loop():
 
     async def stop():
         started = time.monotonic()
-        assert await app.drain_events(timeout=2)
+        assert await app.drain_events(timeout=2.0)
         return time.monotonic() - started
 
     assert asyncio.run(stop()) < 1

@@ -107,8 +107,6 @@ class FileChangeWatcher:
                         logger.exception('reload on_change callback failed')
             except Exception as exc:
                 if ready.is_set():
-                    # The workers go on.  Printed: no handler shows the
-                    # master's records unless the application installs one.
                     logger.exception('file watcher crashed; auto-reload disabled')
                     print(f'blackbull: auto-reload has stopped until the next start: {exc}',
                           file=sys.stderr, flush=True)

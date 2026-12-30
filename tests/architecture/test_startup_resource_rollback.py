@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import multiprocessing
 import os
@@ -974,6 +975,29 @@ def test_started_process_is_tracked_if_post_start_logging_fails(monkeypatch):
     assert raised.value is primary
     assert "terminate" in child.calls
     assert "close" in child.calls
+
+
+def test_respawn_failure_preserves_primary_and_closes_dead_worker(monkeypatch):
+    monkeypatch.setattr("blackbull.server.multiworker.REUSEPORT_SUPPORTED", False)
+    server = MultiWorkerServer(BlackBull(), [], None, workers=1)
+    dead = _ProcessProbe(alive=False)
+    primary = RuntimeError("replacement failed")
+    calls = 0
+
+    def spawn(worker_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise primary
+        server._served[worker_id] = 1
+        return dead
+
+    monkeypatch.setattr(server, "_spawn_worker", spawn)
+    with ThreadPoolExecutor(1) as thread, pytest.raises(RuntimeError) as raised:
+        thread.submit(server.run).result(timeout=10)     # off the main thread: no signal handlers
+
+    assert raised.value is primary
+    assert "close" in dead.calls
 
 
 def test_invalid_worker_count_rolls_back_transferred_listener(monkeypatch):

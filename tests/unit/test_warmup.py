@@ -16,7 +16,6 @@ import time
 import pytest
 
 from blackbull import BlackBull, Connection, Headers
-from blackbull.server import warmup as warmup_mod
 from blackbull.server.warmup import run_warmup, warmup_inline, warm_tls
 
 
@@ -256,40 +255,28 @@ async def test_warm_tls_uses_configured_attempt_count(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_warmup_inline_calls_warm_tls_when_context_present(monkeypatch):
+async def test_warmup_inline_calls_warm_tls_when_context_present():
     app = BlackBull()
 
     @app.on_warmup
     async def warm(_app):
         pass
 
-    seen = {'n': None}
-
-    async def fake_warm_tls(ctx, *, n):
-        seen['n'] = n
-
-    monkeypatch.setattr(warmup_mod, 'warm_tls', fake_warm_tls)
     ctx = _server_ssl_context()
     await warmup_inline(app, [ctx])
-    assert seen['n'] is not None and seen['n'] > 0
+    assert ctx.session_stats()['accept_good'] > 0
 
 
 @pytest.mark.asyncio
-async def test_warmup_inline_skips_warm_tls_without_context(monkeypatch):
+async def test_warmup_inline_skips_warm_tls_without_context(caplog):
     app = BlackBull()
 
     @app.on_warmup
     async def warm(_app):
         pass
 
-    called = {'v': False}
-
-    async def fake_warm_tls(ctx, *, n):
-        called['v'] = True
-
-    monkeypatch.setattr(warmup_mod, 'warm_tls', fake_warm_tls)
-    await warmup_inline(app)
-    assert called['v'] is False
+    await warmup_inline(app, [None])
+    assert not [r for r in caplog.records if r.levelname == 'WARNING']
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,8 @@ import pathlib
 import socket
 import ssl
 import struct
+import subprocess
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -447,12 +449,71 @@ async def running(server: Server, *, tls: bool = False):
 async def exchange(app, *requests: bytes, **server_kwargs) -> list[Response]:
     """Send each request on one connection and read one response for each."""
     async with served(app, **server_kwargs) as server:
-        w = await server.wire()
-        out = []
-        for raw in requests:
-            await w.send(raw)
-            out.append(await w.response(head=raw.startswith(b'HEAD ')))
-        return out
+        return await _ask(await server.wire(), requests)
+
+
+async def _ask(wire: Wire, requests) -> list[Response]:
+    out = []
+    for raw in requests:
+        await wire.send(raw)
+        out.append(await wire.response(head=raw.startswith(b'HEAD ')))
+    return out
+
+
+def get(port: int, path: str) -> tuple[int, bytes] | None:
+    """The status and body a server in another process, on *port*, answers; ``None``
+    without an answer in a second."""
+    async def ask():
+        wire = Wire(*await asyncio.open_connection('127.0.0.1', port))
+        try:
+            return await _ask(wire, [f'GET {path} HTTP/1.1\r\nhost: a\r\n\r\n'.encode()])
+        finally:
+            await wire.aclose()
+
+    try:
+        [response] = asyncio.run(asyncio.wait_for(ask(), 1))
+    except (OSError, EOFError):
+        return None
+    return response.status, response.body
+
+
+class Program:
+    """A server in a process of its own, for the block: *command* run in *cwd*."""
+
+    def __init__(self, command: list[str], port: int, cwd: pathlib.Path, env: dict[str, str]):
+        self.port = port
+        self._log = cwd / 'program.log'
+        with open(self._log, 'w') as log:
+            self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                            stdout=log, stderr=subprocess.STDOUT)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.terminate()
+        try:
+            self.process.wait(3 * TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(TIMEOUT)
+            raise
+
+    @property
+    def log(self) -> str:
+        return self._log.read_text()
+
+    def get(self, path: str) -> tuple[int, bytes] | None:
+        return get(self.port, path)
+
+    def until(self, reached, seconds: float = 20):
+        """Wait for *reached()* to be true, and return it."""
+        deadline = time.monotonic() + seconds
+        while not (got := reached()):
+            assert time.monotonic() < deadline, self.log[-3000:]
+            time.sleep(0.05)
+        return got
 
 
 @asynccontextmanager

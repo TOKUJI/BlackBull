@@ -4,7 +4,6 @@ Workers inherit listeners, not a live event loop. Lifespan runs per worker;
 the master owns signals and supervision. Shared state is process-local.
 """
 import logging
-import mmap
 import multiprocessing
 import os
 import signal
@@ -376,17 +375,17 @@ class MultiWorkerServer:
             self._stopped = False
             self._watcher = None
             self._processes: list = []
-            #: Shared with the workers: worker *i* sets byte *i* once it serves.
-            self._served = mmap.mmap(-1, workers)
-            #: Per worker, the starts in a row that ended before it served;
-            #: ``None`` while its first one runs.
-            self._failed_starts: list[int | None] = [None] * workers
+            #: Per worker, the seconds before its next start, longer after each that
+            #: ended before it served; ``None`` while the first one runs.
+            self._pauses: list[float | None] = [None] * workers
             #: When to replace a worker that has ended.
             self._respawn_at: dict[int, float] = {}
             self._cleanup_deadline: float | None = None
             self._listening_sockets = [
                 s for _l, socks in self._shared for s in socks]
             self._mp_ctx = multiprocessing.get_context('fork')
+            #: Worker *i* sets byte *i* once it serves.
+            self._served = self._mp_ctx.RawArray('b', workers)
 
             from ..env import get_settings as _get_settings  # noqa: PLC0415
             cfg = _get_settings()
@@ -625,19 +624,16 @@ class MultiWorkerServer:
             if i not in self._respawn_at:
                 ended = f'worker {i} (PID {p.pid}) exited with code {p.exitcode}'
                 if self._served[i]:
-                    self._failed_starts[i] = 0
-                elif self._failed_starts[i] is None:
+                    self._pauses[i] = 0.0
+                elif self._pauses[i] is None:
                     raise RuntimeError(f'{ended} before it served')
-                else:
-                    self._failed_starts[i] += 1
-                self._plan_respawn(i, ended)
+                self._plan_respawn(i, ended, failed=not self._served[i])
             if time.monotonic() < self._respawn_at[i]:
                 continue
             try:
                 replacement = self._spawn_worker(i)
             except OSError as exc:
-                self._failed_starts[i] += 1
-                self._plan_respawn(i, f'worker {i} could not be started: {exc}')
+                self._plan_respawn(i, f'worker {i} could not be started: {exc}', failed=True)
                 continue
             del self._respawn_at[i]
             self._processes[i] = replacement
@@ -652,9 +648,10 @@ class MultiWorkerServer:
             if cleanup_error is not None:
                 raise cleanup_error
 
-    def _plan_respawn(self, worker_id: int, why: str) -> None:
-        failed = self._failed_starts[worker_id]
-        pause = min(2.0 ** (failed - 1), _RESPAWN_PAUSE_MAX) if failed else 0.0
+    def _plan_respawn(self, worker_id: int, why: str, *, failed: bool) -> None:
+        pause = self._pauses[worker_id]
+        if failed:
+            pause = self._pauses[worker_id] = min(2 * pause or 1.0, _RESPAWN_PAUSE_MAX)
         self._respawn_at[worker_id] = time.monotonic() + pause
         logger.warning('%s; starting another in %g s', why, pause)
 

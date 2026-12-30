@@ -1,17 +1,14 @@
 """How a supervisor treats workers that do not start, do not stop, or have nothing to serve."""
 from __future__ import annotations
 
+import os
 import signal
-import socket
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
-from tests.harness import free_port
-from tests.integration.test_multiworker_exit_code import _get
+from tests.harness import Program, free_port
 
 pytestmark = pytest.mark.integration
 
@@ -53,90 +50,58 @@ if __name__ == '__main__':
 '''
 
 
-class Program:
-    def __init__(self, tmp_path: Path, env, run: str, fail: str = "raise RuntimeError('no database')",
-                 *, without=()):
-        self.cwd = tmp_path
-        for name in without:
-            self.lose(name)
-        (tmp_path / 'program.py').write_text(_APP.format(run=run, fail=fail))
-        with open(tmp_path / 'log', 'w') as log:
-            self.process = subprocess.Popen(
-                [sys.executable, 'program.py'], cwd=tmp_path, env=env({}),
-                stdout=log, stderr=subprocess.STDOUT)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait(5)
-
-    def lose(self, what: str) -> None:
-        (self.cwd / f'no-{what}').touch()
-
-    def restore(self, what: str) -> None:
-        (self.cwd / f'no-{what}').unlink()
-
-    @property
-    def log(self) -> str:
-        return (self.cwd / 'log').read_text()
-
-    @property
-    def starts(self) -> list[float]:
-        return [float(line) for line in (self.cwd / 'starts').read_text().split()]
-
-    def until(self, reached, seconds: float = 15):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            if got := reached():
-                return got
-            time.sleep(0.05)
-        raise AssertionError(self.log[-3000:])
+def _program(tmp_path: Path, env, run: str, port: int = 0,
+             fail: str = "raise RuntimeError('no database')") -> Program:
+    (tmp_path / 'program.py').write_text(_APP.format(run=run, fail=fail))
+    return Program([sys.executable, 'program.py'], port, tmp_path, env({}))
 
 
-def _workers(port: int, count: int) -> set[int]:
+def _starts(tmp_path: Path) -> list[float]:
+    log = tmp_path / 'starts'
+    return [float(line) for line in log.read_text().split()] if log.exists() else []
+
+
+def _workers(program: Program, count: int) -> set[int]:
     """The *count* workers that answer, or an empty set."""
-    seen = {pid for _ in range(20) if (pid := _get(port, '/pid'))}
-    return {int(pid) for pid in seen} if len(seen) == count else set()
+    answers = {answer for _ in range(20) if (answer := program.get('/pid'))}
+    assert all(status == 200 for status, _ in answers)
+    return {int(pid) for _, pid in answers} if len(answers) == count else set()
 
 
 @pytest.mark.parametrize('fail', ["raise RuntimeError('no database')", 'os._exit(7)'])
 @pytest.mark.parametrize('options', ['workers=2', 'workers=1, reload=True'])
 def test_a_first_start_that_fails_ends_the_program(tmp_path, child_env, fail, options):
     port = free_port()
-    with Program(tmp_path, child_env, f'app.run(port={port}, {options})', fail,
-                 without=['database']) as program:
+    (tmp_path / 'no-database').touch()
+    with _program(tmp_path, child_env, f'app.run(port={port}, {options})', port, fail) as program:
         assert program.process.wait(10) not in (0, None)
         assert 'before it served' in program.log
-        with pytest.raises(ConnectionRefusedError):
-            socket.create_connection(('127.0.0.1', port), 1)
+        assert program.get('/pid') is None
 
 
 def test_a_replacement_that_cannot_start_is_tried_less_and_less_often(tmp_path, child_env):
     port = free_port()
-    with Program(tmp_path, child_env, f'app.run(port={port}, workers=2)') as program:
-        victim, other = program.until(lambda: _workers(port, 2))
-        program.lose('database')
-        subprocess.run(['kill', '-9', str(victim)], check=True)
-        program.until(lambda: len(program.starts) >= 5)
-        first, second, third = program.starts[2:5]
+    with _program(tmp_path, child_env, f'app.run(port={port}, workers=2)', port) as program:
+        victim, other = program.until(lambda: _workers(program, 2))
+        (tmp_path / 'no-database').touch()
+        os.kill(victim, signal.SIGKILL)
+        first, second, third = program.until(lambda: len(_starts(tmp_path)) >= 5
+                                             and _starts(tmp_path)[2:5])
         assert third - second > second - first + 0.5
-        assert _workers(port, 1) == {other}
-        program.restore('database')
-        assert other in program.until(lambda: _workers(port, 2))
+        assert _workers(program, 1) == {other}
+        (tmp_path / 'no-database').unlink()
+        assert other in program.until(lambda: _workers(program, 2))
         program.process.send_signal(signal.SIGTERM)
         assert program.process.wait(10) == 0
 
 
 def test_a_failing_fork_does_not_stop_the_other_workers(tmp_path, child_env):
     port = free_port()
-    with Program(tmp_path, child_env, f'app.run(port={port}, workers=2)') as program:
-        victim, other = program.until(lambda: _workers(port, 2))
-        program.lose('fork')
-        subprocess.run(['kill', '-9', str(victim)], check=True)
-        assert other in program.until(lambda: victim not in (now := _workers(port, 2)) and now)
+    with _program(tmp_path, child_env, f'app.run(port={port}, workers=2)', port) as program:
+        victim, other = program.until(lambda: _workers(program, 2))
+        (tmp_path / 'no-fork').touch()
+        os.kill(victim, signal.SIGKILL)
+        assert other in program.until(lambda: victim not in (now := _workers(program, 2)) and now)
         assert not (tmp_path / 'no-fork').exists()
         program.process.send_signal(signal.SIGTERM)
         assert program.process.wait(10) == 0
@@ -149,10 +114,10 @@ def test_several_workers_need_a_listener_they_share(tmp_path, child_env, listene
     @app.raw_handler('raw', port=0)
     async def raw(reader, writer, ctx): pass
     app.run(listeners=[Listener(Tcp({free_port()}, '127.0.0.1'), {listener})], {options})"""
-    with Program(tmp_path, child_env, run) as program:
+    with _program(tmp_path, child_env, run) as program:
         assert program.process.wait(10) not in (0, None)
         assert 'workers=1' in program.log.splitlines()[-1]
-        assert not (tmp_path / 'starts').exists()
+        assert not _starts(tmp_path)
 
 
 def test_a_killed_worker_has_ended_when_the_stop_does(tmp_path, child_env):
@@ -164,8 +129,9 @@ def test_a_killed_worker_has_ended_when_the_stop_does(tmp_path, child_env):
     MultiWorkerServer(app, [(listener, create_configured_sockets(
         listener.where.port, get_settings(), reuseport=False, host='127.0.0.1'))], None,
         workers=2, shutdown_timeout=0.3).run()"""
-    with Program(tmp_path, child_env, run, 'time.sleep(60)', without=['database']) as program:
-        program.until(lambda: (tmp_path / 'starts').exists() and len(program.starts) == 2)
+    (tmp_path / 'no-database').touch()
+    with _program(tmp_path, child_env, run, fail='time.sleep(60)') as program:
+        program.until(lambda: len(_starts(tmp_path)) == 2)
         program.process.send_signal(signal.SIGTERM)
         program.process.wait(10)
         assert 'exit -9' in program.log

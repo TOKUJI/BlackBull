@@ -125,7 +125,6 @@ def make_offload_executor(allowed: frozenset[int],
             logger.debug('offload thread kept the inherited CPU mask: %s', exc)
 
     return concurrent.futures.ThreadPoolExecutor(
-        # Python 3.13+ would count only the CPUs of the calling, pinned thread.
         max_workers=max_workers or min(32, len(allowed) + 4),
         thread_name_prefix='bb-offload',
         initializer=_unpin,

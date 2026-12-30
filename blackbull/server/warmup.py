@@ -8,6 +8,8 @@ import gc
 import logging
 import ssl
 import time
+
+from .._cleanup import _AsyncCleanupBudget, _cancel_tasks
 from ..env import get_settings
 
 logger = logging.getLogger(__name__)
@@ -35,7 +37,7 @@ def run_warmup(app, ssl_contexts=()) -> None:
         finally:
             tasks = asyncio.all_tasks(loop)
             if tasks:
-                loop.run_until_complete(_end(tasks))
+                loop.run_until_complete(_cancel_tasks(tasks, _AsyncCleanupBudget(_GRACE_S)))
             dispatcher = getattr(app, '_dispatcher', None)
             if dispatcher is not None:
                 dispatcher.forget_pending()     # a task that ignored its cancellation
@@ -57,14 +59,14 @@ async def warmup_inline(app, ssl_contexts=()) -> None:
     t0 = time.monotonic()
     warming = asyncio.ensure_future(_warm(app, hooks, contexts))
     try:
-        # Not wait_for, which would wait for a cancelled hook to end as well.
+        # A cancelled hook is not waited for beyond _GRACE_S.
         done, _ = await asyncio.wait({warming}, timeout=budget)
     except asyncio.CancelledError:
         warming.cancel()
         raise
     if not done:
         logger.warning('warm-up hit the %.0fs budget; proceeding to bind', budget)
-        await _end({warming})
+        await _cancel_tasks([warming], _AsyncCleanupBudget(_GRACE_S))
     _freeze()
     logger.info('warm-up complete (%d hook(s), %.2fs)',
                 len(hooks), time.monotonic() - t0)
@@ -75,16 +77,6 @@ def _work(app, ssl_contexts):
     return (getattr(app, '_warmup_hooks', None) or (),
             [context for context in dict.fromkeys(ssl_contexts)
              if context is not None and context.verify_mode != ssl.CERT_REQUIRED])
-
-
-async def _end(tasks) -> None:
-    """Cancel *tasks* and give them a moment to clean up."""
-    for task in tasks:
-        task.cancel()
-    done, _ = await asyncio.wait(tasks, timeout=_GRACE_S)
-    for task in done:
-        if not task.cancelled():
-            task.exception()        # retrieved, or asyncio reports it
 
 
 async def _warm(app, hooks, contexts) -> None:
