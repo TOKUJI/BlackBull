@@ -87,7 +87,7 @@ def test_cloud_wrapper_preflight_is_non_mutating() -> None:
 def test_just_recipes_delegate_to_workflow_scripts() -> None:
     justfile = (ROOT / "justfile").read_text()
     recipes = {
-        "http11probe lane='both':": 'scripts/run-http11probe.sh --lane "{{lane}}"',
+        "http11probe lane='both':": 'scripts/run-http11probe.sh --lane {{quote(lane)}}',
         "bench-compare:": "scripts/run-bench-compare.sh",
         "ab-verify:": "scripts/run-ab-verify.sh",
         "httparena-bench:": "scripts/run-httparena-bench.sh",
