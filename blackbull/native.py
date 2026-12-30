@@ -494,20 +494,24 @@ class ASGISend:
             report_dict(event)
             messages, event = (event,), _native_from_asgi(event)
             if not isinstance(event, NativeResponse):
-                await self._send(event)
+                if not self._cut:
+                    await self._send(messages[0])
                 return
-        extension = event._extension
-        head = event._header is not None and event.status >= 200 and (
-            extension is None or type(extension) is str)        # no push
-        if head and self.begun or self._cut:
-            self._cut = True
+        if self._cut:
             return
-        for message in messages:
-            await self._send(message)
-            if head:                    # the first message; the host may refuse the next
-                self.begun = True
-        if head:
+        send = self._send
+        extension = event._extension
+        if event._header is not None and event.status >= 200 and (
+                extension is None or type(extension) is str):       # a final head; no push
+            if self.begun:
+                self._cut = True
+                return
+            await send(messages[0])     # the host may refuse what follows
+            self.begun = True
             self._trailers = event.expects_trailers
+            messages = messages[1:]
+        for message in messages:
+            await send(message)
         if event._trailers is not None:
             self.answered = not event.more_trailers
         elif event._body is not None or type(extension) is str:

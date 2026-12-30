@@ -671,6 +671,7 @@ class HTTP1Channel:
         and the connection is the next request's to watch."""
         body = self._body
         if body is not None:
+            self._sender.request_body = None        # it held this channel
             self.verdict = body.after_dispatch()
             self._peer_left = self._peer_left or body.peer_left
             self._body = None
@@ -720,6 +721,7 @@ class HTTP1Channel:
         await asyncio.shield(self._parting)
 
     def _part(self) -> None:
+        self._sender.when_answered(None)
         if self._parting is not None and not self._parting.done():
             self._parting.set_result(None)
 

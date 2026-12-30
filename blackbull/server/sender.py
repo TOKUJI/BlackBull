@@ -625,8 +625,8 @@ class HTTP1Sender(BaseSender):
         self.close_announced = False
         self._on_answered: Callable[[], None] | None = None
 
-    def when_answered(self, callback: Callable[[], None]) -> None:
-        """Call *callback* once the whole response has been sent."""
+    def when_answered(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* once the whole response has been sent; ``None`` stops."""
         self._on_answered = callback
 
     @property
@@ -790,7 +790,6 @@ class HTTP1Sender(BaseSender):
 
     def end(self) -> None:
         self._ended = self._closed = self._poisoned = True
-        self.request_body = self._on_answered = None        # they hold this sender
 
     def _ensure_framing_headers(self, status: int,
                                 head: _MinimalResponseHeaders,
