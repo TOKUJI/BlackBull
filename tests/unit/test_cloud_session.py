@@ -30,6 +30,13 @@ INSTANCE_TYPE=test.large
 AWS_BASE=(aws)
 _bench_aws_check_env() { return 0; }
 _bench_aws_load_state() { source "$STATE_FILE"; }
+timeout() {
+    if [[ "${@: -1}" == '> /dev/tcp/fake/22' ]]; then
+        [[ "$FAKE_TCP22" == open ]]
+    else
+        command timeout "$@"
+    fi
+}
 '''
 
 UP = '''#!/usr/bin/env bash
@@ -49,6 +56,10 @@ job_preflight() {
     JOB_SETTINGS=(sleep="$FAKE_SLEEP" rc="$FAKE_RC")
     JOB_WAIT_SECONDS="${FAKE_WAIT:-20}"
     JOB_DEPLOY_GIT=0
+}
+job_setup() {
+    [[ "${FAKE_HEARTBEAT_FAILS:-0}" == 1 ]] || return 0
+    timeout 10 bash -c 'until [[ -s "$DIAG_DIR/probe-server.log" ]]; do sleep 0.05; done'
 }
 job_runner() {
     printf 'echo partial > %q\n' "$REMOTE_RUN/partial.txt"
@@ -344,13 +355,14 @@ def test_a_refused_connect_is_attempted_more_than_once(tmp_path):
     assert done.stderr.count('Connecting to 127.0.0.1') > 1, done.stderr
 
 
-def test_a_failed_heartbeat_records_port_22_and_the_verbose_client_log(cloud):
-    done = _session(cloud, FAKE_SLEEP='1', FAKE_HEARTBEAT_FAILS='1')
+@pytest.mark.parametrize('tcp22', ['open', 'closed'])
+def test_a_failed_heartbeat_records_port_22_and_the_verbose_client_log(cloud, tcp22):
+    done = _session(cloud, FAKE_HEARTBEAT_FAILS='1', FAKE_TCP22=tcp22)
     assert done.returncode == 0, done.stdout + done.stderr
 
     diag = _run_dir(cloud) / 'diag'
     probes = (diag / 'probe-server.log').read_text().splitlines()
-    assert probes and all(' ssh=failed tcp22=' in line for line in probes), probes
+    assert probes and all(line.endswith(f' ssh=failed tcp22={tcp22}') for line in probes), probes
     assert 'debug1: fake verbose' in (diag / 'ssh-verbose-server.log').read_text()
 
 

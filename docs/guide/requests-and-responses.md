@@ -40,6 +40,11 @@ Read-side surface:
 | `await conn.text(encoding='utf-8')` | body decoded as text (`errors='replace'`) |
 | `conn.as_scope()` | a freshly-derived ASGI scope dict (escape hatch) |
 
+On an external ASGI host, `conn.root_path` is the mount prefix. Routing and
+`conn.path` omit it once when it matches whole path segments. An already
+stripped path stays unchanged. `conn.raw_path` and `conn.as_scope()['path']`
+retain the host's encoded and decoded paths, respectively.
+
 `body()` drains the receive channel at most once; `json()` and
 `text()` share the same cache, and a handler that also declares
 `body: bytes` (or a dataclass body parameter) receives the same
@@ -571,6 +576,10 @@ await send(JSONResponse({'ok': True}, headers=[
 ]))
 ```
 
+Use a two-item tuple or list for each header or trailer, including in ASGI
+events. Other pair shapes raise `TypeError`. The server snapshots mutable
+pairs and checks fields again when they return from ASGI middleware.
+
 Each field name must be a non-empty RFC 9110 `token`; it is sent lowercase.
 Values may contain HTAB, spaces, visible ASCII, and `obs-text` bytes, but not
 NUL, CR, LF, other C0 controls, or DEL. Each field is checked once, when it
@@ -653,6 +662,10 @@ connection, and HTTP/2 states no length.  A `304` also
 carries no content; an explicit, valid `Content-Length` is retained as
 selected-representation metadata, but one is not generated from an attempted
 response body.  Application body events for these statuses are discarded.
+
+For HEAD, 204, 205 and 304, `StreamingResponse` and `EventSourceResponse`
+close the source generator without requesting a chunk. An unstarted generator
+never enters its `try` or `finally` block.
 
 A request's trailer section is read and discarded; it never reaches the
 application.  Its field lines follow the header section's grammar, and it may

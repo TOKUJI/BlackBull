@@ -13,7 +13,8 @@ from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket_h2 import _stream_session
 from blackbull.server.http2_ws import HTTP2StreamReader
 from blackbull.protocol.frame import FrameFactory
-from blackbull.protocol.frame_types import ErrorCodes
+from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.server.ws_codec import WSOpcode, encode_frame, read_frame
 from blackbull.server.http2_ws import HTTP2WSWriter
 from blackbull.server.sender import AbstractWriter, ConnectionWindow, HTTP2Sender
 
@@ -291,6 +292,36 @@ async def test_client_stream_reset_during_upload_does_not_return_send_credit():
 
 async def _no_credit(n: int) -> None:
     pass
+
+
+@pytest.mark.parametrize('control', [WSOpcode.PONG, WSOpcode.CLOSE])
+async def test_client_control_frame_waits_for_complete_message(control):
+    writer = _Writer()
+    client = HTTP2Client('localhost', 1)
+    reader = HTTP2StreamReader(1024, _no_credit)
+    factory = client.frame_factory
+    session = _stream_session(client, 1, reader, HTTP2Sender(writer, factory, 1))
+    payload = b'x' * 20000
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(session.send_bytes(payload))
+        await writer.entered.wait()
+        if control == WSOpcode.PONG:
+            ping = encode_frame(b'probe', opcode=WSOpcode.PING)
+            reader.put_DATAFrame(factory.create(FrameTypes.DATA, 0, 1, data=ping))
+        else:
+            tasks.create_task(session.close(drain_timeout=0.0))
+        await _turn()
+        writer.release.set()
+    await session.close(drain_timeout=0.0)
+    stream = asyncio.StreamReader()
+    stream.feed_data(writer.body(1))
+    stream.feed_eof()
+    assert await read_frame(stream) == (WSOpcode.BINARY, payload)
+    if control == WSOpcode.PONG:
+        assert await read_frame(stream) == (WSOpcode.PONG, b'probe')
+    assert await read_frame(stream) == (WSOpcode.CLOSE, (1000).to_bytes(2, 'big'))
+    assert stream.at_eof()
+    assert writer.frames[-1][:3] == (0, 1, 1)
 
 
 @pytest.mark.parametrize('reuse_sender', [False, True])

@@ -109,7 +109,7 @@ def _app():
 
     @app.route(path='/bag', response_model=Bag)
     async def bag():
-        return {'items': {f'x.{SECRET}': [{'name': 1}]}}
+        return {'items': {f'x.{SECRET}': [{'name': 1}, {'name': 2}]}}
 
     @app.route(path='/missing', response_model=Public)
     async def missing():
@@ -193,6 +193,7 @@ async def test_a_result_that_does_not_fit_is_never_sent(client_cls, caplog):
             assert response.status == 500, path
             assert SECRET.encode() not in response.body, path
     logged = caplog.text
+    assert 'at: items, items' not in logged
     assert all(f'at: {where}' in logged for where in ('items', '0.id', '0.<object>'))
     assert SECRET not in logged
 

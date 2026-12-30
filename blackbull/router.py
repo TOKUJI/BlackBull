@@ -1105,6 +1105,7 @@ def _accept_query_hooks(media_types: Iterable[str]):
     each media type, so an invalid entry raises ``ValueError`` at registration
     rather than producing a malformed header per response.
     """
+    from .headers import _as_response_fields  # noqa: PLC0415
     from .protocol.structured_fields import Token, serialize_list  # noqa: PLC0415
 
     types = list(media_types)
@@ -1112,7 +1113,7 @@ def _accept_query_hooks(media_types: Iterable[str]):
         raise ValueError('accept_query must list at least one media type')
     header = serialize_list([(Token(mt), {}) for mt in types])
     accepted = frozenset(mt.strip().lower() for mt in types)
-    response_headers = ((b'accept-query', header),)
+    response_headers = _as_response_fields([(b'accept-query', header)])
 
     def guard(conn) -> None:
         if conn.method != 'QUERY':
@@ -1424,16 +1425,19 @@ class Router:
         def register(fn):
             logger.debug(f'Router.route_fn.register() is called. {fn}')
 
-            original = fn
-            fn, plan = self._adapt(fn, path, scheme, response_model, status)
+            handler, plan = self._adapt(fn, path, scheme, response_model, status)
 
             if hooks is not None:
-                fn._bb_response_headers, fn._bb_request_guard = hooks
+                if handler is fn:
+                    # Full handlers have no route-local adapter to own the hooks.
+                    handler = partial(fn)
+                    handler.__name__ = getattr(fn, '__name__', type(fn).__name__)
+                handler._bb_response_headers, handler._bb_request_guard = hooks
 
             logger.debug((path, methods, scheme))
-            self[(path, methods, scheme)] = fn
+            self[(path, methods, scheme)] = handler
 
-            self._record_route(path, original, name, methods, scheme, response_model, status, plan)
+            self._record_route(path, fn, name, methods, scheme, response_model, status, plan)
             return fn
 
         return register

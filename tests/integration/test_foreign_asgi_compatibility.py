@@ -2,10 +2,12 @@
 import ssl
 
 import pytest
+from beartype.roar import BeartypeCallHintParamViolation
 
 from blackbull import ASGIApp, BlackBull
-from blackbull.client import HTTP1Client, HTTP2Client, WebSocketClient
+from blackbull.client import HTTP1Client, HTTP2Client, WebSocketClient, WebSocketH2Client
 from blackbull.client.exceptions import HandshakeError
+from blackbull.native import NativeResponse
 from hpack import Decoder, Encoder
 
 from blackbull.protocol.frame_types import FrameTypes
@@ -50,6 +52,53 @@ class ForeignApp:
         assert self.phases == ['startup']
         self.requests.append(scope)
         await self.respond(scope, receive, send)
+
+
+@pytest.mark.parametrize('initial', [[], [(b'content-length', b'1')]])
+async def test_asgi_edits_replace_framing_and_normalize_names(transport, initial):
+    client_type, tls, context = transport
+
+    async def respond(scope, receive, send):
+        start, = NativeResponse(header=initial).to_asgi()
+        pair = [b'content-length', b'2']
+        start['headers'][:] = [pair, (b'X-Frame-Options', b'DENY')]
+        await send(start)
+        pair[1] = b'3'
+        await send({'type': 'http.response.body', 'body': b'ok'})
+
+    async with served(ASGIApp(ForeignApp(respond)), tls=tls) as server:
+        async with client_type('127.0.0.1', server.server.port, ssl=context) as client:
+            response = await client.request('GET', '/')
+    assert response.body == b'ok'
+    assert response.headers.getlist(b'content-length') == [(b'content-length', b'2')]
+    assert response.headers.get(b'x-frame-options') == b'DENY'
+
+
+@pytest.mark.parametrize('section', ['header', 'trailers'])
+async def test_asgi_rejects_invalid_edits_before_sending(transport, section):
+    client_type, tls, context = transport
+    refused = []
+
+    async def respond(scope, receive, send):
+        if section == 'trailers':
+            await send({'type': 'http.response.start', 'status': 200, 'trailers': True})
+            await send({'type': 'http.response.body', 'body': b'ok'})
+        event, = NativeResponse(**{section: []}).to_asgi()
+        event['headers'].append((b'x-test', b'invalid\r\n'))
+        try:
+            await send(event)
+        except ValueError:
+            refused.append(section)
+            event['headers'].clear()
+            await send(event)
+        if section == 'header':
+            await send({'type': 'http.response.body', 'body': b'ok'})
+
+    async with served(ASGIApp(ForeignApp(respond)), tls=tls) as server:
+        async with client_type('127.0.0.1', server.server.port, ssl=context) as client:
+            response = await client.request('GET', '/')
+    assert refused == [section]
+    assert response.body == b'ok'
 
 
 async def test_scope_streaming_and_lifespan_across_transports(transport):
@@ -167,6 +216,23 @@ async def test_file_response_uses_only_advertised_pathsend(transport, tmp_path):
     assert app.phases == ['startup', 'shutdown']
 
 
+async def test_websocket_accept_rejects_a_mapping_as_a_pair(transport, monkeypatch):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    client_type, tls, context = transport
+
+    async def reject(scope, receive, send):
+        await receive()
+        with pytest.raises((TypeError, BeartypeCallHintParamViolation)):
+            await send({'type': 'websocket.accept', 'headers': [{b'name': 1, b'value': 2}]})
+        await send({'type': 'websocket.close'})
+
+    ws_type = WebSocketH2Client if client_type is HTTP2Client else WebSocketClient
+    async with served(ASGIApp(ForeignApp(reject)), tls=tls) as server:
+        async with ws_type('127.0.0.1', server.server.port, ssl=context) as client:
+            with pytest.raises(HandshakeError, match='status=403'):
+                await client.connect('/ws')
+
+
 async def test_foreign_websocket_can_reject_with_lifespan_state(transport, monkeypatch):
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
     client_type, tls, context = transport
@@ -180,16 +246,11 @@ async def test_foreign_websocket_can_reject_with_lifespan_state(transport, monke
     app = ForeignApp(reject)
     adapter = ASGIApp(app)
     events = _listen(adapter, ['scope_completed'])
-    ws_type = HTTP2Client if client_type is HTTP2Client else WebSocketClient
+    ws_type = WebSocketH2Client if client_type is HTTP2Client else WebSocketClient
     async with served(adapter, tls=tls) as server:
         async with ws_type('127.0.0.1', server.server.port, ssl=context) as client:
-            if client_type is HTTP2Client:
-                reply = await client.request(
-                    'CONNECT', '/ws', headers=[(b':protocol', b'websocket'), (b'sec-websocket-version', b'13')])
-                assert reply.status == 403
-            else:
-                with pytest.raises(HandshakeError, match='status=403'):
-                    await client.connect('/ws')
+            with pytest.raises(HandshakeError, match='status=403'):
+                await client.connect('/ws')
     assert [scope['type'] for scope in app.requests] == ['websocket']
     assert len(events['scope_completed']) == 1
     assert app.phases == ['startup', 'shutdown']

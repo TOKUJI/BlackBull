@@ -14,9 +14,10 @@ import pytest
 
 from blackbull import BlackBull
 from blackbull.mqtt import Message, MQTTExtension, TapActor
-from blackbull.mqtt.messages import MQTTPublish
+from blackbull.mqtt.messages import MQTTConnect, MQTTDisconnect, MQTTPublish, encode_packet
 from blackbull.mqtt.tap import Tap, compile_tap, compile_taps, run_taps
 from blackbull.testing.mqtt import MQTTTestBroker
+from tests.harness import served
 
 asyncio_test = pytest.mark.asyncio
 
@@ -167,15 +168,22 @@ async def test_tap_actor_dispatches_offered_messages():
 
 @asyncio_test
 async def test_tap_actor_drops_newest_on_overflow_and_counts():
+    seen = []
+    drained = asyncio.Event()
+
     async def handler(msg):
-        return None
+        seen.append(msg.topic)
+        if len(seen) == 2:
+            drained.set()
 
     # No consumer task running, so the bounded inbox fills and overflows.
     tap = TapActor([('#', handler)], queue_size=2)
     for i in range(5):
         tap.offer(_msg(f'sensors/{i}'))
-    assert tap._inbox.qsize() == 2   # first two accepted
     assert tap.dropped == 3          # remaining three dropped (newest)
+    async with _running(tap):
+        await asyncio.wait_for(drained.wait(), 1)
+    assert seen == ['sensors/0', 'sensors/1']
 
 
 @asyncio_test
@@ -341,3 +349,30 @@ def test_user_pairs_in_a_tuple_are_snapshotted():
     msg = Message('a', b'', properties={'user_properties': (pair,)})
     pair[1] = 'changed'
     assert msg.properties['user_properties'] == (('k', 'v'),)
+
+
+@asyncio_test
+async def test_tap_overflow_summary(caplog):
+    app = BlackBull()
+    mqtt = app.add_extension(MQTTExtension(port=0, tap_queue_size=1))
+    started = asyncio.Event()
+
+    @mqtt.on_message('x')
+    async def block(msg):
+        started.set()
+        await asyncio.Event().wait()
+
+    def totals():
+        return [r.args[-1] for r in caplog.records if r.name == 'blackbull.mqtt.tap']
+
+    async with served(app) as server:
+        wire = await server.lazy_wire(port=server.server.protocol_ports['mqtt'])
+        connect = MQTTConnect(client_id='pub', clean_start=True, keep_alive=60)
+        publish = encode_packet(MQTTPublish(topic='x', payload=b'x'))
+        await wire.send(encode_packet(connect) + publish)
+        await asyncio.wait_for(started.wait(), 2)
+        await wire.send(publish * 301 + encode_packet(MQTTDisconnect()))
+        await wire.recv_all()
+        assert totals() == [1, 101, 201]
+    assert mqtt._tap.dropped == 300
+    assert totals() == [1, 101, 201, 300]

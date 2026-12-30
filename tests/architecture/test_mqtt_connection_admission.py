@@ -359,3 +359,145 @@ async def test_wrong_direction_packet_cannot_be_ignored_to_keep_admission(first,
     assert not broker._retained
     assert not broker._clients
     broker.close()
+
+
+async def process_until_detach(broker, peer, caplog, errors=1):
+    done = asyncio.Event()
+    await broker.send(Detach(sender=peer, processed=done))
+    task = asyncio.create_task(broker.run())
+    try:
+        await asyncio.wait_for(done.wait(), 1)
+        assert len([r for r in caplog.records if r.levelname == 'ERROR' and r.exc_info]) == errors
+    finally:
+        broker.close()
+        await task
+
+
+async def test_broker_fault_retires_only_the_failed_connection(caplog):
+    class Broken(Peer):
+        async def send(self, message):
+            if isinstance(message, Send):
+                raise RuntimeError('unavailable writer')
+            await super().send(message)
+
+    broker, broken, other = BrokerActor(max_sessions=1), Broken(), Peer()
+    await broker.send(Attach(sender=broken, connect=connect()))
+    await broker.send(Attach(sender=other, connect=connect('other')))
+    await process_until_detach(broker, other, caplog)
+    assert isinstance(broken.messages[-1], Close)
+    assert other.packets()[0].reason_code == ReasonCode.SUCCESS
+
+
+async def test_failed_takeover_notice_does_not_block_replacement(caplog):
+    class BrokenPeer(Peer):
+        async def send(self, message):
+            if isinstance(message, Send) and isinstance(message.packet, MQTTDisconnect):
+                raise RuntimeError('unavailable writer')
+            await super().send(message)
+
+    broker, old, new = BrokerActor(max_sessions=1), BrokenPeer(), Peer()
+    await attach(broker, old, 'client')
+    await broker.send(Attach(sender=new, connect=connect('client')))
+    await process_until_detach(broker, old, caplog)
+    assert new.packets()[0].reason_code == ReasonCode.SUCCESS
+    assert isinstance(old.messages[-1], Close)
+
+
+class BrokenSubscriber(Peer):
+    async def send(self, message):
+        if isinstance(message, Send) and isinstance(message.packet, MQTTPublish):
+            raise RuntimeError('subscriber unavailable')
+        await super().send(message)
+
+
+@pytest.mark.parametrize('topic', ['sentinel', '$share/group/sentinel'])
+@pytest.mark.parametrize('qos', [0, 1, 2])
+async def test_failed_subscriber_does_not_close_publisher_or_skip_next_peer(caplog, topic, qos):
+    broker = BrokerActor()
+    publisher, broken, other = Peer(), BrokenSubscriber(), Peer()
+    await attach(broker, publisher, 'publisher')
+    for peer, name in ((broken, 'broken'), (other, 'other')):
+        await attach(broker, peer, name)
+        await subscribe(broker, peer, topic)
+    for i in (1, 2):
+        await broker.send(ClientPublish(sender=publisher, publish=MQTTPublish(
+            topic='sentinel', payload=bytes([i]), qos=qos, packet_id=i if qos else None)))
+    await process_until_detach(broker, broken, caplog)
+    assert isinstance(broken.messages[-1], Close)
+    assert not any(isinstance(m, Close) for m in publisher.messages)
+    assert [p.payload for p in other.packets() if isinstance(p, MQTTPublish)] == [b'\x01', b'\x02']
+
+
+@pytest.mark.parametrize('shared', [False, True])
+async def test_failed_delivery_resumes_only_if_not_reassigned(caplog, shared):
+    broker, publisher, broken, other = BrokerActor(), Peer(), BrokenSubscriber(), Peer()
+    await attach(broker, publisher, 'publisher')
+    await attach(broker, broken, 'broken', properties={'session_expiry_interval': 60})
+    await attach(broker, other, 'other')
+    for peer in (broken, other):
+        await subscribe(broker, peer, '$share/g/sentinel' if shared else 'sentinel')
+    await broker.send(ClientPublish(sender=publisher, publish=MQTTPublish(
+        topic='sentinel', payload=b'x', qos=1, packet_id=1)))
+    resumed = Peer()
+    await broker.send(Attach(sender=resumed, connect=connect('broken', clean_start=False)))
+    await process_until_detach(broker, publisher, caplog)
+    assert resumed.packets()[0].session_present
+    assert [p.payload for p in other.packets() if isinstance(p, MQTTPublish)] == [b'x']
+    assert [p.payload for p in resumed.packets() if isinstance(p, MQTTPublish)] == (
+        [] if shared else [b'x'])
+
+
+async def test_failed_subscribers_retire_once_before_routing_their_wills(caplog):
+    broker, publisher, observer = BrokerActor(), Peer(), Peer()
+    failed = [BrokenSubscriber(), BrokenSubscriber()]
+    await attach(broker, publisher, 'publisher')
+    for i, peer in enumerate(failed):
+        await attach(broker, peer, str(i), will_topic='sentinel', will_payload=bytes([i]))
+        await subscribe(broker, peer)
+    await attach(broker, observer, 'observer')
+    await subscribe(broker, observer)
+    await broker.send(ClientPublish(sender=publisher, publish=MQTTPublish(
+        topic='sentinel', payload=b'first')))
+    await process_until_detach(broker, publisher, caplog, errors=2)
+    for peer in failed:
+        assert sum(isinstance(m, Close) for m in peer.messages) == 1
+    assert [p.payload for p in observer.packets() if isinstance(p, MQTTPublish)] == [
+        b'first', b'\x00', b'\x01']
+
+
+async def test_hand_built_packets_still_reject_nul_in_topics():
+    broker, peer = BrokerActor(), Peer()
+    await attach(broker, peer, 'manual')
+    await subscribe(broker, peer, 'bad\0filter')
+    assert peer.packets()[-1].reason_codes == [ReasonCode.TOPIC_FILTER_INVALID]
+    await broker.send(ClientPublish(sender=peer, publish=MQTTPublish(
+        topic='bad\0topic', payload=b'data', qos=1, packet_id=1)))
+    await drain(broker)
+    assert peer.packets()[-1].reason_code == ReasonCode.TOPIC_NAME_INVALID
+    broker.close()
+
+
+async def test_failed_delayed_will_does_not_discard_next_connection(caplog):
+
+    broker = BrokerActor(inbox_maxsize=1)
+    sub, owner, other = BrokenSubscriber(), Peer(), Peer()
+    await attach(broker, sub, 'sub')
+    await subscribe(broker, sub)
+    await attach(broker, owner, 'owner', will_topic='sentinel',
+                 will_payload=b'gone', will_properties={'will_delay_interval': 1},
+                 properties={'session_expiry_interval': 60})
+    await broker.send(Detach(sender=owner, graceful=False))
+    await drain(broker)
+    await broker.send(Attach(sender=other, connect=connect('other')))
+    await asyncio.sleep(1.1)  # The expiry callback finds the single slot occupied.
+    task = asyncio.create_task(broker.run())
+    try:
+        done = asyncio.Event()
+        await broker.send(Detach(sender=other, processed=done))
+        await asyncio.wait_for(done.wait(), 2)
+        assert other.packets()[0].reason_code == ReasonCode.SUCCESS
+        assert isinstance(sub.messages[-1], Close)
+        assert len([r for r in caplog.records if r.levelname == 'ERROR' and r.exc_info]) == 1
+    finally:
+        broker.close()
+        await task

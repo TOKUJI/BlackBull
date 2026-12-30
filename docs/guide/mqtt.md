@@ -77,8 +77,8 @@ async def enrich(msg: Message):
 By default taps are dispatched on a **decoupled `TapActor`**: the connection
 hands each message off without waiting, so a slow tap can never back-pressure
 delivery or the broker. The `TapActor`'s inbox is bounded; if taps fall behind,
-the newest messages are dropped (best-effort observability) and a running
-dropped-count is logged. Taps are therefore *not* a reliable delivery path — use
+the newest messages are dropped. The tap logs the cumulative count on the
+first drop, every 100 more, and at shutdown if the count changed. Taps are therefore *not* a reliable delivery path — use
 a real MQTT subscription for that. (`MQTTExtension(tap_mode='inline')` runs taps
 inline on the receiving connection instead, so slow taps delay that reader.)
 
@@ -126,6 +126,10 @@ the connection with `0x95`. The limit belongs to the connection: queued
 messages are rechecked against the reconnecting client's limit. Retained and
 Will messages follow the same rule. For a Shared Subscription, the message
 goes to a member that can receive it and is dropped only if no member can.
+
+MQTT UTF-8 strings containing U+0000 are malformed (`0x81`). This restriction
+does not apply to binary fields. The broker refuses an invalid Will topic
+(`0x90`) or a non-UTF-8 Will payload marked as text (`0x99`) before session takeover.
 
 A property its packet may not carry (Table 2-4), including one in the Will
 Properties, Will QoS 3, or a Will QoS or Will Retain without a Will, makes the

@@ -84,8 +84,6 @@ async def test_subscribe_acked_with_granted_qos():
 
 
 async def test_subscribe_persists_options_in_session():
-    """§3.1.2.11 — subscription options become session state (a list of
-    ``(filter, qos, options)`` 3-tuples), not just the (filter, qos) pair."""
     broker, conn = BrokerActor(), RecordingConn()
     await _attach(broker, conn, client_id='opts-c')
     await broker._handle(ClientSubscribe(
@@ -96,10 +94,8 @@ async def test_subscribe_persists_options_in_session():
                                    'retain_handling': 1}]),
         sender=conn))
 
-    subs = broker._sessions['opts-c']['subscriptions']
-    assert isinstance(subs, list)
-    filt, qos, opts = [s for s in subs if s[0] == 'chat/room1'][0]
-    assert (filt, qos) == ('chat/room1', 1)
+    opts = broker._sessions['opts-c']['subscriptions']['chat/room1'].options
+    assert opts['qos'] == 1
     assert opts['no_local'] is True
     assert opts['retain_as_published'] is True
     assert opts['retain_handling'] == 1
@@ -125,9 +121,8 @@ async def test_subscription_options_survive_clean_start_0_reconnect():
     connack = [p for p in second.packets() if isinstance(p, MQTTConnack)][0]
     assert connack.session_present is True
 
-    filt, qos, opts = [s for s in broker._sessions['persist-c']['subscriptions']
-                       if s[0] == 'alerts/#'][0]
-    assert qos == 2
+    opts = broker._sessions['persist-c']['subscriptions']['alerts/#'].options
+    assert opts['qos'] == 2
     assert opts['no_local'] is True
 
 
@@ -143,10 +138,9 @@ async def test_resubscribe_same_filter_replaces_options():
                 subscription_options=[{'retain_handling': rh}]),
             sender=conn))
 
-    matching = [s for s in broker._sessions['re-c']['subscriptions']
-                if s[0] == 't/x']
-    assert len(matching) == 1                       # not duplicated
-    assert matching[0][2]['retain_handling'] == 2   # last write wins
+    subs = broker._sessions['re-c']['subscriptions']
+    assert list(subs) == ['t/x']
+    assert subs['t/x'].options['retain_handling'] == 2
 
 
 async def test_publish_routed_to_subscriber_and_publisher_acked():

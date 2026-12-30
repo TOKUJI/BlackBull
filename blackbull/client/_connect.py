@@ -13,6 +13,11 @@ from ..utils import create_eager_task
 DEFAULT_CONNECT_TIMEOUT: float = 30.0
 
 
+def negotiated_h2(connection) -> bool:
+    tls = connection.get_extra_info('ssl_object')
+    return tls is not None and tls.selected_alpn_protocol() == 'h2'
+
+
 async def close_connection(connection) -> None:
     """Close *connection* and wait for it, also when cancelled."""
     connection.close()

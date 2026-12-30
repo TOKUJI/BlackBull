@@ -206,12 +206,17 @@ class WebSocketWire:
                     await self.allow(len(payload))
             elif stream == 1 and kind == 3:
                 self._ended = True
+            elif kind == 6 and not flags & 1:
+                await self.wire.send(self.h2_frame(6, 1, 0, payload))
         return True
 
-    async def recv(self) -> tuple[int, bytes] | None:
+    async def recv(self, *, complete: bool = False) -> tuple[int, bytes] | None:
         """The next frame's opcode and payload; ``None`` once the server ended the session."""
         if not await self._fill(2):
             return None
+        assert not self._buf[1] & 0x80
+        if complete:
+            assert self._buf[0] & 0xf0 == 0x80
         extended = {126: 2, 127: 8}.get(self._buf[1], 0)
         await self._fill(2 + extended)
         size = int.from_bytes(self._buf[2:2 + extended], 'big') if extended else self._buf[1]

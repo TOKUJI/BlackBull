@@ -23,7 +23,7 @@ from blackbull.utils import Scheme
 from blackbull.websocket import WebSocketDisconnect
 from tests.caps._drive import WS_UPGRADE
 from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, h2_connect
-from tests.harness import read_h2_frame, served
+from tests.harness import WebSocketWire, read_h2_frame, served
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -189,18 +189,17 @@ async def test_a_send_in_progress_finishes_before_going_away(h2, h2_ws):
     sending, sent = asyncio.Event(), asyncio.Event()
     async with served(_blocked_sender_app(payload, sending, sent), tls=h2) as server:
         if h2:
-            async with WebSocketH2Client('127.0.0.1', server.server.port, ssl=h2_ws) as client:
-                ws = await asyncio.wait_for(client.connect('/ws'), 5)
-                await asyncio.wait_for(sending.wait(), 5)
-                await asyncio.sleep(0.2)
-                assert not sent.is_set()
-                stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
-                await asyncio.sleep(0.2)
-                assert await ws.receive() == payload
-                with pytest.raises(WebSocketDisconnect) as closed:
-                    await ws.receive()
-                assert closed.value.code == 1001
-                await stop
+            ws = WebSocketWire(await server.wire(alpn=['h2']), http2=True)
+            assert await ws.open('/ws') == 200
+            await asyncio.wait_for(sending.wait(), 5)
+            await asyncio.sleep(0.2)
+            assert not sent.is_set()
+            stop = asyncio.create_task(server.server.stop(drain_timeout=5.0))
+            await asyncio.sleep(0.2)
+            assert not sent.is_set()
+            assert await ws.recv(complete=True) == (2, payload)
+            assert await ws.recv(complete=True) == (8, struct.pack('>H', 1001))
+            await stop
             return
         wire = await server.wire()
         await wire.send(WS_UPGRADE)

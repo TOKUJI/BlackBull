@@ -45,6 +45,9 @@ raised by an interceptor:
 - aborts the remaining interceptors for that event, and
 - propagates to the code that called `emit`.
 
+If an `error` interceptor raises an ordinary exception while reporting
+cancellation or process exit, the server logs it and propagates the original signal.
+
 For lifespan events, an interceptor exception surfaces to whatever
 runs the lifespan — BlackBull's server or an external ASGI host —
 typically aborting startup.

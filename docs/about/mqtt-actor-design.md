@@ -26,7 +26,9 @@ Supervise reader and writer together. Either child's failure must wake the
 other, including a reader waiting on a silent peer. `Detach` is the FIFO
 teardown barrier: preserve commands before it and flush its replies before
 closing output. Shutdown must release admission and completion waiters.
-Expiry notifications coalesce without mutating state outside the broker loop.
+Blocked producers wake in FIFO order. Closing wakes all waiters.
+One timer tracks the earliest session or Will deadline. The broker loop
+expires sessions, then publishes each batch of due Wills in detach order.
 Read `blackbull/mqtt/mailbox.py` and `serve_connection`.
 
 ## Application taps

@@ -9,6 +9,7 @@ from blackbull.client.exceptions import HandshakeError
 from blackbull.client.http2 import HTTP2Client
 from blackbull.client.websocket_h2 import WebSocketH2Client
 from blackbull.protocol.frame_types import ErrorCodes
+from blackbull.websocket import WebSocketDisconnect
 from tests.harness import peer, read_h2_frame
 
 pytestmark = pytest.mark.asyncio
@@ -29,14 +30,15 @@ def _head(stream_id: int, status: bytes, *, end: bool) -> bytes:
     return _frame(_HEADERS, _END_HEADERS | (_END_STREAM if end else 0), stream_id, block)
 
 
-async def _origin(on_frame):
+async def _origin(on_frame, *, connect=True):
     """Serve one connection; *on_frame(frame, write)* answers each client frame.
     Yields the port and the list of ``(type, flags, stream_id, payload)`` seen."""
     seen: list = []
 
     async def handler(reader, writer):
         await reader.readexactly(_PREFACE)
-        writer.write(_frame(_SETTINGS, 0, 0))
+        settings = bytes.fromhex('000800000001') if connect else b''
+        writer.write(_frame(_SETTINGS, 0, 0, settings))
         while True:
             try:
                 frame = await read_h2_frame(reader)
@@ -107,11 +109,11 @@ async def test_a_completed_response_is_not_reset():
 async def test_a_request_refused_before_its_headers_left_sends_nothing():
     cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'204', end=True)))
     async with cm as port, HTTP2Client('127.0.0.1', port) as client:
-        with pytest.raises(UnicodeDecodeError):
-            await client.request('GET', '/', headers=[(b'x', b'\xff')])
+        with pytest.raises(ValueError):
+            await client.request('GET', '/', headers=[(b'x', b'\n')])
         response = await client.request('GET', '/')
     assert response.status == 204
-    assert [(type_, sid) for type_, _, sid, _ in seen if type_ in (_HEADERS, _RST)] == [(_HEADERS, 3)]
+    assert [(type_, sid) for type_, _, sid, _ in seen if type_ in (_HEADERS, _RST)] == [(_HEADERS, 1)]
 
 
 async def test_a_raw_stream_left_before_its_headers_is_not_reset():
@@ -232,3 +234,50 @@ async def test_websocket_can_retry_after_invalid_path():
         with pytest.raises(HandshakeError):
             await ws.connect('/ws')
     assert _resets(seen) == []
+
+
+async def test_websocket_requires_connect_setting():
+    cm, seen = await _origin(_on_headers(lambda sid: _head(sid, b'200', end=True)), connect=False)
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        with pytest.raises(HandshakeError, match='ENABLE_CONNECT_PROTOCOL'):
+            await ws.connect()
+    assert not any(kind == _HEADERS for kind, *_ in seen)
+
+
+async def test_websocket_eof_before_settings_ends_handshake():
+    async def disconnect(reader, writer):
+        await reader.readexactly(_PREFACE)
+        writer.close()
+
+    async with peer(disconnect) as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        with pytest.raises(HandshakeError):
+            await asyncio.wait_for(ws.connect(response_timeout=30.0), 2)
+
+
+@pytest.mark.parametrize('status,end', [(b'101', False), (b'103', True), (b'0200', False)])
+async def test_websocket_rejects_invalid_connect_response(status, end):
+    cm, _ = await _origin(_on_headers(lambda sid: _head(sid, status, end=end)))
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        with pytest.raises(HandshakeError):
+            await ws.connect()
+
+
+@pytest.mark.parametrize('ending', ['interim', 'head', 'trailers'])
+async def test_websocket_response_headers(ending):
+    def answer(sid):
+        response = _head(sid, b'200', end=ending == 'head')
+        if ending == 'interim':
+            return _head(sid, b'103', end=False) + response + _frame(_DATA, _END_STREAM, sid)
+        if ending == 'trailers':
+            return (response + _frame(_DATA, 0, sid, b'\x81\x02ok')
+                    + _frame(_HEADERS, _END_HEADERS | _END_STREAM, sid))
+        return response
+
+    cm, _ = await _origin(_on_headers(answer))
+    async with cm as port, WebSocketH2Client('127.0.0.1', port) as ws:
+        session = await ws.connect()
+        if ending == 'trailers':
+            assert await asyncio.wait_for(session.receive(), 1) == 'ok'
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await asyncio.wait_for(session.receive(), 1)
+        assert closed.value.code == 1006

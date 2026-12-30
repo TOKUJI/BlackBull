@@ -500,29 +500,15 @@ class HTTP2Connection:
         if frame.flags & SettingFrameFlags.ACK:
             self._settings_acknowledged()
             return
-        settings = frame.settings
         try:
-            max_frame = self._check_settings(settings)
+            self._apply_settings(frame)
         except FrameFormatError as error:
             await self._connection_error(error.error_code, str(error))
             return
-        enable_push = getattr(frame, 'enable_push', None)
-        if enable_push is not None:
-            self._peer_enable_push = bool(enable_push)
-        if self._peer_no_rfc7540_priorities is None:
-            # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
-            self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
-        window = getattr(frame, 'initial_window_size', None)
-        if window is not None:
-            self._set_peer_initial_window(window)
-        if max_frame is not None:
-            self.factory.peer_max_frame_size = max_frame
-        self.factory.apply_peer_header_table_size(settings)
         await self._send_control(self.factory.settings(ack=True))
 
-    def _check_settings(self, settings) -> int | None:
-        """The last SETTINGS_MAX_FRAME_SIZE, once every entry is valid as
-        processed in order (§6.5.3); otherwise FrameFormatError."""
+    def _apply_settings(self, frame) -> None:
+        settings = frame.settings
         size = None
         peak = 0
         for identifier, value in settings:
@@ -547,7 +533,18 @@ class HTTP2Connection:
                 peak - self._peer_initial_window_size):
             raise FrameFormatError(f'SETTINGS_INITIAL_WINDOW_SIZE overflow: {peak}',
                                    ErrorCodes.FLOW_CONTROL_ERROR)
-        return size
+        enable_push = getattr(frame, 'enable_push', None)
+        if enable_push is not None:
+            self._peer_enable_push = bool(enable_push)
+        if self._peer_no_rfc7540_priorities is None:
+            # RFC 9218 §2.1: the first SETTINGS fixes it; a later change is ignored.
+            self._peer_no_rfc7540_priorities = getattr(frame, 'no_rfc7540_priorities', 0) == 1
+        window = getattr(frame, 'initial_window_size', None)
+        if window is not None:
+            self._set_peer_initial_window(window)
+        if size is not None:
+            self.factory.peer_max_frame_size = size
+        self.factory.apply_peer_header_table_size(settings)
 
     def _stream_window_overflows(self, delta: int) -> bool:
         if delta <= 0:

@@ -25,15 +25,16 @@ what the body means, so it refuses instead of rewriting.
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 
 import pytest
 
 from blackbull.client.exceptions import ConnectionError, ProtocolError
 from blackbull.client.http1 import HTTP1Client, HTTP1RequestSender
 from blackbull.headers import Headers
-from blackbull.server.sender import AbstractWriter
+from blackbull.server.sender import AbstractWriter, AsyncioWriter
 
-from tests.harness import fed
+from tests.harness import Wire, fed, peer
 
 
 class _Writer(AbstractWriter):
@@ -401,6 +402,46 @@ async def _call(client: HTTP1Client, api: str, **kwargs) -> None:
     else:
         async for _ in client.stream('POST', '/', **kwargs):
             pass
+
+
+@pytest.mark.asyncio
+async def test_sender_checks_fields_even_when_replacing_framing():
+    received = []
+
+    async def origin(reader, writer):
+        received.append(await Wire(reader, writer).recv_all())
+
+    async with (
+        peer(origin) as port,
+        aclosing(Wire(*await asyncio.open_connection('127.0.0.1', port))) as wire,
+    ):
+        sender = HTTP1RequestSender(AsyncioWriter(wire.writer))
+        for field in [(b'X', b'bad\r'), (b'Content-Length', b'1\n')]:
+            headers = Headers([(b'host', b'example.test'), field])
+            with pytest.raises(ValueError):
+                await sender.send('POST', '/x', headers, b'x')
+        wire.half_close()
+        assert await wire.recv_all() == b''
+    assert received == [b'']
+
+
+@pytest.mark.parametrize('api', ['request', 'stream'])
+@pytest.mark.asyncio
+async def test_request_wire_order(api):
+    requests = []
+
+    async def origin(reader, writer):
+        wire = Wire(reader, writer)
+        requests.append(await wire.recv_until())
+        await wire.send(_OK)
+
+    fields = [('X-Test', ' café\t'), ('Host', 'example.test'), ('x-test', b'\xff'),
+              ('Content-Length', '0')]
+    async with peer(origin) as port, HTTP1Client('127.0.0.1', port) as client:
+        await _call(client, api, headers=iter(fields))
+    assert requests == [
+        b'POST / HTTP/1.1\r\nX-Test:  caf\xc3\xa9\t\r\nHost: example.test\r\n'
+        b'x-test: \xff\r\ncontent-length: 0\r\n\r\n']
 
 
 class TestConnectionFate:

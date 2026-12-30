@@ -103,4 +103,13 @@ async def test_non_bufferable_events_release_held_headers_once(middleware_type, 
             await send(event)
 
     await middleware_type()(conn, None, send, next_)
-    assert sent == events
+    if middleware_type is Cache:
+        assert sent == events
+        return
+
+    assert list(first.header) == [(b'content-type', b'text/plain')]
+    assert sent[0].to_asgi() == [{
+        'type': 'http.response.start', 'status': 200,
+        'headers': [(b'content-type', b'text/plain'), (b'vary', b'Accept-Encoding')],
+    }]
+    assert sent[1:] == events[1:]

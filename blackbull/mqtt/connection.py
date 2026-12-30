@@ -172,32 +172,18 @@ class MQTT5Actor(Actor):
             # Terminal state is coalesced, never queued behind a full inbox.
             self._stop()
             return
-        if self._inbox.closed:
+        inbox = self._inbox
+        if inbox.closed:
             return
-        try:
-            self._inbox.put_nowait(msg)
-        except asyncio.QueueFull:
-            # A burst in one broker dispatch (e.g. retained replay) must give
-            # a healthy writer an opportunity to consume, but must not await
-            # a slow socket: its reader may itself be awaiting this broker.
+        size = inbox.offer(msg)
+        if size is None:
+            return
+        if size <= inbox.max_bytes:
+            # Allow a healthy writer one turn without waiting on a slow socket.
             await asyncio.sleep(0)
-            if self._inbox.closed:
+            if inbox.closed or inbox.offer(msg, size) is None:
                 return
-            try:
-                self._inbox.put_nowait(msg)
-            except asyncio.QueueFull:
-                self._overloaded(msg)
-        except MailboxTooLarge:
-            self._overloaded(msg)
-
-    def _overloaded(self, msg: ActorMessage) -> None:
-        size = _output_size(msg)
-        byte_cap = self._inbox.queued_bytes + size > self._inbox.max_bytes
-        log_cap_hit(
-            'mqtt_connection_inbox_max_bytes' if byte_cap else 'mqtt_connection_inbox_maxsize',
-            requested=self._inbox.queued_bytes + size if byte_cap else self._inbox.qsize() + 1,
-            limit=self._inbox.max_bytes if byte_cap else self._inbox.maxsize,
-            protocol='mqtt')
+        inbox.log_limit(size)
         # A stalled sole writer cannot reliably transmit a refusal. Terminate
         # the transport through serve_connection; do not start a second writer.
         self.graceful = False
@@ -304,7 +290,9 @@ class MQTT5Actor(Actor):
         broker = self._broker
         if isinstance(message, MQTTConnect):
             self._keep_alive = message.keep_alive
-            await broker.send(Attach(connect=message, sender=self))
+            await broker.send(Attach(connect=message, sender=self,
+                                     connection_id=self._ctx.connection_id or None,
+                                     peer=self._ctx.peername))
         elif isinstance(message, MQTTPublish):
             # The reader may pipeline before CONNACK. Only the broker knows
             # whether this packet precedes or follows rejection/retirement.

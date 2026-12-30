@@ -25,9 +25,11 @@ class _Wire(AbstractWriter):
 
     def __init__(self) -> None:
         self.data = bytearray()
+        self.written = asyncio.Event()
 
     async def write(self, data: bytes) -> None:
         self.data += data
+        self.written.set()
 
     @property
     def sent(self) -> list:
@@ -178,10 +180,13 @@ class TestCloseDiscipline:
     @pytest.mark.asyncio
     async def test_close_completes_when_peer_echoes_close(self):
         session, reader, factory, wire = await _make_session()
-        reader.put_DATAFrame(_data_frame(
-            factory,
-            encode_frame((1000).to_bytes(2, 'big'), opcode=WSOpcode.CLOSE)))
-        await asyncio.wait_for(session.close(), 2)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            closing = tasks.create_task(session.close())
+            await wire.written.wait()
+            assert not closing.done()
+            reader.put_DATAFrame(_data_frame(
+                factory,
+                encode_frame((1000).to_bytes(2, 'big'), opcode=WSOpcode.CLOSE)))
         # The outgoing CLOSE rode the stream's last DATA, with END_STREAM.
         [close] = wire.sent
         assert close.flags & DataFrameFlags.END_STREAM

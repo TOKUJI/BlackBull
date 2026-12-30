@@ -8,14 +8,23 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from http import HTTPStatus
 
-from .headers import _as_response_fields
+from .headers import _as_response_fields, _field_pair
 from .protocol.field_grammar import COOKIE_OCTETS, COOKIE_PATH_OCTETS, TCHAR_OCTETS
+from .protocol.framing import NO_CONTENT_GENERATED_STATUSES
 from .deprecations import _warn_deprecated
 from .native import NativeResponse, WarnedDict, _native_from_asgi
 from .request import ClientDisconnected
 
 logger = logging.getLogger(__name__)
 
+
+
+def _header_bytes(value) -> bytes:
+    if isinstance(value, str):
+        return value.encode('ascii')
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    raise TypeError('header name and value must be str or bytes')
 
 
 def _normalize_headers(headers, default_content_type=None) -> list[tuple[bytes, bytes]]:
@@ -32,32 +41,16 @@ def _normalize_headers(headers, default_content_type=None) -> list[tuple[bytes, 
     out: list[tuple[bytes, bytes]] = []
     found_content_type = False
     for pair in items:
-        if isinstance(pair, (str, bytes, bytearray)):
-            raise TypeError(
-                'Response headers must be a mapping or an iterable of '
-                f'(name, value) pairs; got a bare {type(pair).__name__} '
-                f'element {pair!r}')
-        try:
-            k, v = pair
-        except (TypeError, ValueError):
-            raise TypeError(
-                'each header must be a (name, value) pair; '
-                f'got {pair!r}') from None
-        if isinstance(k, str):
-            k = k.encode('ascii')
-        if isinstance(v, str):
-            v = v.encode('ascii')
+        pair = _field_pair(pair)
+        k, v = pair
         if type(k) is not bytes or type(v) is not bytes:
-            if not isinstance(k, (bytes, bytearray)) or not isinstance(v, (bytes, bytearray)):
-                raise TypeError(
-                    'header name and value must be str or bytes; got '
-                    f'({type(k).__name__}, {type(v).__name__})')
-            k, v = bytes(k), bytes(v)
+            k, v = _header_bytes(k), _header_bytes(v)
+            pair = (k, v)
         if default_content_type is not None and k.lower() == b'content-type':
             if found_content_type:
                 raise ValueError('multiple Content-Type headers')
             found_content_type = True
-        out.append((k, v))
+        out.append(pair)
     if default_content_type is not None and not found_content_type:
         out.insert(0, default_content_type)
     return out
@@ -144,9 +137,11 @@ class Response:
         # Reuse the checked content-type only while it is still the leading
         # field; whatever the application added after it is checked here.
         if checked is not None and headers and headers[0] is pair:
-            fields = checked.copy()
             if len(headers) > 1:
-                fields.extend(headers[1:])
+                fields = _as_response_fields(headers[1:])
+                fields.insert(0, checked[0])
+            else:
+                fields = checked.copy()
         else:
             fields = headers
         return NativeResponse.complete(int(self.status), fields, self.body)
@@ -202,8 +197,7 @@ def _octets_within(text: str, allowed: bytes) -> bool:
 
 
 async def _abandon(iterator) -> None:
-    """Close an async generator a failure left suspended, so its ``finally``
-    runs now; a cleanup error is logged so the failure itself propagates."""
+    """Close a suspended generator without masking a send failure."""
     if inspect.isasyncgen(iterator):
         try:
             await iterator.aclose()
@@ -258,13 +252,24 @@ class StreamingResponse:
         [default] = _normalize_headers([(b'content-type', media_type)])
         self._headers = _normalize_headers(headers, default)
 
+    _encode_chunk = None
+
     async def __call__(self, conn, receive, send) -> None:
         h = list(self._headers)
+        if self._status in NO_CONTENT_GENERATED_STATUSES or getattr(conn, '_is_head', False):
+            await _abandon(self._content)
+            # Keep an unknown HEAD length unknown, even without a first chunk.
+            await send(NativeResponse(status=self._status, header=h, body=b'', more_body=True))
+            await send(NativeResponse(body=b''))
+            return
         await send(NativeResponse(status=self._status, header=h))
         try:
             with _WhileConnected(conn):
+                encode = self._encode_chunk
                 async for chunk in self._content:
-                    if isinstance(chunk, str):
+                    if encode is not None:
+                        chunk = encode(chunk)
+                    elif isinstance(chunk, str):
                         chunk = chunk.encode()
                     if chunk:
                         await send(NativeResponse(body=chunk, more_body=True))
@@ -357,22 +362,14 @@ class EventSourceResponse(StreamingResponse):
                  status: int = 200,
                  headers: Mapping | list | None = None):
         super().__init__(
-            self._encode(content),
+            content,
             status=status, headers=headers,
             media_type='text/event-stream',
         )
         if not any(k.lower() == b'cache-control' for k, _ in self._headers):
             self._headers.append((b'cache-control', b'no-cache'))
 
-    @staticmethod
-    async def _encode(events):
-        """Translate a stream of events into pre-formatted SSE byte chunks."""
-        try:
-            async for event in events:
-                yield _format_sse_event(event)
-        except BaseException:
-            await _abandon(events)
-            raise
+    _encode_chunk = staticmethod(_format_sse_event)
 
 
 def WebSocketResponse(content) -> dict:

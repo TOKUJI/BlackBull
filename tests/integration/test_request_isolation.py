@@ -9,10 +9,11 @@ import pytest
 from hpack import Encoder
 
 from blackbull import BlackBull, Response, StreamingResponse
-from blackbull.client import HTTP1Client, HTTP2Client
+from blackbull.client import HTTP1Client, HTTP2Client, StreamReset
 from blackbull.middleware import as_middleware
 from blackbull.mqtt import Message, MQTTExtension, TapActor
 from blackbull.native import NativeResponse, raw_receive
+from blackbull.protocol.frame_types import ErrorCodes
 from blackbull.request import ClientDisconnected
 from blackbull.testing.mqtt import MQTTTestBroker
 from blackbull.utils import Scheme, in_own_context
@@ -521,12 +522,22 @@ async def test_the_access_log_line_is_written_in_the_requests_context(client_typ
 
 
 @pytest.mark.asyncio
-async def test_a_request_that_times_out_is_cancelled_in_its_context(monkeypatch):
+@CLIENTS
+@pytest.mark.parametrize('failing_interceptor', [False, True])
+async def test_a_request_that_times_out_is_cancelled_in_its_context(
+        monkeypatch, client_type, failing_interceptor):
     from blackbull.env import reset_settings_cache
     monkeypatch.setenv('BB_REQUEST_TIMEOUT', '0.05')
     reset_settings_cache()
     app = BlackBull()
     users = []
+    errors = []
+
+    if failing_interceptor:
+        @app.intercept('error')
+        async def fail(event):
+            errors.append(event.detail['exception'])
+            raise RuntimeError('failed to report cancellation')
 
     @app.route(path='/')
     async def slow():
@@ -537,11 +548,17 @@ async def test_a_request_that_times_out_is_cancelled_in_its_context(monkeypatch)
             await asyncio.sleep(0)
             users.append(user.get())
 
-    async with served(app) as server:
-        wire = await server.wire()
-        await wire.send(b'GET / HTTP/1.1\r\nhost: x\r\n\r\n')
-        assert (await wire.response()).status == 408
+    async with served(app) as server, client_type('127.0.0.1', server.server.port) as client:
+        if client_type is HTTP1Client:
+            assert (await client.request('GET', '/')).status == 408
+        else:
+            with pytest.raises(StreamReset) as reset:
+                await client.request('GET', '/')
+            assert reset.value.error_code == ErrorCodes.CANCEL
     assert users == ['alice']
+    if failing_interceptor:
+        [error] = errors
+        assert isinstance(error, asyncio.CancelledError)
 
 
 def test_a_request_the_loop_drops_is_cleaned_up_in_its_context():

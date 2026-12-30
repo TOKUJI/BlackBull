@@ -28,7 +28,7 @@ from .conn_id import new_connection_id
 from .drain import Drain
 from .permessage_deflate import negotiate_offer as _negotiate_deflate
 from .websocket_actor import WS_VERSION, WebSocketActor, version_is_13
-from .request_target import TARGET_ALLOWED_OCTETS, split_path_query
+from .request_target import split_path_query
 from .recipient import (CONNECTION_MUST_CLOSE, CONNECTION_NEEDS_DRAIN, CONNECTION_REUSABLE,
                         AbstractReader, HTTP1Channel, HTTP1Recipient, IncompleteReadError,
                         RecipientFactory, _WS_READ_INLINE, drain_body)
@@ -50,7 +50,7 @@ _HTTP_PORT  = 80
 _HTTPS_PORT = 443
 
 from ..protocol.field_grammar import (
-    METHOD_TEXT, URI_SCHEME_RE, VERSION_TEXT, FieldError, connect_target_is_valid,
+    METHOD_TEXT, TARGET_ALLOWED_OCTETS, URI_SCHEME_RE, VERSION_TEXT, FieldError, connect_target_is_valid,
     host_field_value, list_members, split_host)
 
 

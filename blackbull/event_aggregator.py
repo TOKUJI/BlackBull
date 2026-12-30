@@ -3,7 +3,11 @@
 Keep application event names and detail shapes transport-independent.
 See docs/guide/events.md for the public contract.
 """
+import logging
+
 from blackbull.event import Event, EventDispatcher
+
+logger = logging.getLogger(__name__)
 
 
 def request_received_event(conn) -> Event:
@@ -111,7 +115,13 @@ class EventAggregator:
 
     async def on_error(self, conn, exception: BaseException) -> None:
         """Fire ``error``; *conn* is ``{}`` for a failure outside any request."""
-        await self._emit_if_listened('error', {'conn': conn, 'exception': exception})
+        try:
+            await self._emit_if_listened('error', {'conn': conn, 'exception': exception})
+        except Exception:
+            if isinstance(exception, Exception):
+                raise
+            # The actor must still propagate cancellation or process exit.
+            logger.exception("Error interceptor failed while reporting %s", type(exception).__name__)
 
     async def on_connection_accepted(self, peername, protocol: str = 'http') -> None:
         """Fire ``connection_accepted``; *protocol* is 'http' on the shared HTTP

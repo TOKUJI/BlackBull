@@ -25,7 +25,7 @@ from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
 from .protocol.field_grammar import FieldError, media_type
-from .native import DictReceive, NativeResponse, NativeSend, ReceiveChannel, asgi_send_boundary
+from .native import DictReceive, NativeSend, ReceiveChannel, _inject_response_headers, asgi_send_boundary
 from .response import _emit_response, wrap_native_send
 from .asgi import ASGIEvent, ASGISendCallable, _ASGIAppAdapter
 from .config import AppConfig
@@ -57,26 +57,6 @@ def _to_asgi_boundary(send: ASGISendCallable, *, websocket_extensions=None):
     return asgi_send_boundary(send, warn_dicts=True, websocket_extensions=websocket_extensions)
 
 
-def _inject_response_headers(raw_send, extra_headers):
-    """Wrap *raw_send* to append *extra_headers* to the response.
-
-    A route may declare headers (via the ``_bb_response_headers`` hook) that
-    must appear on all of its responses — success and the centrally-rendered
-    error alike.  Every event but the header arm passes straight through.
-    """
-    # ``event`` is a NativeResponse.  Nested defs in a per-request factory
-    # stay unannotated — tests/architecture/test_per_request_closure_annotations.py.
-    async def _send(event):
-        if (isinstance(event, NativeResponse)
-                and (event._extension is None or event.push is None)):
-            view = event.header
-            if view is not None:
-                view.append(extra_headers)
-        await raw_send(event)
-
-    return _send
-
-
 class _WarmBody:
     """``warm_request``'s receive channel: *body* once, as a native chunk or,
     to a deprecated ``receive()`` reader, as one ``http.request``."""
@@ -94,6 +74,28 @@ class _WarmBody:
     async def __call__(self) -> dict:
         return {'type': 'http.request', 'body': await self.next_chunk() or b'',
                 'more_body': False}
+
+
+class _MountedConnection(Connection):
+    """Route locally but pass the host's full path to nested ASGI apps."""
+
+    __slots__ = ('_host_path',)
+
+    @classmethod
+    def from_scope(cls, scope, receive=None):
+        root = scope['root_path'].rstrip('/')
+        path = scope.get('path', '')
+        if not root or (path != root and not path.startswith(root + '/')):
+            return Connection.from_scope(scope, receive)
+        conn = super().from_scope(scope, receive)
+        conn._host_path = path
+        conn.path = path[len(root):] or '/'
+        return conn
+
+    def as_scope(self):
+        scope = super().as_scope()
+        scope['path'] = self._host_path
+        return scope
 
 
 class _HostBody(OneReader):
@@ -601,11 +603,6 @@ class BlackBull(EventHooks):
                 await self._handle(conn, receive, send, handler, False)
                 return
 
-        # ``raw_send`` is retained so a route with declared response headers can
-        # re-wrap with the injector *below* the adapter (see the hook block).
-        raw_send = send
-        send = _wrap_send_native(send, conn)
-
         # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
         method = _METHOD_BY_VALUE.get(conn.method, conn.method)
 
@@ -616,7 +613,7 @@ class BlackBull(EventHooks):
         try:
             function = self._router[(path, method, Scheme.http)]
         except (MethodNotApplicable, PathNotRegistered) as miss:
-            await self._answer_miss(conn, receive, send, path, method, miss)
+            await self._answer_miss(conn, receive, _wrap_send_native(send, conn), path, method, miss)
             return
 
         # Per-route hooks, applied uniformly: this block names no method and no
@@ -624,9 +621,9 @@ class BlackBull(EventHooks):
         # QUERY-specific logic lives inside the guard, not here.
         resp_headers = getattr(function, '_bb_response_headers', None)
         if resp_headers is not None:
-            # Wrapped around raw_send, so the header also lands on the
-            # centrally-rendered error response (e.g. a guard's 415).
-            send = _wrap_send_native(_inject_response_headers(raw_send, resp_headers), conn)
+            # Guard errors (e.g. 415) must carry the route's headers too.
+            send = _inject_response_headers(send, resp_headers)
+        send = _wrap_send_native(send, conn)
         guard = getattr(function, '_bb_request_guard', None)
         if guard is not None:
             try:
@@ -761,22 +758,23 @@ class BlackBull(EventHooks):
             request = conn
             if self._asgi and conn.type != 'websocket':
                 send = _to_asgi_boundary(send)
-        elif conn.get('type') == 'lifespan':
+        elif (kind := conn.get('type')) == 'lifespan':
             await self._handle_lifespan(receive, send)
             return
         else:
             send = _to_asgi_boundary(
                 send, websocket_extensions=(conn.get('extensions') or {}
-                                            if conn.get('type') == 'websocket' else None))
+                                            if kind == 'websocket' else None))
             # Reuse the stashed native Connection on compatibility scopes.
             # No WebSocket extra needs the scope dict past this point: each is
             # derived from a request header or set by the actor.
             request = conn.get(CONNECTION_STASH_KEY)
             if request is None:
-                if conn.get('type') == 'http' and receive is not None:
+                if kind == 'http' and receive is not None:
                     receive = _HostBody(receive)
                 try:
-                    request = Connection.from_scope(conn, receive)
+                    factory = _MountedConnection if conn.get('root_path') else Connection
+                    request = factory.from_scope(conn, receive)
                 except FieldError:
                     await refuse_scope(conn, send)
                     return
@@ -823,7 +821,7 @@ class BlackBull(EventHooks):
             raise RuntimeError(
                 'to_asgi() requires BlackBull(asgi=True); an asgi=False app '
                 'is wired for BlackBull\u2019s own native server')
-        return self.__call__
+        return self
 
     def route(self, methods: str | HTTPMethod | Iterable[str | HTTPMethod] = [HTTPMethod.GET],
               path: str | re.Pattern = '/', scheme: Scheme | Iterable[Scheme] = Scheme.http,
@@ -981,6 +979,8 @@ class BlackBull(EventHooks):
         mw = StaticFiles(url_prefix=url_prefix, root_dir=root, cache=cache,
                          index=index, conditional=conditional,
                          production=production)
+        # Later use() calls can still install a body transformer.
+        mw._outer_middleware = self._global_middlewares
         prefix = url_prefix.rstrip('/')
         methods = [HTTPMethod.GET, HTTPMethod.HEAD]
         chain = [mw, self._static_miss()]
