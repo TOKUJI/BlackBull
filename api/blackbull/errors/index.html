@@ -2325,6 +2325,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.errors.ends_the_task" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ends_the_task
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6123,6 +6134,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#blackbull.errors.ends_the_task" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ends_the_task
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6163,7 +6185,7 @@
 
     <div class="doc doc-contents first">
 
-        <p>Exceptions that carry the HTTP status to answer with.</p>
+        <p>Exceptions that carry the HTTP status to answer with, and what counts as a failure.</p>
 
 
 
@@ -6206,7 +6228,8 @@
 adapter — makes <code>BlackBull._dispatch</code> answer with <code>status</code> instead of
 the generic 500, and (for 4xx) log it quietly as a client error rather
 than dumping a server traceback.  <code>detail</code> is an optional
-human-readable message surfaced in development-mode error pages.</p>
+human-readable message surfaced in development-mode error pages.  An
+<code>int</code> that is no <code>HTTPStatus</code> is a <code>ValueError</code>.</p>
 
 
 
@@ -6237,6 +6260,27 @@ human-readable message surfaced in development-mode error pages.</p>
 
 </div>
 
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.errors.ends_the_task" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">ends_the_task</span><span class="p">(</span><span class="n">exc</span><span class="p">)</span></code>
+
+<a href="#blackbull.errors.ends_the_task" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Whether <em>exc</em> stops the task that raised it: its own cancellation, Ctrl-C,
+or the closing of a coroutine.  Any other exception is a failure of the
+code that raised it, a <code>CancelledError</code> of an awaited task included, unless
+the task swallowed a cancellation of its own without <code>uncancel()</code>.</p>
+
+
+    </div>
+
+</div>
 
 
 

@@ -11548,7 +11548,8 @@ multipart form: past one the request is answered <code>413</code>.</p>
 adapter — makes <code>BlackBull._dispatch</code> answer with <code>status</code> instead of
 the generic 500, and (for 4xx) log it quietly as a client error rather
 than dumping a server traceback.  <code>detail</code> is an optional
-human-readable message surfaced in development-mode error pages.</p>
+human-readable message surfaced in development-mode error pages.  An
+<code>int</code> that is no <code>HTTPStatus</code> is a <code>ValueError</code>.</p>
 
 
 

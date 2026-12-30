@@ -2476,6 +2476,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.client_given_up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        client_given_up
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.cut_of" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cut_of
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.emit_error" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        emit_error
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.event_aggregator.emit_scope_end" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2491,6 +2524,28 @@
     <span class="md-ellipsis">
       
         handler_event
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.report_failure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        report_failure
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.told_by_client" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        told_by_client
       
     </span>
   </a>
@@ -6334,6 +6389,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.client_given_up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        client_given_up
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.cut_of" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cut_of
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.emit_error" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        emit_error
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.event_aggregator.emit_scope_end" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6349,6 +6437,28 @@
     <span class="md-ellipsis">
       
         handler_event
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.report_failure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        report_failure
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.event_aggregator.told_by_client" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        told_by_client
       
     </span>
   </a>
@@ -6520,7 +6630,8 @@ listener (h1/h2 is not known at accept), else the registered name.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Fire <code>error</code>; <em>conn</em> is <code>{}</code> for a failure outside any request.</p>
+        <p>Report what no application layer handled; <em>conn</em> is <code>{}</code> for a
+failure outside any request, which its caller logs.</p>
 
 
     </div>
@@ -6649,6 +6760,64 @@ listener (h1/h2 is not known at accept), else the registered name.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="blackbull.event_aggregator.client_given_up" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">client_given_up</span><span class="p">(</span><span class="n">conn</span><span class="p">)</span></code>
+
+<a href="#blackbull.event_aggregator.client_given_up" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Whether the client of <em>conn</em> left or was given up, so that no answer reaches it.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.event_aggregator.cut_of" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">cut_of</span><span class="p">(</span><span class="n">conn</span><span class="p">)</span></code>
+
+<a href="#blackbull.event_aggregator.cut_of" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>What every send of <em>conn</em> raises once one of them stopped part-way.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.event_aggregator.emit_error" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">emit_error</span><span class="p">(</span><span class="n">dispatcher</span><span class="p">,</span> <span class="n">conn</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.event_aggregator.emit_error" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Fire <code>error</code>; <em>conn</em> is <code>{}</code> for a failure outside any request.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="blackbull.event_aggregator.emit_scope_end" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">emit_scope_end</span><span class="p">(</span><span class="n">dispatcher</span><span class="p">,</span> <span class="n">conn</span><span class="p">,</span> <span class="n">exception</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">completed</span><span class="p">,</span> <span class="n">disconnected</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
 
@@ -6681,6 +6850,48 @@ first, else <code>request_completed</code> when <em>completed</em>; then <code>s
     <div class="doc doc-contents ">
 
         <p><code>before_handler</code>, or <code>after_handler</code> with <em>exception</em>.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.event_aggregator.report_failure" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">report_failure</span><span class="p">(</span><span class="n">dispatcher</span><span class="p">,</span> <span class="n">conn</span><span class="p">,</span> <span class="n">exc</span><span class="p">,</span> <span class="n">log</span><span class="o">=</span><span class="n">logger</span><span class="p">)</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.event_aggregator.report_failure" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Log a failure of the application with its traceback and fire <code>error</code>,
+once however many layers <em>exc</em> passes through.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.event_aggregator.told_by_client" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">told_by_client</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span></code>
+
+<a href="#blackbull.event_aggregator.told_by_client" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Whether <em>exc</em> only says that the client of <em>conn</em> was given up.
+The same types also come from another connection, such as an upstream.</p>
 
 
     </div>

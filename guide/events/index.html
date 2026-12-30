@@ -1166,19 +1166,19 @@
   
 </li>
         
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#exception-handling" class="md-nav__link">
+          <li class="md-nav__item">
+  <a href="#error-the-application-failed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Exception handling
+        error — the application failed
       
     </span>
   </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -6428,19 +6428,19 @@
   
 </li>
         
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#exception-handling" class="md-nav__link">
+          <li class="md-nav__item">
+  <a href="#error-the-application-failed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Exception handling
+        error — the application failed
       
     </span>
   </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -6563,8 +6563,9 @@ raised by an interceptor:</p>
 <li>aborts the remaining interceptors for that event, and</li>
 <li>propagates to the code that called <code>emit</code>.</li>
 </ul>
-<p>If an <code>error</code> interceptor raises an ordinary exception while reporting
-cancellation or process exit, the server logs it and propagates the original signal.</p>
+<p>A request that <code>request_received</code> or <code>before_handler</code> refuses this way is
+answered by the <a href="../error-handling/">error handlers</a>, as if the handler had
+raised.  An exception of an <code>error</code> interceptor is only logged.</p>
 <p>For lifespan events, an interceptor exception surfaces to whatever
 runs the lifespan — BlackBull's server or an external ASGI host —
 typically aborting startup.</p>
@@ -6728,6 +6729,12 @@ not carry, such as <code>status</code> and <code>duration_ms</code>).</p>
 <td>Observation only; mutually exclusive with <code>request_completed</code></td>
 </tr>
 <tr>
+<td><code>error</code></td>
+<td>The application failed; see <a href="#error-the-application-failed">below</a></td>
+<td><code>conn</code>, <code>exception</code></td>
+<td>Observation only</td>
+</tr>
+<tr>
 <td><code>websocket_message</code></td>
 <td>WebSocket message fully received and reassembled, before the handler reads it</td>
 <td><code>conn</code>, <code>text</code>, <code>bytes</code></td>
@@ -6767,7 +6774,7 @@ runs as an ASGI app under an external server (uvicorn, hypercorn,
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">require_api_key</span><span class="p">(</span><span class="n">event</span><span class="p">):</span>
     <span class="n">headers</span> <span class="o">=</span> <span class="n">event</span><span class="o">.</span><span class="n">detail</span><span class="p">[</span><span class="s1">'conn'</span><span class="p">]</span><span class="o">.</span><span class="n">headers</span>
     <span class="k">if</span> <span class="n">headers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="sa">b</span><span class="s1">'x-api-key'</span><span class="p">)</span> <span class="o">!=</span> <span class="sa">b</span><span class="s1">'secret'</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">PermissionError</span><span class="p">(</span><span class="s1">'missing or invalid API key'</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="mi">401</span><span class="p">,</span> <span class="s1">'missing or invalid API key'</span><span class="p">)</span>
 
 <span class="nd">@app</span><span class="o">.</span><span class="n">on</span><span class="p">(</span><span class="s1">'request_received'</span><span class="p">)</span>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">record_hit</span><span class="p">(</span><span class="n">event</span><span class="p">):</span>
@@ -6967,11 +6974,20 @@ listener before continuing connection cleanup.  On timeout, it requests
 cancellation and logs a warning naming the listener, and the next
 listener is still served.  Detached observers are not awaited before
 the transport closes.</p>
-<h2 id="exception-handling">Exception handling<a class="headerlink" href="#exception-handling" title="Permanent link">&para;</a></h2>
-<p>There is no built-in re-emission of failures as a separate
-<code>error</code> event.  If you want one, register a wrapper observer
-that emits an application-defined event in its own <code>except</code>
-block.</p>
+<h3 id="error-the-application-failed"><code>error</code> — the application failed<a class="headerlink" href="#error-the-application-failed" title="Permanent link">&para;</a></h3>
+<p>Fires once for each failure of your code while it serves a client, together
+with the ERROR record in the log: an exception of a handler, a middleware, an
+interceptor, an error handler, a WebSocket handler, a gRPC method, an
+<a href="../foreign-asgi/"><code>ASGIApp</code></a> or a <a href="../raw-protocols/">raw protocol handler</a>, and
+a handler that returned without completing its response.</p>
+<div class="highlight"><pre><span></span><code><span class="nd">@app</span><span class="o">.</span><span class="n">on</span><span class="p">(</span><span class="s1">'error'</span><span class="p">)</span>
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">alert</span><span class="p">(</span><span class="n">event</span><span class="p">):</span>
+    <span class="n">conn</span> <span class="o">=</span> <span class="n">event</span><span class="o">.</span><span class="n">detail</span><span class="p">[</span><span class="s1">'conn'</span><span class="p">]</span>         <span class="c1"># {} for a raw protocol handler</span>
+    <span class="k">await</span> <span class="n">pager</span><span class="o">.</span><span class="n">notify</span><span class="p">(</span><span class="n">conn</span> <span class="ow">and</span> <span class="n">conn</span><span class="o">.</span><span class="n">path</span><span class="p">,</span> <span class="n">event</span><span class="o">.</span><span class="n">detail</span><span class="p">[</span><span class="s1">'exception'</span><span class="p">])</span>
+</code></pre></div>
+<p>It does not fire for a client that left or stopped reading, for a request the
+server cancelled (<code>BB_REQUEST_TIMEOUT</code>, shutdown), or for an <code>HTTPException</code>
+below 500.  A failing observer is logged only.</p>
 <h2 id="observer-task-lifecycle-at-shutdown">Observer task lifecycle at shutdown<a class="headerlink" href="#observer-task-lifecycle-at-shutdown" title="Permanent link">&para;</a></h2>
 <p>Observers run as detached <code>asyncio.Task</code>s, so in-flight observers
 can outlive the request that triggered them. Even if an <code>app_shutdown</code> hook fails,

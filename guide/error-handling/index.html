@@ -6281,11 +6281,30 @@ them with <code>@app.on_error(...)</code>.</p>
 <td>405 + <code>Allow</code> header listing valid methods</td>
 </tr>
 <tr>
-<td>Unhandled exception in handler</td>
+<td>Unhandled exception in a handler, a middleware, or a <code>request_received</code> or <code>before_handler</code> interceptor</td>
 <td>500</td>
+</tr>
+<tr>
+<td>Handler returned without sending a response</td>
+<td>500</td>
+</tr>
+<tr>
+<td>Error handler answered nothing</td>
+<td>the default response for the error it was called for</td>
+</tr>
+<tr>
+<td>Error handler raised</td>
+<td>the default response for what it raised: 500, or the status of an <code>HTTPException</code></td>
 </tr>
 </tbody>
 </table>
+<p>Any exception counts, <code>SystemExit</code> and the <code>CancelledError</code> of a task that the
+handler awaited included; only <code>KeyboardInterrupt</code> and the cancellation of the
+request itself pass through.  Each is logged once, at ERROR with its traceback,
+and fires the <a href="../events/#error-the-application-failed"><code>error</code></a> event.</p>
+<p>Once part of the response has been sent there is nothing left to answer with:
+HTTP/1.1 closes the connection and HTTP/2 resets the stream, so the client can
+tell that the response is incomplete.</p>
 <p>The default handler adapts its body to the <code>BLACKBULL_ENV</code>
 environment variable, the request's peer, and its <code>Accept</code> header.</p>
 <h3 id="development"><code>development</code><a class="headerlink" href="#development" title="Permanent link">&para;</a></h3>
@@ -6365,7 +6384,7 @@ code or exception type:</p>
 <p>An explicit <code>@app.on_error(Exception)</code> takes priority over status handlers.
 Route lookup 404/405/501 uses status handlers directly.
 A handler that returns <code>Response(status=403)</code> sends that response as is;
-raise <code>HTTPException(HTTPStatus.FORBIDDEN)</code> to reach the 403 handler.</p>
+raise <code>HTTPException(403)</code> to reach the 403 handler.</p>
 <h2 id="whats-in-connstate">What's in <code>conn.state</code><a class="headerlink" href="#whats-in-connstate" title="Permanent link">&para;</a></h2>
 <p>The framework populates <code>conn.state</code> with information about
 the error before calling your handler:</p>
@@ -6385,8 +6404,8 @@ the error before calling your handler:</p>
 </tr>
 <tr>
 <td><code>'error_exception'</code></td>
-<td><code>Exception</code></td>
-<td>Triggered by an uncaught exception</td>
+<td><code>BaseException</code></td>
+<td>Triggered by an uncaught exception; gone after the request</td>
 </tr>
 <tr>
 <td><code>'allowed_methods'</code></td>

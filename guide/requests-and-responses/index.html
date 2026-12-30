@@ -6910,7 +6910,9 @@ handler itself).  A call that is cancelled loses what it had read, which
 <code>conn.body()</code> keeps.</p>
 <p>For streaming uploads, iterate <code>conn.stream()</code>: it yields one chunk at a
 time, where <code>read_body</code> buffers them all.  Reading <code>receive()</code> directly is
-deprecated (<a href="../../reference/deprecations/">BBD011</a>).</p>
+deprecated (<a href="../../reference/deprecations/">BBD011</a>); after the body it waits,
+and returns <code>http.disconnect</code> once the client has left or the response is
+complete.</p>
 <h3 id="the-body-has-a-ceiling-and-it-is-not-the-handlers-job">The body has a ceiling, and it is not the handler's job<a class="headerlink" href="#the-body-has-a-ceiling-and-it-is-not-the-handlers-job" title="Permanent link">&para;</a></h3>
 <p>Two limits apply before your handler sees a byte, on HTTP/1.1 and
 HTTP/2 alike:</p>
