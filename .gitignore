@@ -120,7 +120,10 @@ venv.bak/
 # ../blackbull-assets holds the frozen history of the planning material that
 # moved to the tracker.  It is no longer symlinked in: these are working files
 # now, and the companion repo is an archive rather than their home.
-.claude
+.claude/*
+# Links to skills/ are tracked; a local skill is a directory and is not.
+!.claude/skills/
+.claude/skills/*/
 # Project-scoped dsh skill discovery root — symlinks into the frozen skills
 # archive (../blackbull-assets/frozen/skills), machine-local, never committed.
 .dsh
@@ -128,8 +131,7 @@ venv.bak/
 CLAUDE.md
 # Convenience link so GitHub-side tooling finds the skills locally — create
 # with: ln -s ../.claude/skills .github/skills
-# Untracked deliberately: it resolves through .claude above, which is ignored,
-# so a committed symlink would arrive dangling in every clone and in CI.
+# Untracked deliberately: through .claude it reaches the local skills as well.
 .github/skills
 
 # bench/lib is the bench tools' shared code, not a build artefact (lib/ above).
