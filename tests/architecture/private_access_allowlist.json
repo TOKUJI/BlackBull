@@ -18,7 +18,7 @@
  "architecture/test_mqtt_mailbox_bounds.py": 64,
  "architecture/test_multiworker.py": 26,
  "architecture/test_shutdown_observable.py": 22,
- "architecture/test_startup_resource_rollback.py": 46,
+ "architecture/test_startup_resource_rollback.py": 45,
  "architecture/test_stateful_single_owner.py": 9,
  "architecture/test_websocket_actor.py": 11,
  "conformance/grpc/bbinterop_pb2.py": 8,

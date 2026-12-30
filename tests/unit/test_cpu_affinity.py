@@ -23,6 +23,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
+import threading
 import time
 
 import pytest
@@ -163,6 +164,20 @@ def test_offload_threads_get_the_full_mask_not_the_pin():
         assert set(restored) == set(allowed)
     finally:
         os.sched_setaffinity(0, original)
+
+
+@pytest.mark.skipif(not hasattr(os, 'sched_setaffinity'),
+                    reason='CPU affinity is Linux-only')
+def test_a_pinned_worker_runs_as_many_threads_as_its_mask_allows():
+    allowed = frozenset(os.sched_getaffinity(0))
+    threads = min(32, len(allowed) + 4)
+    together = threading.Barrier(threads, timeout=5)
+    try:
+        os.sched_setaffinity(0, {min(allowed)})
+        with make_offload_executor(allowed) as ex:
+            assert sorted(ex.map(lambda _: together.wait(), range(threads))) == [*range(threads)]
+    finally:
+        os.sched_setaffinity(0, allowed)
 
 
 @pytest.mark.skipif(not hasattr(os, 'sched_setaffinity'),

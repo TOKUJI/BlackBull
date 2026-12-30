@@ -67,19 +67,23 @@ def _convert_sends(chain, conn, receive, send):
 
 class _WarmBody:
     """``warm_request``'s receive channel: *body* once, as a native chunk or,
-    to a deprecated ``receive()`` reader, as one ``http.request``."""
+    to a deprecated ``receive()`` reader, as one ``http.request``; then the
+    client has left."""
 
-    __slots__ = ('_body', 'has_body')
+    __slots__ = ('_body', '_read', 'has_body')
 
     def __init__(self, body: bytes) -> None:
         self._body: bytes | None = body or None
+        self._read = False
         self.has_body = bool(body)
 
     async def next_chunk(self) -> bytes | None:
-        body, self._body = self._body, None
+        body, self._body, self._read = self._body, None, True
         return body
 
     async def __call__(self) -> dict:
+        if self._read:
+            return {'type': 'http.disconnect'}
         return {'type': 'http.request', 'body': await self.next_chunk() or b'',
                 'more_body': False}
 
@@ -404,7 +408,7 @@ class BlackBull(EventHooks):
         raising, so a caller that does not need a loop still works; asyncio
         supplies one once the coroutines run.
         """
-        if self._loop is None:
+        if self._loop is None or self._loop.is_closed():
             try:
                 self._loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -498,6 +502,8 @@ class BlackBull(EventHooks):
                 method=conn.method, path=conn.path, raw_path=conn.raw_path,
                 headers=conn.headers, query_string=conn.query_string,
                 http_version=conn.http_version, scheme=conn.scheme, type=conn.type,
+                client=conn.client, server=conn.server, root_path=conn.root_path,
+                state=conn.state.copy(), extensions=conn.extensions,
             )
             channel = _WarmBody(body)
             bind_receive_channel(fresh, channel)
@@ -1287,6 +1293,10 @@ def serve(app, *,
     # Validate before the workers fork, so a bad route fails once and loudly.
     if isinstance(app, BlackBull):
         app._router.validate()
+    if workers > 1 and listeners and not any(l.workers == 'all' for l in listeners):
+        raise RuntimeError(
+            f'{workers} workers share no listener, so all but one would have nothing to serve: '
+            f"run with workers=1, or add a listener with workers='all'")
 
     # Reload needs the master+worker structure: a long-lived supervisor has to
     # hold the listening sockets across worker recycles.
@@ -1329,7 +1339,7 @@ def serve(app, *,
     from .protocol.rsock import close_sockets  # noqa: PLC0415
     from .server.warmup import run_warmup  # noqa: PLC0415
     supervisor_ssl_context = master_server.ssl_context
-    run_warmup(app, supervisor_ssl_context)
+    run_warmup(app, master_server.tls_contexts())
 
     bound_listeners = None
     try:
@@ -1434,7 +1444,7 @@ async def _run_single(app, *, certfile, keyfile, port, unix_path, inherited_fd,
 
     # Before binding, on the serving loop — no temporary loop needed.
     from .server.warmup import warmup_inline  # noqa: PLC0415
-    await warmup_inline(app, server.ssl_context)
+    await warmup_inline(app, server.tls_contexts())
 
     server.open_socket(port, unix_path=unix_path, inherited_fd=inherited_fd)
     with _SigtermCapture(server, drain_timeout) as sigterm:

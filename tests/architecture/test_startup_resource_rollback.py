@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import multiprocessing
 import os
@@ -925,7 +926,9 @@ def test_partial_spawn_uses_one_absolute_cleanup_deadline(monkeypatch):
             super().__init__(alive=True, stubborn=True)
 
         def join(self, timeout=None):
-            timeouts.append(timeout)
+            if self.calls[-1:] != ["kill"]:     # after it, the end is only confirmed
+                timeouts.append(timeout)
+            self.calls.append("join")
             clock[0] += timeout or 0.0
 
         def kill(self):
@@ -978,14 +981,20 @@ def test_respawn_failure_preserves_primary_and_closes_dead_worker(monkeypatch):
     monkeypatch.setattr("blackbull.server.multiworker.REUSEPORT_SUPPORTED", False)
     server = MultiWorkerServer(BlackBull(), [], None, workers=1)
     dead = _ProcessProbe(alive=False)
-    server._processes = [dead]
     primary = RuntimeError("replacement failed")
-    monkeypatch.setattr(
-        server, "_spawn_worker", lambda _worker_id: (_ for _ in ()).throw(primary)
-    )
+    calls = 0
 
-    with pytest.raises(RuntimeError) as raised:
-        server._reap_and_respawn()
+    def spawn(worker_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise primary
+        server._served[worker_id] = 1
+        return dead
+
+    monkeypatch.setattr(server, "_spawn_worker", spawn)
+    with ThreadPoolExecutor(1) as thread, pytest.raises(RuntimeError) as raised:
+        thread.submit(server.run).result(timeout=10)     # off the main thread: no signal handlers
 
     assert raised.value is primary
     assert "close" in dead.calls

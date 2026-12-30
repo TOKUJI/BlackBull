@@ -7,6 +7,7 @@ import asyncio
 import logging
 from http import HTTPStatus
 
+from ._cleanup import CLEANUP_TIMEOUT
 from .asgi import _ASGIAppAdapter
 from .connection import Connection, disconnected
 from .event import EventDispatcher, EventHooks
@@ -291,10 +292,9 @@ def _refusal(answer, phase) -> RuntimeError | None:
 
 
 async def _reclaim(task) -> None:
-    from .server.server import _CLEANUP_TIMEOUT  # noqa: PLC0415 — server imports us
     if not task.done():
         task.cancel()
-        await asyncio.wait({task}, timeout=_CLEANUP_TIMEOUT)
+        await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT)
         if not task.done():
             logger.error('ASGI lifespan task ignored cancellation; leaving it running')
 

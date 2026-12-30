@@ -16,7 +16,6 @@ import time
 import pytest
 
 from blackbull import BlackBull, Connection, Headers
-from blackbull.server import warmup as warmup_mod
 from blackbull.server.warmup import run_warmup, warmup_inline, warm_tls
 
 
@@ -57,7 +56,7 @@ def test_no_hooks_is_noop_and_creates_no_loop(monkeypatch):
     # If run_warmup tried to build a loop with no hooks, this would raise.
     monkeypatch.setattr(asyncio, 'new_event_loop',
                         lambda: pytest.fail('should not create a loop'))
-    run_warmup(app, None)  # no hooks → immediate return
+    run_warmup(app)  # no hooks → immediate return
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +75,7 @@ def test_run_warmup_runs_each_hook_once():
     async def b(_app):
         calls.append('b')
 
-    run_warmup(app, None)
+    run_warmup(app)
     assert calls == ['a', 'b']  # once each, registration order
 
 
@@ -88,7 +87,7 @@ def test_run_warmup_passes_app_to_hook():
     async def warm(a):
         seen.append(a)
 
-    run_warmup(app, None)
+    run_warmup(app)
     assert seen == [app]
 
 
@@ -100,7 +99,7 @@ def test_run_warmup_closes_temp_loop_and_leaves_no_current_loop():
     async def warm(_app):
         captured.append(asyncio.get_running_loop())
 
-    run_warmup(app, None)
+    run_warmup(app)
     # The loop the hook ran on must be closed (not inheritable across fork).
     assert captured and captured[0].is_closed()
 
@@ -114,7 +113,7 @@ def test_run_warmup_freezes_gc():
 
     gc.unfreeze()
     assert gc.get_freeze_count() == 0
-    run_warmup(app, None)
+    run_warmup(app)
     assert gc.get_freeze_count() > 0
 
 
@@ -137,7 +136,7 @@ async def test_warmup_hook_exception_is_swallowed_and_others_run():
         calls.append('after')
 
     # Must not raise; the second hook still runs.
-    await warmup_inline(app, None)
+    await warmup_inline(app)
     assert calls == ['boom', 'after']
 
 
@@ -154,7 +153,7 @@ async def test_warmup_respects_budget(monkeypatch):
         finished = True
 
     t0 = time.monotonic()
-    await warmup_inline(app, None)  # must not hang for 5s
+    await warmup_inline(app)  # must not hang for 5s
     elapsed = time.monotonic() - t0
     assert elapsed < 2.0
     assert finished is False  # cancelled at the budget
@@ -199,7 +198,7 @@ async def test_warm_request_from_warmup_hook():
                           headers=Headers([]))
         await a.warm_request(conn, n=3)
 
-    await warmup_inline(app, None)
+    await warmup_inline(app)
     assert count['n'] == 3
 
 
@@ -256,22 +255,16 @@ async def test_warm_tls_uses_configured_attempt_count(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_warmup_inline_calls_warm_tls_when_context_present(monkeypatch):
+async def test_warmup_inline_calls_warm_tls_when_context_present():
     app = BlackBull()
 
     @app.on_warmup
     async def warm(_app):
         pass
 
-    seen = {'n': None}
-
-    async def fake_warm_tls(ctx, *, n):
-        seen['n'] = n
-
-    monkeypatch.setattr(warmup_mod, 'warm_tls', fake_warm_tls)
     ctx = _server_ssl_context()
-    await warmup_inline(app, ctx)
-    assert seen['n'] is not None and seen['n'] > 0
+    await warmup_inline(app, [ctx])
+    assert ctx.session_stats()['accept_good'] > 0
 
 
 @pytest.mark.asyncio
@@ -282,14 +275,14 @@ async def test_warmup_inline_skips_warm_tls_without_context(monkeypatch):
     async def warm(_app):
         pass
 
-    called = {'v': False}
-
-    async def fake_warm_tls(ctx, *, n):
-        called['v'] = True
-
-    monkeypatch.setattr(warmup_mod, 'warm_tls', fake_warm_tls)
-    await warmup_inline(app, None)
-    assert called['v'] is False
+    handshakes = []
+    wrap_bio = ssl.SSLContext.wrap_bio
+    monkeypatch.setattr(ssl.SSLContext, 'wrap_bio',
+                        lambda *args, **kw: handshakes.append(args) or wrap_bio(*args, **kw))
+    await warmup_inline(app, [None])
+    assert not handshakes
+    await warmup_inline(app, [_server_ssl_context()])
+    assert handshakes
 
 
 @pytest.mark.asyncio

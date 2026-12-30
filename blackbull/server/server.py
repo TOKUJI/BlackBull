@@ -17,8 +17,10 @@ from functools import partial
 from pathlib import Path
 import time
 import warnings
+from collections.abc import Callable
 
-from .._cleanup import combine_cleanup_errors
+from .._cleanup import (CLEANUP_TIMEOUT, CleanupBudget, cancel_tasks,
+                        combine_cleanup_errors)
 from ..protocol.rsock import (
     create_configured_sockets, create_unix_socket,
     adopt_inherited_sockets, adopt_listening_fd, close_sockets,
@@ -76,58 +78,12 @@ def _address_of(sock) -> Tcp | Unix:
         return Unix(os.fsdecode(sockname))
     return Tcp(sockname[1])
 
-_CLEANUP_TIMEOUT = 8.0
 #: What a closing connection gets when ``BB_WRITE_TIMEOUT`` is off.
 _CLOSING_TIMEOUT = 30.0
 #: ``ClosingConnections`` bounds the end of a TLS connection, not the event loop.
 _UNBOUNDED_S = 86400.0
 #: The end of a drain kept for cutting what is left (at most half of it).
 _CUT_RESERVE = 0.5
-
-
-class _AsyncCleanupBudget:
-    """One lazy absolute deadline shared by every async cleanup owner."""
-
-    def __init__(self, timeout: float = _CLEANUP_TIMEOUT):
-        self._timeout = timeout
-        self._deadline: float | None = None
-
-    def start(self, timeout: float | None = None) -> None:
-        if self._deadline is None:
-            self._deadline = (asyncio.get_running_loop().time()
-                              + (self._timeout if timeout is None else timeout))
-
-    def remaining(self) -> float:
-        self.start()
-        return max(0.0, self._deadline - asyncio.get_running_loop().time())
-
-
-async def _cancel_tasks(tasks, budget: _AsyncCleanupBudget) -> Exception | None:
-    tasks = [task for task in tasks if task is not None]
-    pending = [task for task in tasks if not task.done()]
-    for task in pending:
-        task.cancel()
-    if pending:
-        await asyncio.sleep(0)
-        pending = [task for task in pending if not task.done()]
-    if pending and budget.remaining() > 0:
-        _done, pending = await asyncio.wait(pending, timeout=budget.remaining())
-    errors = []
-    for task in tasks:
-        if not task.done() or task.cancelled():
-            continue
-        try:
-            task_error = task.exception()
-        except asyncio.CancelledError:
-            continue
-        except Exception as exc:
-            task_error = exc
-        if isinstance(task_error, Exception):
-            errors.append(task_error)
-    if pending:
-        errors.append(TimeoutError(
-            'async cleanup did not finish before the deadline'))
-    return combine_cleanup_errors(*errors)
 
 
 async def _wait_for_event_ignoring_cancellation(event: asyncio.Event) -> None:
@@ -636,13 +592,13 @@ class LifespanManager:
     through ``__wrapped__``) has no lifespan.
     """
 
-    def __init__(self, app, cleanup_budget=None, *, cleanup_timeout=_CLEANUP_TIMEOUT,
+    def __init__(self, app, cleanup_budget=None, *, cleanup_timeout=CLEANUP_TIMEOUT,
                  abandon_on: asyncio.Event | None = None):
         self._owner = _lifespan_owner(app)
         self._abandon_on = abandon_on
         self._started = False
         self._cleanup_budget = (cleanup_budget
-                                or _AsyncCleanupBudget(cleanup_timeout))
+                                or CleanupBudget(cleanup_timeout))
 
     async def __aenter__(self):
         if self._owner is None:
@@ -669,7 +625,7 @@ class LifespanManager:
                 'stop requested before the application answered lifespan.startup')
         except BaseException as exc:
             if not startup.done():
-                cleanup_error = await _cancel_tasks([startup], self._cleanup_budget)
+                cleanup_error = await cancel_tasks([startup], self._cleanup_budget)
                 if cleanup_error is not None:
                     logger.error('Lifespan startup rollback failed: %s', cleanup_error)
             # Startup may have succeeded just as the caller cancelled entry.
@@ -704,7 +660,7 @@ class LifespanManager:
         else:
             error = combine_cleanup_errors(
                 TimeoutError('lifespan shutdown did not finish before the deadline'),
-                await _cancel_tasks([shutdown], self._cleanup_budget))
+                await cancel_tasks([shutdown], self._cleanup_budget))
         if error is not None:
             if exc_type is None:
                 raise error
@@ -813,6 +769,8 @@ class Server:
         #: ``[(Listener, [socket, ...]), ...]`` — what is actually bound.
         self.bound_listeners: list = []
         self._running_servers: list[_Listening] = []
+        #: Called once the server accepts connections.
+        self._on_serving: Callable[[], None] | None = None
         self._max_connections = max_connections
         logger.info('max_connections=%s (%s)', *_max_connections_report(max_connections))
         self._lifespan_cm: LifespanManager | None = None
@@ -865,6 +823,10 @@ class Server:
         self.raw_sockets: list = []
         self.port = None
         self.unix_path: str | None = None
+
+    def tls_contexts(self):
+        """Every context a listener of this server terminates TLS with."""
+        return [self.ssl_context, *(listener.tls for listener in self._listeners or ())]
 
     @property
     def ssl_context(self):
@@ -1224,7 +1186,7 @@ class Server:
         """Run an asyncio socket server with the setting in this object."""
         from .reload_generation import CONTROL_ENV  # noqa: PLC0415
 
-        budget = _AsyncCleanupBudget()
+        budget = CleanupBudget()
         self._cleanup_budget = budget
         startup_committed = False
         primary = None
@@ -1270,6 +1232,8 @@ class Server:
                         if not self._stopping:
                             readiness.armed(worker_id)
                     startup_committed = True
+                    if self._on_serving is not None:
+                        self._on_serving()
                     if stage is not None and readiness.has_exclusive:
                         await readiness.wait_exclusive(self._stopped_event)
                         if not self._stopping:
@@ -1306,7 +1270,7 @@ class Server:
             raise
         finally:
             try:
-                accept_error = await _cancel_tasks(self._admission.close(), budget)
+                accept_error = await cancel_tasks(self._admission.close(), budget)
             finally:
                 socket_error = self._close_socket()
             cleanup_error = combine_cleanup_errors(
@@ -1372,7 +1336,7 @@ class Server:
         self._drain_timeout = drain_timeout
         budget = getattr(self, '_cleanup_budget', None)
         if budget is None:
-            budget = self._cleanup_budget = _AsyncCleanupBudget(drain_timeout)
+            budget = self._cleanup_budget = CleanupBudget(drain_timeout)
         budget.start(drain_timeout)
 
         # Close every listener first, so the drain is over a set that only
@@ -1385,7 +1349,7 @@ class Server:
         try:
             # A connection still in its TLS handshake has no request to
             # finish; the drain is for the ones being served.
-            errors.append(await _cancel_tasks(connecting, budget))
+            errors.append(await cancel_tasks(connecting, budget))
             await self._drain(drain_timeout)
         except asyncio.CancelledError:
             # Listener-close failures were already logged by _close_servers.
@@ -1431,7 +1395,7 @@ class Server:
             '%d connection(s) did not finish within %.1fs — aborting',
             admission.held, drain_timeout)
         admission.abort()
-        errors = [await _cancel_tasks(still, budget)]
+        errors = [await cancel_tasks(still, budget)]
         if not await admission.released(budget.remaining()):
             errors.append(TimeoutError(
                 'aborted connections did not close before the deadline'))
@@ -1440,7 +1404,7 @@ class Server:
             raise cleanup_error
 
     async def _cancel_connection_tasks(self, budget) -> Exception | None:
-        return await _cancel_tasks(
+        return await cancel_tasks(
             [task for task in self._connection_tasks if not task.done()], budget)
 
     def wait_for_port(self, timeout: float = 10.0, poll_interval: float = 0.1):

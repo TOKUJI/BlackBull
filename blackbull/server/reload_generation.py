@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+from ..env import initial_environment
 from ..protocol.rsock import _INHERIT_FDS_ENV
 from .listener import HTTP
 
@@ -41,7 +42,7 @@ class ReloadGeneration:
         try:
             layout = [[len(sockets), listener_layout(listener)]
                       for listener, sockets in listeners]
-            env = dict(os.environ, **{
+            env = dict(initial_environment(), **{
                 _INHERIT_FDS_ENV: ','.join(map(str, fds)),
                 CONTROL_ENV: str(child.fileno()),
                 LAYOUT_ENV: json.dumps(layout),
