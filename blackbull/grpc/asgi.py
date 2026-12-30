@@ -567,8 +567,7 @@ async def _serve_unary(handler, request, context, send, content_type,
     if context._started:
         # ``send_initial_metadata`` already put HEADERS on the wire, so only
         # the body and trailers are left.
-        await send(NativeResponse(body=body, more_body=True))
-        await send(NativeResponse(trailers=trailers))
+        await send(NativeResponse(body=body, more_body=True, trailers=trailers))
         return
 
     # END_STREAM belongs on the trailers, not the body (RFC 9113 §8.1).
@@ -707,12 +706,11 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
             except Exception:  # noqa: BLE001
                 logger.exception('gRPC server-streaming generator aclose() raised')
 
-    # Success: flush the final partial batch, then the OK trailer.  For an empty
-    # stream (nothing buffered / yielded) _flush is a no-op and the headers are
-    # sent here so the client still sees Response-Headers + Trailers.
-    await _flush()
-    await context._start_response()  # idempotent — emits HEADERS if not yet sent
+    # Success: the final partial batch, if any, in one write with the OK trailer
+    # and the headers, if they have not left.
+    await context._start_response()
     await send(NativeResponse(
+        body=bytes(buf) or None, more_body=True,
         trailers=_status_trailers(context.code, context.details,
                                   context._trailing)))
 

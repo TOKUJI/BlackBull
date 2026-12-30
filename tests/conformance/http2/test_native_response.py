@@ -220,16 +220,12 @@ class TestNativeResponsePath:
                                trailers=[(b'x-t', b'v')],
                                expects_trailers=True))
         assert mock.write.call_count == 1, 'unary native response must coalesce'
-        assert s._buffered_body is None
         # three frames: HEADERS, DATA (no END_STREAM), trailing HEADERS
         frames = _collect_frames(w, f)
         assert len(frames) == 3, f'expected HEADERS + DATA + trailers; got {len(frames)}'
         assert not frames[1].end_stream, 'DATA must not END_STREAM (trailers carry it)'
         assert frames[2].end_stream, 'trailing HEADERS must carry END_STREAM'
         assert s._end_stream_sent is True
-        # a stale auto-flush from the consumed chunk must not re-write
-        await pytest_turn()
-        assert mock.write.call_count == 1
 
     async def test_single_object_nonterminal_body_trailers_no_expect_flag(self):
         # Same object WITHOUT ``expects_trailers``: the trailers-coalescing
@@ -377,9 +373,3 @@ class TestAccessLogCapture:
             assert 'body_arm_out' in record.phases
         finally:
             alog.PHASE_TRACE = old
-
-
-async def pytest_turn():
-    """Yield one event-loop iteration (lets a stale auto-flush fire)."""
-    import asyncio
-    await asyncio.sleep(0)

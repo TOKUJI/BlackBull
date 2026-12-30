@@ -308,10 +308,10 @@ async def test_an_http2_response_that_waits_for_credit_ends_with_its_connection(
                 left -= len(payload) if kind == 0 else 0
             if how == 'goaway':
                 await wire.send(frame(7, 0, 0, bytes(8)))
-            if how == 'half-close':
-                wire.half_close()
-            else:
+            if how == 'close':
                 await wire.aclose()
+            else:               # a close could reset the connection: the answer is unread
+                wire.half_close()
             async with asyncio.timeout(2):
                 while not events:
                     await asyncio.sleep(0.01)

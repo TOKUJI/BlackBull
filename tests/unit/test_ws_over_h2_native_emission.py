@@ -24,6 +24,10 @@ class _CapturingSender:
     async def __call__(self, body, status=None, headers=None):
         self.sent.append(body)
 
+    @property
+    def answered(self) -> bool:
+        return bool(self.sent) and not self.sent[-1].more_body
+
 
 @pytest.mark.asyncio
 async def test_frame_write_is_native_and_keeps_the_stream_open():

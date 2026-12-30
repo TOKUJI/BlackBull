@@ -186,8 +186,7 @@ async def test_failed_fragmented_write_disables_connection():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('native', [False, True])
-@pytest.mark.parametrize('buffered', [False, True])
-async def test_interim_response_and_trailers_share_fragmentation(native, buffered):
+async def test_interim_response_and_trailers_share_fragmentation(native):
     factory = FrameFactory()
     writer = Writer()
     sender = HTTP2Sender(writer, factory, 1)
@@ -200,10 +199,6 @@ async def test_interim_response_and_trailers_share_fragmentation(native, buffere
     ]
     for event in events:
         await sender(_native_from_asgi(event) if native else event)
-        if not buffered and sender._auto_flush_task is not None:
-            await sender._auto_flush_task
-    if sender._auto_flush_task is not None:
-        await sender._auto_flush_task
     emitted = frames(b''.join(writer.writes))
     peer = Decoder(max_header_list_size=100000)
     sections = []

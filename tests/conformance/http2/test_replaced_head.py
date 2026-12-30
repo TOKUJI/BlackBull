@@ -76,7 +76,7 @@ async def test_access_log_only_counts_the_replacement(caplog, replacement):
     with caplog.at_level(logging.INFO, logger='blackbull.access'):
         fields, body = await _answer(
             NativeResponse(header=[*FIRST, (b'content-type', b'text/plain'), (b'content-encoding', b'gzip')],
-                           body=CHUNK, more_body=True, expects_trailers=True),
+                           expects_trailers=True),
             replacement)
     [record] = [r.msg for r in caplog.records if r.name == 'blackbull.access']
     assert _statuses(fields) == [b'500'] and b'x-first' not in dict(fields)
@@ -86,9 +86,8 @@ async def test_access_log_only_counts_the_replacement(caplog, replacement):
 
 
 async def test_nothing_held_behind_a_replaced_head_is_sent():
-    # The same chunk twice: only the heads tell the two responses apart.
     fields, body = await _answer(
-        NativeResponse(status=200, header=FIRST, body=CHUNK, more_body=True, expects_trailers=True),
+        NativeResponse(status=200, header=FIRST, expects_trailers=True),
         NativeResponse(trailers=[(b'x-old', b'1')], more_trailers=True),
         NativeResponse(status=500, header=[], body=CHUNK, more_body=True, expects_trailers=True),
         None,
@@ -127,9 +126,7 @@ async def test_no_head_follows_a_cancelled_write_of_head_and_trailers():
             await asyncio.sleep(0.1)
         try:
             async with asyncio.timeout(0.1):
-                await send(NativeResponse(status=200, header=[], body=CHUNK, more_body=True,
-                                          expects_trailers=True))
-                await send(NativeResponse(trailers=[(b'x-t', b'1')]))
+                await send(NativeResponse.with_trailers(200, [], CHUNK, [(b'x-t', b'1')]))
         finally:
             over.set()
 

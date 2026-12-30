@@ -307,7 +307,7 @@ the knobs most worth a second look:
 | Variable | Dev default | Production guidance |
 |---|---|---|
 | `BB_WORKERS` | `1` | Set to `0` (= `cpu_count()`) or a fixed integer matching your CPU budget. |
-| `BB_REQUEST_TIMEOUT` | `0` (off) | Set to a positive value (e.g. `30`) to cancel stalled HTTP/1.1 or HTTP/2 handlers. |
+| `BB_REQUEST_TIMEOUT` | `0` (off) | Set to a positive value (e.g. `30`) to cancel stalled HTTP/1.1 or HTTP/2 handlers.  An open WebSocket is not bounded. |
 | `BB_MAX_CONNECTIONS` | `auto` | Tune for the worker's memory budget; set `0` only if some upstream caps connection counts. |
 | `BB_UVLOOP` | `0` | Set to `1` to select uvloop; requires the `[speed]` extra. |
 

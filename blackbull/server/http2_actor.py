@@ -6,7 +6,8 @@ StreamActor owns the lifetime of a single HTTP/2 stream.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
+from functools import partial
 from http import HTTPStatus
 from typing import Protocol, runtime_checkable
 
@@ -41,7 +42,7 @@ from .recipient import (AbstractReader, IncompleteReadError,
                         HTTP2Recipient, RecipientFactory,
                         _HTTP2_STREAM_QUEUE_DEPTH, _WS_READ_INLINE, drain_body)
 from .http2_connection import CONTINUATION_OCTET, SKIP, HTTP2Connection
-from .sender import AbstractWriter, FlowControlStalled, SenderFactory
+from .sender import AbstractWriter, SenderFactory
 from ..native import warns_app_dicts
 from .access_log import (
     close_record as _close_record,
@@ -201,15 +202,8 @@ class StreamActor(Actor):
                 if self._aggregator is not None:
                     await self._aggregator.on_error(self._conn, exc)
                 raise
-        except FlowControlStalled:
-            # CANCEL, not INTERNAL_ERROR: the peer's missing credit, not a
-            # server fault, ended the stream (BB_WRITE_TIMEOUT, env-vars.md).
-            await self._http2_actor.send_frame(
-                self._http2_actor.factory.rst_stream(
-                    self._stream.stream_id, ErrorCodes.CANCEL)
-            )
         except Exception:
-            if not self._send._poisoned:    # the sender already reset it
+            if not self._send._closed:    # else it was reset, or the peer is gone
                 await self._http2_actor.send_frame(
                     self._http2_actor.factory.rst_stream(
                         self._stream.stream_id, ErrorCodes.INTERNAL_ERROR)
@@ -315,8 +309,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         self._inbound_stream_budget: int = max(_cfg.h2_initial_window_size,
                                                DEFAULT_INITIAL_WINDOW_SIZE)
-        # Held so the loop's weak refs can't drop a pending credit replay.
-        self._credit_flush_tasks: set[asyncio.Task] = set()
+        # Held so the loop's weak refs can't drop a pending write.
+        self._detached_tasks: set[asyncio.Task] = set()
+        self._credit_replay: asyncio.Task | None = None
         self._credit_pending = 0
 
         self._active_stream_count: int = 0
@@ -367,6 +362,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 # SETTINGS received before this stream opened may have moved it.
                 initial_window=self._peer_initial_window_size,
                 flow_control_timeout=self._write_timeout,
+                on_broken=self._give_up,
             )
             self._senders[stream_id] = sender
         return self._senders[stream_id]
@@ -421,36 +417,42 @@ class HTTP2Actor(Actor, HTTP2Connection):
         if balance <= 0 or self._goaway_sent:
             return None
         self._credit_pending += balance
-        for pending in self._credit_flush_tasks:
-            if not pending.done():
-                return pending
+        if self._credit_replay is not None and not self._credit_replay.done():
+            return self._credit_replay
 
         # Unannotated for the per-request-closure reason (see response.py::wrap_native_send).
         async def _replay():
-            if self._goaway_sent:
-                return
+            while self._credit_pending and not self._goaway_sent:
+                amount = min(self._credit_pending, 0x7fffffff)
+                self._credit_pending -= amount
+                self._inbound_window += amount
+                await self.send_frame(self.factory.window_update(0, amount))
+
+        self._credit_replay = self._detach(_replay)
+        return self._credit_replay
+
+    def _detach(self, write: Callable[[], Coroutine]) -> asyncio.Task | None:
+        """Run *write* for a caller that cannot await it, such as a done-callback.
+
+        Keep a strong reference until completion and join the connection's task
+        group whenever it can accept work.
+        """
+        async def guarded():
             try:
-                while self._credit_pending and not self._goaway_sent:
-                    amount = min(self._credit_pending, 0x7fffffff)
-                    self._credit_pending -= amount
-                    self._inbound_window += amount
-                    await self.send_frame(self.factory.window_update(0, amount))
+                await write()
             except Exception:
                 if _DEBUG:
-                    logger.debug('connection credit replay failed', exc_info=True)
+                    logger.debug('detached write failed', exc_info=True)
 
-        # A done-callback and stream teardown cannot await this replay.  Keep
-        # a strong reference until completion and join the connection's task
-        # group whenever it can accept work.
         task = None
         if self._task_group is not None:
-            task = _schedule_group_task(self._task_group, _replay())
+            task = _schedule_group_task(self._task_group, guarded())
         if task is None:
-            task = _schedule_loop_task(_replay())
+            task = _schedule_loop_task(guarded())
         if task is None:
             return None
-        self._credit_flush_tasks.add(task)
-        task.add_done_callback(self._credit_flush_tasks.discard)
+        self._detached_tasks.add(task)
+        task.add_done_callback(self._detached_tasks.discard)
         return task
 
     def _release_recipient_credit(self, recipient, additional: int = 0) -> None:
@@ -585,6 +587,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         additional_credit: int = 0,
         is_ws_hint: bool = False,
         by_peer: bool = False,
+        cancel: bool = True,
     ) -> None:
         """Release every owner of one stream exactly once.
 
@@ -593,10 +596,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
         a done-callback cannot await it and that write outlives the stream.
         """
         task = self._stream_tasks.get(stream_id)
-        # A live WebSocket handler learns of the end from the recipient below, and
-        # its task keeps its place among the live ones until it is done.
+        # A live handler that is not cancelled, as of a WebSocket, learns of the
+        # end from the recipient below, and its task keeps its place among the
+        # live ones until it is done.
         if (task is not None and finished_task in (None, task)
-                and (stream_id not in self._ws_stream_ids or task.done())):
+                and (cancel and stream_id not in self._ws_stream_ids or task.done())):
             self._stream_tasks.pop(stream_id, None)
             self._active_stream_count = max(0, self._active_stream_count - 1)
             if not task.done() and task is not asyncio.current_task():
@@ -640,10 +644,11 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     def _retire_all_streams(self) -> None:
         """Release connection work while preserving connection codecs."""
-        for task in tuple(self._credit_flush_tasks):
+        for task in tuple(self._detached_tasks):
             if not task.done():
                 task.cancel()
-        self._credit_flush_tasks.clear()
+        self._detached_tasks.clear()
+        self._credit_replay = None
         self._credit_pending = 0
         stream_ids = (
             set(self.root_stream.children)
@@ -958,7 +963,9 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     log_cap_hit('request_timeout',
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
-                    await self.send_frame(self.factory.rst_stream(sid, ErrorCodes.CANCEL))
+                    if sid in self._senders:    # else the send it cut reset it
+                        await self.send_frame(
+                            self.factory.rst_stream(sid, ErrorCodes.CANCEL))
                     return False
                 return True
             handle = _timed
@@ -1177,6 +1184,16 @@ class HTTP2Actor(Actor, HTTP2Connection):
         self._retire_stream(stream_id, via_rst=True)
         await self._control_sender(self.factory.rst_stream(stream_id, ErrorCodes.NO_ERROR))
 
+    def _give_up(self, stream_id: int) -> None:
+        """Reset a stream behind a send that stopped part-way.
+
+        Its handler is not cancelled: its next send or ``receive()`` tells it.
+        Until it ends it counts as a live stream, so this spends no reset budget.
+        """
+        self._retire_stream(stream_id, via_rst=True, cancel=False)
+        self._detach(partial(self._control_sender, self.factory.rst_stream(
+            stream_id, ErrorCodes.CANCEL)))
+
     async def _on_data_frame(self, frame, stream: 'Stream') -> None:
         """Handle a DATA frame: state, content-length accounting, delivery.
 
@@ -1379,7 +1396,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         ws_actor = WebSocketActor(
             ws_reader, ws_writer, conn, self.app, aggregator,
             ws_queue_depth=self._ws_queue_depth,
-            http_send=ws_writer.send_denial, abort_denial=_abort_denial,
+            http_send=stream_send, abort_denial=_abort_denial,
         )
 
         async def _run_ws():
@@ -1514,7 +1531,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         push_sender = SenderFactory.http2(
             self._writer, self.factory, push_stream_id, push_callback=None,
             conn_window=self._conn_window,
-            flow_control_timeout=self._write_timeout)
+            flow_control_timeout=self._write_timeout,
+            on_broken=self._give_up)
         self._senders[push_stream_id] = push_sender
         push_stream.conn = pushed_conn
         log_record = _start_record(pushed_conn)

@@ -30,7 +30,10 @@ class _RecordingWriter(AbstractWriter):
         self.frames: list[int] = []
 
     async def write(self, data: bytes) -> None:
-        self.frames.append(len(data) - _FRAME_HEADER)
+        while data:
+            size = int.from_bytes(data[:3], 'big')
+            self.frames.append(size)
+            data = data[_FRAME_HEADER + size:]
 
     @property
     def payload_bytes(self) -> int:

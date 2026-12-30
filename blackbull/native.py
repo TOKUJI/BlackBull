@@ -243,11 +243,8 @@ class NativeResponse:
                       trailers: list[tuple[bytes, bytes]]) -> 'NativeResponse':
         """Header, body and trailers together — the gRPC unary shape.
 
-        ``more_body`` is True by construction, and load-bearing:
-        ``HTTP2Sender`` only takes its trailers-coalescing path for a
-        *non-terminal* body chunk, holding HEADERS + DATA so they flush with
-        the trailing HEADERS in one write.  END_STREAM rides the trailers
-        either way (RFC 9113 §8.1).
+        ``more_body`` is True: END_STREAM rides the trailers (RFC 9113 §8.1).
+        ``HTTP2Sender`` writes all three at once.
         """
         self = cls.__new__(cls)
         self.status = status

@@ -6,6 +6,7 @@ factory and flow control; a second HPACK context corrupts sibling streams.
 import asyncio
 import ssl as _ssl
 
+from ..native import NativeResponse
 from ..protocol.frame import FrameFactory
 from ..protocol.framing import is_informational, parse_status
 from ..protocol.frame_types import (ErrorCodes, FrameTypes, HeaderFrameFlags,
@@ -211,18 +212,15 @@ def _stream_session(client: HTTP2Client, stream_id: int,
     writer = HTTP2WSWriter(sender)
 
     async def write(data: bytes) -> None:
-        await writer.send_frame(data)
+        await sender(NativeResponse(body=data, more_body=True))
         if sender.transport_gone:  # the sender drops the write that found it
             raise ClientDisconnected
-
-    async def end_send(data: bytes) -> None:
-        await writer.send_frame(data, end_stream=True)
 
     async def release() -> None:
         client.unregister_raw_stream(stream_id)
 
     return WebSocketSession._connected(reader, writer, write=write,
-                                       release=release, end_send=end_send)
+                                       release=release, end_send=writer.end)
 
 
 def __getattr__(name):

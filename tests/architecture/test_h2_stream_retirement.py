@@ -651,31 +651,9 @@ async def test_retirement_during_body_credit_wait_does_not_encode_unsent_trailer
     sibling = actor.make_sender(3)
     trailer = (b"x-retired-trailer", b"must-not-enter-hpack")
 
-    await retired(
-        {
-            "type": "http.response.start",
-            "status": 200,
-            "headers": [],
-            "trailers": True,
-        }
-    )
-    await retired(
-        {"type": "http.response.body", "body": b"x", "more_body": True}
-    )
-    auto_flush = retired._auto_flush_task
-    assert auto_flush is not None
-    auto_flush.cancel()
-    await asyncio.gather(auto_flush, return_exceptions=True)
     retired.connection_window_size = 0
     trailer_task = asyncio.create_task(
-        retired(
-            {
-                "type": "http.response.trailers",
-                "headers": [trailer],
-                "more_trailers": False,
-            }
-        )
-    )
+        retired(NativeResponse.with_trailers(200, [], b"x", [trailer])))
     while retired._window_open is None:
         await asyncio.sleep(0)
 
@@ -752,7 +730,7 @@ async def test_consumed_credit_survives_reset_during_stream_window_write(
     assert consumer_task.cancelled()
     assert sent_updates.count((0, frame.length)) == 1
     assert not [item for item in sent_updates if item[0] == 1]
-    assert not actor._credit_flush_tasks
+    assert not actor._detached_tasks
 
 
 @pytest.mark.asyncio
@@ -772,13 +750,13 @@ async def test_connection_teardown_cancels_pending_credit_before_goaway(fatal: b
     actor._control_sender = send_control
     actor._release_recipient_credit(_Recipient(credit=7))
     await asyncio.wait_for(credit_started.wait(), timeout=1)
-    credit_task = next(iter(actor._credit_flush_tasks))
+    credit_task = next(iter(actor._detached_tasks))
 
     if fatal:
         await actor._connection_error(ErrorCodes.PROTOCOL_ERROR, "fatal")
     else:
         await actor._connection_error(ErrorCodes.NO_ERROR)
-    owned_after_teardown = credit_task in actor._credit_flush_tasks
+    owned_after_teardown = credit_task in actor._detached_tasks
     release_credit.set()
     await asyncio.gather(credit_task, return_exceptions=True)
     await asyncio.sleep(0)
@@ -786,7 +764,7 @@ async def test_connection_teardown_cancels_pending_credit_before_goaway(fatal: b
     assert credit_task.cancelled()
     assert not owned_after_teardown
     assert sent_types == [FrameTypes.GOAWAY]
-    assert not actor._credit_flush_tasks
+    assert not actor._detached_tasks
 
 
 @pytest.mark.asyncio
@@ -1160,7 +1138,7 @@ async def test_a_rejected_replay_coroutine_is_closed_and_not_reused():
     _assert_replay_coroutine_closed(rejected)
     assert task.get_coro() is not rejected, 'fallback reused the rejected object'
     assert sent == [(0, 7)], 'the fallback replays the connection window once'
-    assert not actor._credit_flush_tasks
+    assert not actor._detached_tasks
 
 
 def _unawaited_coroutine_warnings(record) -> list:
@@ -1201,7 +1179,7 @@ async def test_a_rejected_replay_tolerates_an_already_closed_coroutine():
     await asyncio.gather(task)
 
     assert sent == [(0, 7)]
-    assert not actor._credit_flush_tasks
+    assert not actor._detached_tasks
 
 
 @pytest.mark.asyncio
@@ -1232,11 +1210,11 @@ async def test_an_accepted_replay_runs_once_and_is_joined_by_the_group(balances,
             if blocked and index:
                 await asyncio.wait_for(writing.wait(), 1)
             task = actor._schedule_credit_replay(balance)
-            assert task in actor._credit_flush_tasks
+            assert task in actor._detached_tasks
         release.set()
 
     assert sent == expected
-    assert not actor._credit_flush_tasks
+    assert not actor._detached_tasks
 
 
 def test_the_coroutine_state_check_flags_a_deliberately_leaked_coroutine():

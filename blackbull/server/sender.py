@@ -7,6 +7,8 @@ import asyncio
 import os
 import time
 from abc import ABC, abstractmethod
+from collections import deque
+from collections.abc import Callable, Sequence
 from http import HTTPStatus
 from functools import cache
 from email.utils import formatdate
@@ -18,7 +20,7 @@ from ..protocol.field_grammar import list_members
 from ..protocol.framing import (_CRLF, _LENGTHLESS_STATUSES,
                                 NO_CONTENT_GENERATED_STATUSES,
                                 is_informational, stated_response_length)
-from ..protocol.frame_types import (HeaderFrameFlags, DataFrameFlags, ErrorCodes,
+from ..protocol.frame_types import (HeaderFrameFlags, ErrorCodes,
                                     FrameBase, Headers, PushPromise, serialize_field_block,
                                     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE)
 from .cap_log import log_cap_hit
@@ -60,6 +62,12 @@ _SENDFILE_CHUNK = 1024 * 1024
 
 # All protocol fragments use this internal join/vectored size gate.
 _VECTORED_JOIN_THRESHOLD = 32 * 1024
+
+#: Type and flags of a DATA frame, without and with END_STREAM.
+_DATA, _DATA_END = b'\x00\x00', b'\x00\x01'
+
+#: The most DATA one stream writes at once; other streams' frames wait behind it.
+_DATA_WRITE_OCTETS = 64 * 1024
 
 
 _STATUS_BY_CODE: dict[int, HTTPStatus] = {s.value: s for s in HTTPStatus}
@@ -748,13 +756,14 @@ class HTTP1Sender(BaseSender):
             await self._handle_body_content(b'', False)
         if self._completed or not (self._expect_trailers or self._chunked):
             return
+        parts = [name + b': ' + value + b'\r\n' for name, value in headers]
         if not self._trailers_started:
-            await self._write(b'0\r\n')
+            parts.insert(0, b'0\r\n')
             self._trailers_started = True
-        for name, value in headers:
-            await self._write(name + b': ' + value + b'\r\n')
         if not more_trailers:
-            await self._write(b'\r\n')
+            parts.append(b'\r\n')
+        await self._write_many(parts)
+        if not more_trailers:
             self._expect_trailers = False
             self._completed = True
 
@@ -1001,13 +1010,9 @@ class HTTP1Sender(BaseSender):
 
 
 class FlowControlStalled(Exception):
-    """The peer never granted the flow-control credit it was asked for.
-
-    Distinct from a write failure: the socket is fine and the peer is
-    answering — it simply declines to accept the response it requested,
-    which is the "data dribble" shape of CVE-2019-9511.  Carried as its
-    own type so the stream ends with ``RST_STREAM(CANCEL)`` (a stream we
-    gave up on) rather than ``INTERNAL_ERROR`` (a server that broke).
+    """A send stopped part-way: the peer never granted the flow-control credit
+    it asked for (the "data dribble" shape of CVE-2019-9511), or the application
+    cancelled it.  The stream was reset with ``CANCEL``.
     """
 
 
@@ -1057,9 +1062,9 @@ class HTTP2Sender(BaseSender):
         '_flow_control_timeout',
         '_flow_control_cap',
         '_buffered_status', '_buffered_headers', '_expect_trailers',
-        '_buffered_body', '_buffered_trailers', '_auto_flush_task',
-        '_head_mode', '_suppress_body', '_remaining', '_poisoned',
-        '_log_record', '_final_head',
+        '_buffered_trailers', '_turns',
+        '_head_mode', '_suppress_body', '_remaining',
+        '_log_record', '_final_head', '_broken', '_on_broken',
     )
 
     @property
@@ -1072,18 +1077,19 @@ class HTTP2Sender(BaseSender):
                  initial_window: int | None = None,
                  flow_control_timeout: float | None = None,
                  flow_control_cap: str = 'write_timeout',
-                 head_mode: bool = False):
+                 head_mode: bool = False,
+                 on_broken: Callable[[int], None] | None = None):
         super().__init__(writer)
         self._head_mode = head_mode
         self._suppress_body = False
         # Content still owed to the stated length; None when none is stated.
         self._remaining: int | None = None
-        # Set once content broke its length after HEADERS left and the
-        # stream was reset for it.
-        self._poisoned = False
-        # None until a final head leaves, then True; the FlowControlStalled
-        # once the stream stalled.  RFC 9113 §8.1 allows no second final head.
-        self._final_head: FlowControlStalled | bool | None = None
+        # RFC 9113 §8.1 allows no second final head.
+        self._final_head = False
+        # What every later send raises once one stopped part-way; *on_broken* is
+        # told the stream id, to reset the stream.
+        self._broken: FlowControlStalled | None = None
+        self._on_broken = on_broken
         self._factory = factory
         self._stream_id = stream_id
         self._push_callback = push_callback
@@ -1104,14 +1110,14 @@ class HTTP2Sender(BaseSender):
         self._buffered_status: int | None = None
         self._buffered_headers: list[tuple[bytes, bytes]] | None = None
         self._expect_trailers: bool = False
-        # Holds the first single-frame body chunk when trailers are expected,
-        # so HEADERS + DATA + trailing HEADERS coalesce into one write.
-        self._buffered_body: bytes | None = None
         # HTTP/2 has one terminal trailer field section.  ASGI may deliver
         # that section over multiple events, so hold non-terminal parts until
         # one HEADERS block can carry END_STREAM.
         self._buffered_trailers: list[tuple[bytes, bytes]] | None = None
-        self._auto_flush_task: asyncio.Future | None = None
+        # Sends take turns in the order they come: one that waits for the peer
+        # part-way may not be split or overtaken by another.  None between
+        # sends; during one, those that wait.
+        self._turns: deque[asyncio.Future] | tuple[()] | None = None
         # Optional access-log record, set by the actor.  Captured inline in the
         # arms below rather than through a capturing ``send`` wrapper, which is
         # dict-shaped and so would never match the native seam.
@@ -1168,7 +1174,6 @@ class HTTP2Sender(BaseSender):
             self._expect_trailers = False
         else:
             # HEADERS left: only this stream can end, and only by a reset.
-            self._poisoned = True
             await self._write(self._factory.rst_stream(
                 self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
             self.retire_stream()
@@ -1201,127 +1206,88 @@ class HTTP2Sender(BaseSender):
         already parked inside this sender.
         """
         self._closed = True
-        if not self._end_stream_sent or self._auto_flush_task is not None:
+        if not self._end_stream_sent:
             self._discard_unsent()
         self.wake_window()
 
     def _discard_unsent(self) -> None:
         super()._discard_unsent()
-        self._buffered_body = None
         self._buffered_trailers = None
-        task, self._auto_flush_task = self._auto_flush_task, None
-        if task is not None and not task.done():
-            task.cancel()
+
+    async def _next_turn(self) -> None:
+        if not self._turns:
+            self._turns = deque()
+        turn = asyncio.get_running_loop().create_future()
+        self._turns.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                self._pass_turn()
+            raise
+
+    def _pass_turn(self) -> None:
+        """Give the turn to the first that waits: no send that comes now may take it."""
+        while self._turns:
+            turn = self._turns.popleft()
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self._turns = None
+
+    def _refuse_send(self) -> None:
+        """Raise what a send on this closed stream is to report, if anything."""
+        if self._broken is not None:
+            raise self._broken
+        if self._ended:
+            raise client_gone(_OVER)
+        if self._writer.peer_gone and self._raise_when_gone:
+            raise client_gone(_LOST)
+
+    def _break(self, reason: str) -> FlowControlStalled:
+        """End the stream behind a send that stopped part-way."""
+        self._closed = True
+        self._broken = FlowControlStalled(f'stream {self._stream_id}: {reason}')
+        if self._on_broken is not None:
+            self._on_broken(self._stream_id)
+        return self._broken
 
     async def _refuse_second_head(self) -> bool:
-        """End a stream whose final head already left (RFC 9113 §8.1).
-
-        A stream that stalled on flow control re-raises its stall, which the
-        stream actor answers with CANCEL; otherwise the stream is reset with
-        INTERNAL_ERROR and the second head is dropped, as HTTP/1.1 drops it.
+        """Reset a stream whose final head already left (RFC 9113 §8.1); the
+        second is dropped, as HTTP/1.1 drops it.
         """
-        final_head = self._final_head
-        if final_head is not True:
-            raise final_head
-        self._poisoned = True
         await self._write(self._factory.rst_stream(
             self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
         self.retire_stream()
         return True
 
-    async def _write_response_start_and_body(
-        self, body: bytes, end_stream: bool,
-        status: int, headers: list[tuple[bytes, bytes]] | None,
-        expect_trailers: bool,
-    ) -> None:
-        """Write response headers and the first body chunk together.
+    async def _take_head(self, status: int, headers: HeaderList | None) -> bytes | None:
+        """Encode a head for the write that brings its content.
+
+        ``None`` when there is nothing to add: a head that promises no content
+        has been written, a second final head refused, or the stream has ended.
         """
-        if self._closed:
-            return
+        if self._closed:        # encoding would advance the connection's HPACK table
+            return None
         forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
         informational = forbidden and is_informational(status)
-        if (self._final_head is not None and not informational
-                and await self._refuse_second_head()):
-            return
-        headers = headers or []
-        # END_STREAM rides the DATA frame below, never HEADERS — unless the
-        # head was promised no content, when there is no DATA to ride on.
+        if self._final_head and not informational and await self._refuse_second_head():
+            return None
         self._suppress_body = forbidden
-        h_bytes = build_response_headers(
-            self._factory.encoder, self._stream_id, status, headers,
+        head = build_response_headers(
+            self._factory.encoder, self._stream_id, status, headers or [],
             end_stream=forbidden and not informational,
-            max_frame_size=self.max_frame_size)
-        if forbidden:
-            if not informational:
-                self._final_head = True
-            await self._write(h_bytes)
-            if not informational:
-                self._end_stream_sent = True
-            return
-        # A 1xx is bodyless, so only a final head gets here.
-        self._final_head = True
-
-        total = len(body)
-        sid_bytes = self._stream_id.to_bytes(4, 'big')
-        set_end_stream = end_stream and not expect_trailers
-
-        if (total <= self._conn_window.size and
-                total <= self.stream_window_size and
-                total <= self.max_frame_size):
-            end_flag = DataFrameFlags.END_STREAM if set_end_stream else 0
-            if total == 0:
-                d_bytes = b'\x00\x00\x00\x00' + end_flag.to_bytes(1, 'big') + sid_bytes
-            else:
-                d_bytes = (total.to_bytes(3, 'big') + b'\x00'
-                           + end_flag.to_bytes(1, 'big') + sid_bytes + body)
-            await self._write_flow_controlled((h_bytes, d_bytes), total)
-        else:
-            await super()._write(h_bytes)
-            await self._write_data(body, end_stream=set_end_stream)
-        if set_end_stream:
+            max_frame_size=self._factory.peer_max_frame_size)
+        if not informational:
+            self._final_head = True
+        if not forbidden:
+            return head
+        # RFC 9112 §6.3 rule 1: such a response "cannot contain a message body
+        # or trailer section".  The head ends it.
+        await self._write(head)
+        if not informational:
             self._end_stream_sent = True
-
-    def _schedule_auto_flush(self) -> None:
-        """Defer the first buffered chunk until the synchronous send burst finishes.
-
-        Snapshot the buffered tuple: sender reuse may reset its live slots before
-        the flush runs. Trailers or another chunk may consume it first.
-        """
-        task = asyncio.ensure_future(self._do_auto_flush(
-            self._buffered_body, self._buffered_status,
-            self._buffered_headers, self._expect_trailers))
-        self._auto_flush_task = task
-        task.add_done_callback(self._on_auto_flush_done)
-
-    def _on_auto_flush_done(self, task: asyncio.Future) -> None:
-        """Clear the slot and surface any non-connection failure.  A lost peer
-        (ClientDisconnected) reaches the application from its next send; anything
-        else here (e.g. an HPACK encode error) is a real bug worth logging."""
-        if task is self._auto_flush_task:
-            self._auto_flush_task = None
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None and not isinstance(exc, ClientDisconnected):
-            logger.error(
-                'HTTP2Sender auto-flush failed on stream %d: %r',
-                self._stream_id, exc, exc_info=exc)
-
-    async def _do_auto_flush(
-        self, body: bytes | None, status: int | None,
-        headers: list[tuple[bytes, bytes]] | None, expect: bool,
-    ) -> None:
-        """Flush only if the snapshotted chunk is still pending.
-
-        A second chunk, trailers, or sender reset may consume/replace it first;
-        then the identity guard makes this task a no-op.
-        """
-        if self._buffered_body is not body or body is None or status is None:
-            return
-        self._buffered_body = None
-        self._buffered_status = None
-        self._buffered_headers = None
-        await self._write_response_start_and_body(body, False, status, headers, expect)
+        return None
 
     async def _send_interim(self, status: int,
                             headers: list[tuple[bytes, bytes]],
@@ -1346,93 +1312,100 @@ class HTTP2Sender(BaseSender):
         await self._write(build_response_headers(
             self._factory.encoder, self._stream_id, status, headers,
             end_stream=False, max_frame_size=self.max_frame_size))
-        if self._final_head is None and not is_informational(status):
+        if not is_informational(status):
             self._final_head = True
 
-    async def _write_data(self, body: bytes, end_stream: bool) -> None:
-        """Send *body* as one or more DATA frames, respecting flow control and max frame size.
+    async def _write_data(self, body: bytes, end_stream: bool, head: bytes = b'') -> None:
+        """Send *body* as DATA frames behind *head*, within the credit there is
+        (RFC 9113 §6.9), waiting for more when it is exhausted.
 
-        Splits the body into chunks of at most
-        ``min(connection_window_size, stream_window_size, max_frame_size)`` bytes
-        (RFC 7540 §6.9 and §4.2), waiting for WINDOW_UPDATE between chunks when
-        flow-control credit is exhausted.  END_STREAM is set only on the last frame.
+        END_STREAM is set only on the last frame.
         """
         total = len(body)
-
         sid_bytes = self._stream_id.to_bytes(4, 'big')
-
-        if total == 0:
-            flags = DataFrameFlags.END_STREAM if end_stream else 0
-            await super()._write(b'\x00\x00\x00\x00' + flags.to_bytes(1, 'big') + sid_bytes)
+        if (not total or total <= self._conn_window.size
+                and total <= self.stream_window_size
+                and total <= self._factory.peer_max_frame_size):
+            frame = (head + total.to_bytes(3, 'big')
+                     + (_DATA_END if end_stream else _DATA) + sid_bytes)
+            if total:
+                await self._write_flow_controlled((frame, body), total)
+            else:
+                self._end_stream_sent = end_stream      # though the write is cancelled
+                await self._write(frame)
             return
 
-        offset = 0
-        while offset < total:
-            if self._closed or self._writer.peer_gone:
-                if self._writer.peer_gone:
-                    self._peer_lost = True
-                    if self._raise_when_gone:
-                        raise client_gone(_LOST)
-                return
-            while (self._conn_window.size <= 0 or
-                   self.stream_window_size <= 0):
-                if self._closed:
+        offset, deadline = 0, None
+        try:
+            while offset < total:
+                if self._closed or self._writer.peer_gone:
+                    self._peer_lost |= self._writer.peer_gone
+                    self._refuse_send()
                     return
-                if self._conn_window.ended:
-                    self._closed = self._ended = self._peer_lost = True
-                    raise client_gone(_LOST)
-                if self._window_open is None:
-                    self._window_open = asyncio.Event()
-                self._window_open.clear()
-                # Re-check after clear(): a WINDOW_UPDATE delivered by the
-                # frame loop between the loop condition above and this
-                # clear() would have ``set()`` the event, and the clear()
-                # would then discard that wake-up.  Without this guard we
-                # would ``await`` an event no further WINDOW_UPDATE will set
-                # → permanent block (lost-wakeup race, RFC 9113 §6.9).
-                if (self._conn_window.size > 0 and
-                        self.stream_window_size > 0):
-                    break
-                # A peer that requests a large response and never opens its
-                # window parks this task forever (CVE-2019-9511's shape).
-                # The caller supplies the owner for this progress wait:
-                # servers use ``BB_WRITE_TIMEOUT`` and clients inject their
-                # own ``BB_CLIENT_WRITE_TIMEOUT`` without changing this
-                # shared sender.
-                if self._flow_control_timeout <= 0:
-                    await self._window_open.wait()
+                size = min(self._conn_window.size, self.stream_window_size,
+                           total - offset, _DATA_WRITE_OCTETS)
+                if size <= 0:
+                    if head:
+                        parts, head = (head,), b''
+                        await self._write_many(parts)
+                    else:
+                        deadline = await self._wait_for_credit(deadline)
                     continue
-                try:
-                    async with asyncio.timeout(self._flow_control_timeout):
-                        await self._window_open.wait()
-                except (asyncio.TimeoutError, TimeoutError) as exc:
-                    log_cap_hit(self._flow_control_cap,
-                                requested=self._flow_control_timeout,
-                                limit=self._flow_control_timeout,
-                                protocol='http2')
-                    cap_env = f'BB_{self._flow_control_cap.upper()}'
-                    self._final_head = FlowControlStalled(
-                        f'stream {self._stream_id}: peer sent no WINDOW_UPDATE '
-                        f'within {cap_env}={self._flow_control_timeout}s')
-                    raise self._final_head from exc
+                parts = [head] if head else []
+                head, deadline, end = b'', None, offset + size
+                max_frame_size = self._factory.peer_max_frame_size
+                while offset < end:
+                    chunk = body[offset:min(offset + max_frame_size, end)]
+                    length = len(chunk)
+                    offset += length
+                    last = end_stream and offset == total
+                    parts += (length.to_bytes(3, 'big')
+                              + (_DATA_END if last else _DATA) + sid_bytes, chunk)
+                await self._write_flow_controlled(parts, size)
+        except asyncio.CancelledError:
+            if not self._closed:
+                if 0 < offset < total:
+                    self._break('a send was cancelled part-way')
+                elif not offset and self._remaining is not None:
+                    self._remaining += total
+            raise
 
-            chunk_size = min(
-                self._conn_window.size,
-                self.stream_window_size,
-                self.max_frame_size,
-                total - offset,
-            )
+    async def _wait_for_credit(self, deadline: float | None) -> float | None:
+        """Wait for a WINDOW_UPDATE until *deadline*, by default the timeout from
+        now; return the deadline, which only progress of this stream extends.
 
-            is_last = (offset + chunk_size >= total)
-            flags = DataFrameFlags.END_STREAM if (is_last and end_stream) else 0
-            chunk = body[offset:offset + chunk_size]
-            frame_header = (chunk_size.to_bytes(3, 'big') + b'\x00'
-                            + flags.to_bytes(1, 'big') + sid_bytes)
-            await self._write_flow_controlled((frame_header, chunk), chunk_size)
-            offset += chunk_size
+        Servers time the wait by ``BB_WRITE_TIMEOUT``, clients by
+        ``BB_CLIENT_WRITE_TIMEOUT``: a peer that never opens its window would
+        park this task for ever (CVE-2019-9511's shape).
+        """
+        if self._conn_window.ended:
+            self._closed = self._ended = self._peer_lost = True
+            raise client_gone(_LOST)
+        if self._window_open is None:
+            self._window_open = asyncio.Event()
+        self._window_open.clear()
+        if self._flow_control_timeout <= 0:
+            await self._window_open.wait()
+            return None
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + self._flow_control_timeout
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._window_open.wait()
+        except TimeoutError as exc:
+            if self._closed or self._conn_window.ended:
+                return deadline     # it ended in the same tick: the caller tells
+            log_cap_hit(self._flow_control_cap,
+                        requested=self._flow_control_timeout,
+                        limit=self._flow_control_timeout,
+                        protocol='http2')
+            raise self._break(
+                f'peer sent no WINDOW_UPDATE within BB_{self._flow_control_cap.upper()}='
+                f'{self._flow_control_timeout}s') from exc
+        return deadline
 
     async def _write_flow_controlled(
-        self, parts: tuple[bytes, ...], payload_size: int,
+        self, parts: Sequence[bytes], payload_size: int,
     ) -> None:
         """Commit DATA credit before a writer can suspend in write/drain.
 
@@ -1474,8 +1447,9 @@ class HTTP2Sender(BaseSender):
             self.wake_window()
 
     async def _handle_body_content(self, payload: bytes, end_stream: bool,
-                                   response: NativeResponse) -> None:
-        """Write one body chunk — shared by the dict and native H2 paths.
+                                   response: NativeResponse) -> bytes | None:
+        """Write one body chunk — shared by the dict and native H2 paths — or
+        return it, to go out in one write with the trailers *response* brings.
 
         ``payload`` is the chunk; ``end_stream`` is True for the **terminal**
         chunk (note the polarity flip vs ``HTTP1Sender._handle_body_content``,
@@ -1497,57 +1471,41 @@ class HTTP2Sender(BaseSender):
             self._log_record.response_bytes += len(payload)
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_in')
+        if (response._trailers is not None and not response.more_trailers
+                and self._expect_trailers and not end_stream
+                and (self._buffered_status is not None or not self._suppress_body)
+                and 0 < len(payload) <= self._factory.peer_max_frame_size
+                and len(payload) <= self.stream_window_size
+                and len(payload) <= self._conn_window.size):
+            return payload
         if self._buffered_status is not None:
-            # Hold the first nonterminal body chunk with headers for expected trailers.
-            # Only coalesce if it fits one DATA frame and current flow-control windows.
-            if (self._expect_trailers and not end_stream
-                    and self._buffered_body is None
-                    and 0 < len(payload) <= self.max_frame_size
-                    and len(payload) <= self.stream_window_size
-                    and len(payload) <= self._conn_window.size):
-                self._buffered_body = payload
-                # A combined response already owns its final trailer write.
-                if response._trailers is None or response.more_trailers:
-                    self._schedule_auto_flush()
-            else:
-                # Take ownership first: the write can yield to auto-flush or
-                # stall on flow control, and the head is sent from then on.
-                status, headers = self._buffered_status, self._buffered_headers
-                self._buffered_status = None
-                self._buffered_headers = None
-                if self._buffered_body is not None:
-                    buffered_body, self._buffered_body = self._buffered_body, None
-                    await self._write_response_start_and_body(
-                        buffered_body, False, status, headers, self._expect_trailers)
-                    if self._suppress_body:
-                        # No content before the final head: RFC 9113 §8.1
-                        # leaves an informational response part of the same
-                        # exchange.
-                        return
-                    await self._write_data(
-                        payload,
-                        end_stream=end_stream and not self._expect_trailers)
-                else:
-                    await self._write_response_start_and_body(
-                        payload, end_stream, status, headers, self._expect_trailers)
+            status, headers = self._buffered_status, self._buffered_headers
+            self._buffered_status = self._buffered_headers = None
+            head = await self._take_head(status, headers)
+            if head is not None:
+                await self._write_data(
+                    payload, end_stream and not self._expect_trailers, head)
         else:
             if self._suppress_body:
                 # No content before the final head: RFC 9113 §8.1 leaves an
                 # informational response part of the same exchange.
-                return
+                return None
             await self._write_data(
                 payload, end_stream=end_stream and not self._expect_trailers)
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_out')
         if end_stream and not self._expect_trailers and not self._suppress_body:
             self._end_stream_sent = True
+        return None
 
     async def _handle_trailers(
         self,
         headers: _MinimalResponseHeaders,
         more_trailers: bool = False,
+        held: bytes = b'',
     ) -> None:
-        """Write the trailing HEADERS.
+        """Write the trailing HEADERS, behind a head that has not left and the
+        *held* body, for which there is credit.
 
         HPACK's dynamic table is stateful, so header blocks MUST be encoded in
         wire order: the response HEADERS block first, then the trailing HEADERS
@@ -1576,77 +1534,30 @@ class HTTP2Sender(BaseSender):
             self._expect_trailers = False
             return
 
+        parts = []
         if status is not None:
-            forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
-            informational = forbidden and is_informational(status)
-            if (self._final_head is not None and not informational
-                    and await self._refuse_second_head()):
+            fields = self._buffered_headers
+            self._buffered_status = self._buffered_headers = None
+            head = await self._take_head(status, fields)
+            if head is None:
                 return
-            self._suppress_body = forbidden
-            # Consume before the cancellable write. Auto-flush checks the body identity.
-            buffered_body, fields = self._buffered_body, self._buffered_headers or []
-            self._buffered_body = self._buffered_status = self._buffered_headers = None
-            h_bytes = build_response_headers(
-                self._factory.encoder, self._stream_id, status, fields,
-                end_stream=forbidden and not informational,
-                max_frame_size=self.max_frame_size)
-            if not informational:
-                self._final_head = True
-            if forbidden:
-                # RFC 9112 §6.3 rule 1: such a response "cannot contain a
-                # message body or trailer section". The head terminates it.
-                await self._write(h_bytes)
-                if not informational:
-                    self._end_stream_sent = True
-                return
-            if buffered_body is not None:
-                # Buffering reserves no credit: another stream can spend it
-                # before these trailers arrive. Recheck at handoff so the
-                # combined DATA cannot exceed either peer window.
-                total = len(buffered_body)
-                if (total <= self._conn_window.size and total <= self.stream_window_size
-                        and total <= self.max_frame_size):
-                    trailer_bytes = build_trailers(
-                        self._factory.encoder, self._stream_id, headers,
-                        max_frame_size=self.max_frame_size)
-                    d_bytes = (total.to_bytes(3, 'big') + b'\x00'
-                               + b'\x00'  # DATA flags: no END_STREAM (trailers carry it)
-                               + self._stream_id.to_bytes(4, 'big')
-                               + buffered_body)
-                    await self._write_flow_controlled(
-                        (h_bytes, d_bytes, trailer_bytes), total)
-                else:
-                    await self._write(h_bytes)
-                    await self._write_data(buffered_body, end_stream=False)
-                    # Encode only after the credit wait: another stream may
-                    # send HEADERS during it, and the HPACK table is shared.
-                    if not self._closed:
-                        await self._write(build_trailers(
-                            self._factory.encoder, self._stream_id, headers,
-                            max_frame_size=self.max_frame_size))
-            else:
-                trailer_bytes = build_trailers(
-                    self._factory.encoder, self._stream_id, headers,
-                    max_frame_size=self.max_frame_size)
-                await self._write_many((h_bytes, trailer_bytes))
-        else:
-            await self._write(build_trailers(
-                self._factory.encoder, self._stream_id, headers,
-                max_frame_size=self.max_frame_size))
+            parts.append(head)
+        if held:
+            parts += (len(held).to_bytes(3, 'big') + _DATA + self._stream_id.to_bytes(4, 'big'), held)
+        parts.append(build_trailers(
+            self._factory.encoder, self._stream_id, headers,
+            max_frame_size=self._factory.peer_max_frame_size))
+        await self._write_flow_controlled(parts, len(held))
         self._expect_trailers = False
         self._end_stream_sent = True
 
     async def __call__(self, body: _SenderBody | FrameBase,
                        status: int = HTTPStatus.OK,
                        headers: HeaderList = []):
-        if self._closed:
-            if self._ended:
-                raise client_gone(_OVER)
-            if self._writer.peer_gone and self._raise_when_gone:
-                raise client_gone(_LOST)
-            return
         # Control-plane: raw frame object (SETTINGS, PING ACK, WINDOW_UPDATE, …)
         if isinstance(body, FrameBase):
+            if self._closed:
+                return self._refuse_send()
             if _DEBUG:
                 logger.debug('HTTP2Sender raw frame: %r', body)
             wire = (body.save(max_frame_size=self.max_frame_size)
@@ -1654,104 +1565,96 @@ class HTTP2Sender(BaseSender):
             await self._write(wire)
             return
 
-        if isinstance(body, dict):
-            if self._writer.warn_dicts:
-                report_dict(body)
-            body = _native_from_asgi(body)
+        if self._turns is None:
+            self._turns = ()
+        else:
+            await self._next_turn()
+        try:
+            if self._closed:
+                return self._refuse_send()
+            if isinstance(body, dict):
+                if self._writer.warn_dicts:
+                    report_dict(body)
+                body = _native_from_asgi(body)
 
-        if isinstance(body, bytes):
-            # RFC 9113 §8.1, as in the dict branch below.
             if self._end_stream_sent:
+                # A frame after END_STREAM is a protocol error (RFC 9113 §8.1).
                 if not self._suppress_body:
                     logger.warning(
-                        'HTTP2Sender: dropping bytes write on stream %d — '
-                        'END_STREAM already sent (ASGI app sent a body after '
-                        'the response was complete)',
+                        'HTTP2Sender: dropping %s on stream %d — END_STREAM already '
+                        'sent (the application sent it after the response was complete)',
+                        body.get('type') if isinstance(body, dict) else type(body).__name__,
                         self._stream_id)
                 return
-            headers = self._stated_fields(status, _as_response_fields(headers))
-            if self._remaining is not None and self._remaining != len(body):
-                self._remaining = None
-                raise ValueError('Content-Length does not match the response body')
-            if self._buffered_status is not None:
-                await self._settle_buffered_head()
-            if self._log_record is not None:
-                self._log_record.status = int(status)
-                self._log_record.response_bytes += len(body)
-            await self._write_response_start_and_body(body, True, status, headers, False)
+            if isinstance(body, NativeResponse):
+                if body._extension is not None and body.push is not None:
+                    if self._push_callback is not None:
+                        await self._push_callback(body, self._stream_id)
+                    else:
+                        logger.warning('push sent but no push handler registered')
+                    return
+                if body._header is not None:
+                    status = (_STATUS_BY_CODE.get(body.status)
+                              or _unregistered_status(body.status))
+                    head = body._header
+                    lengths = head.content_length
+                    if not lengths:
+                        self._remaining = None
+                    elif (len(lengths) == 1 and status not in _LENGTHLESS_STATUSES
+                            and (raw := lengths[0][1]).isdigit()
+                            and (raw[0] != 0x30 or len(raw) == 1)):
+                        # The usual case: one canonical length, kept as written.
+                        self._remaining = (None if self._head_mode or status == 304
+                                           else int(raw))
+                    else:
+                        head = self._stated_fields(status, head)
+                    if self._buffered_status is not None:
+                        await self._settle_buffered_head()
+                    self._buffered_status = status
+                    self._buffered_headers = head
+                    self._expect_trailers = body.expects_trailers
+                    if self._log_record is not None:
+                        self._log_record.status = body.status
+                        self._log_record.mark('start_arm_in')
+                        for hk, hv in head:
+                            if hk == b'content-type':
+                                self._log_record.resp_content_type = hv
+                            elif hk == b'content-encoding':
+                                self._log_record.resp_content_encoding = hv
+                        self._log_record.mark('start_arm_out')
+                held = None
+                if body._body is not None:
+                    held = await self._handle_body_content(
+                        body._body, not body.more_body, body)
+                if body._trailers is not None and not self._end_stream_sent:
+                    await self._handle_trailers(
+                        body._trailers, body.more_trailers, held or b'')
 
-        elif isinstance(body, NativeResponse):
-            if self._end_stream_sent:
-                if not self._suppress_body:
-                    logger.warning(
-                        'HTTP2Sender: dropping NativeResponse on stream %d — '
-                        'END_STREAM already sent (ASGI app sent a response after '
-                        'the response was complete)',
-                        self._stream_id)
-                return
-            if body._extension is not None and body.push is not None:
-                if self._push_callback is not None:
-                    await self._push_callback(body, self._stream_id)
-                else:
-                    logger.warning('push sent but no push handler registered')
-                return
-            if body._header is not None:
-                status = (_STATUS_BY_CODE.get(body.status)
-                          or _unregistered_status(body.status))
-                head = body._header
-                lengths = head.content_length
-                if not lengths:
+            elif isinstance(body, bytes):
+                headers = self._stated_fields(status, _as_response_fields(headers))
+                if self._remaining is not None and self._remaining != len(body):
                     self._remaining = None
-                elif (len(lengths) == 1 and status not in _LENGTHLESS_STATUSES
-                        and (raw := lengths[0][1]).isdigit()
-                        and (raw[0] != 0x30 or len(raw) == 1)):
-                    # The usual case: one canonical length, kept as written.
-                    self._remaining = (None if self._head_mode or status == 304
-                                       else int(raw))
-                else:
-                    head = self._stated_fields(status, head)
+                    raise ValueError('Content-Length does not match the response body')
                 if self._buffered_status is not None:
                     await self._settle_buffered_head()
-                self._buffered_status = status
-                self._buffered_headers = head
-                self._expect_trailers = body.expects_trailers
                 if self._log_record is not None:
-                    self._log_record.status = body.status
-                    self._log_record.mark('start_arm_in')
-                    for hk, hv in head:
-                        if hk == b'content-type':
-                            self._log_record.resp_content_type = hv
-                        elif hk == b'content-encoding':
-                            self._log_record.resp_content_encoding = hv
-                    self._log_record.mark('start_arm_out')
-            if body.body is not None:
-                await self._handle_body_content(
-                    body._body, not body.more_body, body)
-            if body._trailers is not None and not self._end_stream_sent:
-                await self._handle_trailers(
-                    body._trailers, body.more_trailers)
+                    self._log_record.status = int(status)
+                    self._log_record.response_bytes += len(body)
+                head = await self._take_head(status, headers)
+                if head is not None:
+                    await self._write_data(body, True, head)
+                    self._end_stream_sent = True
 
-        elif isinstance(body, dict):
-            event_type = body.get('type', '')
-            if _DEBUG:
-                logger.debug('HTTP2Sender event: %r', event_type)
+            elif isinstance(body, dict):
+                logger.info('HTTP2Sender: unhandled event type %r', body.get('type', ''))
 
-            # RFC 9113 §8.1 — frames after END_STREAM are a protocol error.
-            # Drop the event with a warning rather than writing a frame that
-            # the peer would treat as a stream error.  Application bug to
-            # surface; sender's job is to not make it worse on the wire.
-            if self._end_stream_sent:
-                if not self._suppress_body:
-                    logger.warning(
-                        'HTTP2Sender: dropping %r on stream %d — END_STREAM already '
-                        'sent (ASGI app sent an event after the response was complete)',
-                        event_type, self._stream_id)
-                return
-
-            logger.info('HTTP2Sender: unhandled event type %r', event_type)
-
-        else:
-            raise TypeError(f'HTTP2Sender expected bytes, dict, or FrameBase, got {type(body)!r}')
+            else:
+                raise TypeError(f'HTTP2Sender expected bytes, dict, or FrameBase, got {type(body)!r}')
+        finally:
+            if self._turns:
+                self._pass_turn()
+            else:
+                self._turns = None
 
 
 class WebSocketSender(BaseSender):
@@ -1868,13 +1771,14 @@ class SenderFactory:
               conn_window: 'ConnectionWindow | None' = None,
               initial_window: int | None = None,
               flow_control_timeout: float | None = None,
-              head_mode: bool = False) -> HTTP2Sender:
+              head_mode: bool = False,
+              on_broken: Callable[[int], None] | None = None) -> HTTP2Sender:
         return HTTP2Sender(SenderFactory._ensure_writer(stream_writer),
                            factory, stream_id, push_callback,
                            conn_window=conn_window,
                            initial_window=initial_window,
                            flow_control_timeout=flow_control_timeout,
-                           head_mode=head_mode)
+                           head_mode=head_mode, on_broken=on_broken)
 
     @staticmethod
     def websocket(stream_writer, *, compressor=None) -> WebSocketSender:
