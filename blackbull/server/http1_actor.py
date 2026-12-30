@@ -14,6 +14,7 @@ from typing import NoReturn
 
 from ..actor import Actor, Message
 from ..env import get_settings
+from ..errors import ends_the_task
 from ..event_aggregator import EventAggregator
 from ..connection import Connection
 from ..headers import Headers
@@ -300,7 +301,7 @@ class HTTP1Actor(Actor):
 
                 send = HTTP1Sender(self._writer, drain)
                 if self._request_framing is BODYLESS:
-                    receive = HTTP1Channel(self._reader, self._writer, None)
+                    receive = HTTP1Channel(self._reader, send, None)
                 else:
                     # Reusable: reader, body timeout and deadline are all connection
                     # properties.  ``bind`` re-derives the framing from the new head.
@@ -310,7 +311,7 @@ class HTTP1Actor(Actor):
                             framing=self._request_framing)
                     else:
                         body.bind(conn, self._request_framing)
-                    receive = HTTP1Channel(self._reader, self._writer, body)
+                    receive = HTTP1Channel(self._reader, send, body)
                     # Its head must say whether this body lets the connection go on.
                     send.request_body = receive
 
@@ -324,9 +325,8 @@ class HTTP1Actor(Actor):
                         await asyncio.wait_for(in_own_context(handled), request_timeout)
                     elif (rest := start_in_own_context(handled)) is not None:
                         await rest
-                    # A response with an open body or trailer section has not reached
-                    # its declared wire boundary, so the next request cannot follow it.
-                    ok = send._completed or not send._response_started
+                    # Without a complete response the next request cannot follow.
+                    ok = send.answered
                 except (asyncio.TimeoutError, TimeoutError):
                     log_cap_hit('request_timeout',
                                 requested=request_timeout,
@@ -337,21 +337,23 @@ class HTTP1Actor(Actor):
                     # A chunked body the cancelled handler may have left
                     # mid-decode was still open at its head, which therefore
                     # announced the close; the drain only ends it.
-                    ok = send._completed
+                    ok = send.answered
                     if not ok:
                         logger.warning(
                             '408 Request Timeout — handler on %s %s exceeded '
                             'BB_REQUEST_TIMEOUT=%.1fs; closing connection',
                             conn.method, conn.path, request_timeout)
-                        if not send._started:
+                        if not send.begun:
                             await self._send_error_and_close(
                                 b'408 Request Timeout', HTTPStatus.REQUEST_TIMEOUT)
                 if self._reader.waiting:
                     await self._reader.evict()      # a task the request left behind
-                if not ok:      # unhandled error — close connection
+                if not ok:
                     if receive.verdict is CONNECTION_REUSABLE:
                         self._request = b''
-                    self._reader.peer_sending = self._persistent
+                    # A client refused for its body gets no answer to linger for.
+                    self._reader.peer_sending = self._persistent and (
+                        send.begun or receive.verdict is not CONNECTION_MUST_CLOSE)
                     break
 
                 # A request with a body exits keep-alive through the recipient
@@ -689,17 +691,12 @@ class HTTP1Actor(Actor):
         # Never a wrapper that captures conn: that would be a reference cycle.
         conn._receive = receive
         try:
-            try:
-                await self._app(conn, receive, send)
-            except ClientDisconnected:
-                pass  # an answer found the peer gone: an ordinary close
-            except BaseException as exc:
-                if self._aggregator is not None:
-                    await self._aggregator.on_error(conn, exc)
+            await self._app(conn, receive, send)
+        except BaseException as exc:
+            if ends_the_task(exc):
                 raise
-        except Exception:
-            # Without a complete response the connection ends, as if one had begun.
-            send._response_started = True
+            if self._aggregator is not None:
+                await self._aggregator.on_error(conn, exc)
         finally:
             send.end()
             receive.end()

@@ -206,7 +206,11 @@ class NativeResponse:
                         else None if header is None else _as_response_fields(header))
         self._body = body
         self.more_body = more_body
-        self._trailers = None if trailers is None else _as_response_fields(trailers)
+        if trailers is None:
+            self._trailers = None
+        else:
+            self._trailers = _as_response_fields(trailers)
+            expects_trailers = expects_trailers or header is not None
         self.more_trailers = more_trailers
         self.expects_trailers = expects_trailers
         # Sendfile form: the response body *is* this file, and the sender is
@@ -468,6 +472,39 @@ def report_dict(event):
     """Warn BBD010, at the sink's caller, for a plain dict not yet reported."""
     if type(event) is dict:
         _warn_deprecated('BBD010', stacklevel=3)
+
+
+class ASGISend:
+    """An external ASGI host's HTTP ``send``: it takes native messages, and
+    tells how far the response has come.  A dict passes through and warns (BBD010)."""
+
+    __slots__ = ('_send', '_trailers', 'begun', 'answered')
+
+    def __init__(self, host_send) -> None:
+        self._send = host_send
+        self._trailers = False
+        #: The final head was sent; the whole response was.
+        self.begun = self.answered = False
+
+    async def __call__(self, event):
+        if isinstance(event, NativeResponse):
+            for message in event.to_asgi():
+                await self._send(message)
+        else:
+            report_dict(event)
+            await self._send(event)
+            event = _native_from_asgi(event)
+            if not isinstance(event, NativeResponse):
+                return
+        extension = event._extension
+        if event._header is not None and event.status >= 200 and (
+                extension is None or type(extension) is str):       # no push
+            self.begun = True
+            self._trailers = event.expects_trailers
+        if event._trailers is not None:
+            self.answered = not event.more_trailers
+        elif event._body is not None or type(extension) is str:
+            self.answered = self.begun and not event.more_body and not self._trailers
 
 
 def asgi_send_boundary(inner_send, *, warn_dicts: bool = False,

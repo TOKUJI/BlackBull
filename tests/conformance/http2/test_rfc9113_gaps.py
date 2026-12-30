@@ -28,6 +28,7 @@ from blackbull.protocol.frame_types import (
     HeaderFrameFlags, DataFrameFlags, SettingFrameFlags,
 )
 from tests.conformance.http2._harness import (
+    answering_app,
     _make_h2_frame, _make_headers_frame, _BufferReader,
     h2_connect, h2_terminal,
 )
@@ -36,7 +37,7 @@ from tests.harness import served
 
 def _make_h2_actor(app=None):
     if app is None:
-        app = AsyncMock()
+        app = answering_app()
     writer = MagicMock()
     writer.drain = AsyncMock()
     writer.close = MagicMock()

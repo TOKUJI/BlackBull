@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 
 from ..actor import Actor, Message
 from ..env import get_settings
+from ..errors import ends_the_task
 from ..event_aggregator import EventAggregator
 from ..request import ClientDisconnected
 from .cap_log import _LazyCapHitCounter
@@ -22,7 +23,7 @@ _PEER_GONE = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
               ClientDisconnected)
 
 
-def _peer_gone(exc: Exception) -> bool:
+def _peer_gone(exc: BaseException) -> bool:
     """Whether *exc*, or every exception in its group, is in ``_PEER_GONE``."""
     if isinstance(exc, ExceptionGroup):
         return exc.split(_PEER_GONE)[1] is None
@@ -100,17 +101,19 @@ class ConnectionActor(Actor):
                     self._peername, protocol=self._served_protocol)
             try:
                 await self._dispatch()
-            except Exception as exc:
+            except BaseException as exc:
+                if ends_the_task(exc):
+                    raise
                 # One error path for every protocol: a handler or actor that
                 # raises is isolated here.  A peer that went away is not a
                 # server fault: one DEBUG line, no traceback.
-                if _peer_gone(exc):
+                if _peer_gone(exc) and (self._writer.peer_gone or self._writer.peer_is_gone()):
                     logger.debug('connection from %r ended by peer: %r',
                                  self._peername, exc)
                 else:
-                    logger.exception('connection from %r failed', self._peername)
-                if self._aggregator is not None:
-                    await self._aggregator.on_error({}, exc)
+                    logger.error('connection from %r failed', self._peername, exc_info=exc)
+                    if self._aggregator is not None:
+                        await self._aggregator.on_error({}, exc)
             finally:
                 # One summary record per suppressed cap before the
                 # transport goes away.

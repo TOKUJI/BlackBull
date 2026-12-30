@@ -12,6 +12,8 @@ import binascii
 import logging
 
 from ..connection import Connection
+from ..errors import ends_the_task
+from ..event_aggregator import report_failure, told_by_client
 from ..protocol.field_grammar import list_members, media_type
 from ..native import NativeResponse, raw_receive
 from ..request import stream_body, ClientDisconnected
@@ -549,14 +551,8 @@ async def _serve_unary(handler, request, context, send, content_type,
         await _finish_stream_error(
             send, context, exc.status, exc.details, content_type)
         return
-    except ClientDisconnected:
-        raise
-    except Exception as exc:  # noqa: BLE001 — handler isolation
-        # Handler errors are INTERNAL; task cancellation propagates.
-        _check_deadline(context)
-        logger.exception('gRPC unary handler raised')
-        await _finish_stream_error(
-            send, context, GrpcStatus.INTERNAL, str(exc), content_type)
+    except BaseException as exc:  # noqa: BLE001 — handler isolation
+        await _fail_call(send, context, exc, content_type)
         return
 
     body = (_frame_compressed_response(response) if response_encoding is not None
@@ -682,15 +678,8 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
         await _finish_stream_error(
             send, context, exc.status, exc.details, content_type)
         return
-    except ClientDisconnected:
-        raise
-    except Exception as exc:  # noqa: BLE001 — handler isolation
-        # Preserve messages already yielded before a handler failure.
-        _check_deadline(context)
-        await _flush()
-        logger.exception('gRPC server-streaming handler raised')
-        await _finish_stream_error(
-            send, context, GrpcStatus.INTERNAL, str(exc), content_type)
+    except BaseException as exc:  # noqa: BLE001 — handler isolation
+        await _fail_call(send, context, exc, content_type, _flush)
         return
     finally:
         # Expiry discards buffered messages; cleanup must preserve the reported status.
@@ -713,6 +702,20 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
         body=bytes(buf) or None, more_body=True,
         trailers=_status_trailers(context.code, context.details,
                                   context._trailing)))
+
+
+async def _fail_call(send, context: GrpcContext, exc: BaseException,
+                     content_type: bytes, flush=None) -> None:
+    """Report *exc*, being handled, as INTERNAL behind the messages already
+    yielded, which *flush* sends; what ends the call itself propagates."""
+    if ends_the_task(exc) or told_by_client(context.conn, exc):
+        raise
+    _check_deadline(context)
+    if flush is not None:
+        await flush()
+    await report_failure(None, context.conn, exc, logger)
+    await _finish_stream_error(
+        send, context, GrpcStatus.INTERNAL, str(exc), content_type)
 
 
 async def _finish_stream_error(send, context: GrpcContext, status: GrpcStatus,

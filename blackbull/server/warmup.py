@@ -8,6 +8,7 @@ import gc
 import logging
 import time
 from ..env import get_settings
+from ..errors import ends_the_task
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,9 @@ async def _run_hooks(app, ssl_context, hooks) -> None:
     for hook in hooks:
         try:
             await hook(app)
-        except Exception:
+        except BaseException as exc:
+            if ends_the_task(exc):
+                raise
             logger.warning('warm-up hook %s failed (skipping)', _name(hook),
                            exc_info=True)
     # Built-in transport warm-up: prime the TLS handshake path.  Protocol-

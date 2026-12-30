@@ -5,9 +5,49 @@ See docs/guide/events.md for the public contract.
 """
 import logging
 
+from blackbull.errors import ends_the_task
 from blackbull.event import Event, EventDispatcher
+from blackbull.request import ClientDisconnected
 
 logger = logging.getLogger(__name__)
+
+
+def client_given_up(conn) -> bool:
+    """Whether the client of *conn* left or was given up, so that no answer reaches it."""
+    return conn.disconnected or getattr(conn._receive, 'given_up', False) is True
+
+
+def told_by_client(conn, exc: BaseException) -> bool:
+    """Whether *exc* only says that the client of *conn* was given up, or that
+    an answer for an earlier failure found its response cut.
+    The same types also come from another connection, such as an upstream."""
+    if exc is getattr(conn._receive, 'broken', None):
+        return 'error_status' in conn.state or client_given_up(conn)
+    return isinstance(exc, (ClientDisconnected, ConnectionError)) and client_given_up(conn)
+
+
+async def report_failure(dispatcher: EventDispatcher | None, conn, exc: BaseException,
+                         log: logging.Logger = logger) -> None:
+    """Log a failure of the application with its traceback and fire ``error``,
+    once however many layers *exc* passes through."""
+    if conn.state.get('error_exception') is exc:
+        return
+    conn.state['error_exception'] = exc
+    log.error('%s %s failed', conn.method, conn.path, exc_info=exc)
+    await emit_error(dispatcher, conn, exc)
+
+
+async def emit_error(dispatcher: EventDispatcher | None, conn, exc: BaseException) -> None:
+    """Fire ``error``; *conn* is ``{}`` for a failure outside any request."""
+    if dispatcher is None or not dispatcher.has_listeners('error'):
+        return
+    try:
+        await dispatcher.emit(Event('error', {'conn': conn, 'exception': exc}))
+    except BaseException as failure:
+        if ends_the_task(failure):
+            raise
+        logger.error('Error interceptor failed while reporting %s', type(exc).__name__,
+                     exc_info=failure)
 
 
 def request_received_event(conn) -> Event:
@@ -114,14 +154,14 @@ class EventAggregator:
             await self._dispatcher.emit(Event(name, detail))
 
     async def on_error(self, conn, exception: BaseException) -> None:
-        """Fire ``error``; *conn* is ``{}`` for a failure outside any request."""
-        try:
-            await self._emit_if_listened('error', {'conn': conn, 'exception': exception})
-        except Exception:
-            if isinstance(exception, Exception):
-                raise
-            # The actor must still propagate cancellation or process exit.
-            logger.exception("Error interceptor failed while reporting %s", type(exception).__name__)
+        """Report what no application layer handled; *conn* is ``{}`` for a
+        failure outside any request, which its caller logs."""
+        if not conn:
+            await emit_error(self._dispatcher, conn, exception)
+        else:
+            if not told_by_client(conn, exception):
+                await report_failure(self._dispatcher, conn, exception)
+            conn.state.pop('error_exception', None)
 
     async def on_connection_accepted(self, peername, protocol: str = 'http') -> None:
         """Fire ``connection_accepted``; *protocol* is 'http' on the shared HTTP

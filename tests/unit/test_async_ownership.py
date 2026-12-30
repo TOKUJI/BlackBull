@@ -241,10 +241,11 @@ async def test_shutdown_failure_still_drains_observers(failure):
     async def fail(event):
         raise error
 
-    with pytest.raises(RuntimeError if failure is ValueError else failure) as caught:
+    with pytest.raises(RuntimeError) as caught:
         async with LifespanManager(app):
             await started.wait()
-    assert (caught.value.__cause__ if failure is ValueError else caught.value) is error
+    cause = caught.value.__cause__
+    assert error in (cause, cause.__cause__)
     assert stopped.is_set()
 
 

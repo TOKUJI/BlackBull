@@ -10,7 +10,9 @@ from http import HTTPStatus
 from .asgi import _ASGIAppAdapter
 from .connection import Connection, disconnected
 from .event import EventDispatcher, EventHooks
-from .event_aggregator import emit_scope_end, handler_event, request_received_event
+from .errors import ends_the_task
+from .event_aggregator import (emit_scope_end, handler_event, report_failure,
+                               request_received_event, told_by_client)
 from .headers import _as_response_fields
 from .native import NativeResponse, NativeWSMessage, _native_from_asgi, raw_receive
 from .request import ClientDisconnected
@@ -164,7 +166,7 @@ class _Exchange:
         raise RuntimeError(f'unexpected ASGI message {kind!r} at this point '
                            'of the response')
 
-    async def run(self, call):
+    async def run(self, call, dispatcher):
         """Supervise the app until its response completes.
 
         Returns the exception answered for.  One raised after the response
@@ -173,16 +175,18 @@ class _Exchange:
         """
         try:
             await call()
-        except SendAfterDisconnect:
-            return None
-        except Exception as exc:
-            if self._gone:
+        except BaseException as exc:
+            if ends_the_task(exc):
+                raise
+            if told_by_client(self.conn, exc) or self._gone and isinstance(exc, SendAfterDisconnect):
                 return None
             if isinstance(exc, _RequestBodyError):
                 status = exc.status
             else:
                 status = HTTPStatus.INTERNAL_SERVER_ERROR
-                logger.error('Exception in ASGI application', exc_info=exc)
+                await report_failure(dispatcher, self.conn, exc, logger)
+            if self._gone:
+                return exc
             if self._state == _START:
                 await self._error_response(status)
                 return exc
@@ -198,11 +202,14 @@ class _Exchange:
                 self._settle()
         if self._gone or self._state in (_DONE, _REFUSED):
             return None
+        exc = RuntimeError('the ASGI application returned without '
+                           + ('starting a response' if self._state == _START
+                              else 'completing the response'))
+        await report_failure(dispatcher, self.conn, exc, logger)
         if self._state == _START:
-            logger.error('ASGI application returned without starting a response')
             await self._error_response(HTTPStatus.INTERNAL_SERVER_ERROR)
             return None
-        raise RuntimeError('ASGI application returned without completing the response')
+        raise exc
 
     async def _error_response(self, status: HTTPStatus):
         self._state = _DONE
@@ -344,12 +351,13 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
             exchange.scope['state'] = self._lifespan_state.copy()
             try:
                 exc = await exchange.run(
-                    lambda: self.app(exchange.scope, exchange.receive, exchange.send))
-            except Exception as exc:
-                conn.state['error_exception'] = exc
+                    lambda: self.app(exchange.scope, exchange.receive, exchange.send),
+                    self._mount_owner._dispatcher)
+            except BaseException as exc:
+                if ends_the_task(exc):
+                    raise
                 raise _HandledResponseError(exc, abort=True) from exc
             if exc is not None:
-                conn.state['error_exception'] = exc
                 raise _HandledResponseError(exc) from exc
         return mounted
 
@@ -460,7 +468,7 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
 
         exc = None
         try:
-            exc = await exchange.run(call)
+            exc = await exchange.run(call, dispatcher)
         except BaseException as e:
             exc = e
             raise

@@ -122,7 +122,7 @@ class Stop(BaseException):
 
 @pytest.mark.parametrize('client_type', [HTTP1Client, HTTP2Client], ids=['h1', 'h2'])
 @pytest.mark.parametrize('raised', [RuntimeError, Stop])
-async def test_an_exception_escaping_the_app_is_an_error_event(client_type, raised):
+async def test_a_failing_middleware_is_answered_and_an_error_event(client_type, raised):
     app, _ = _app()
     errors = []
 
@@ -135,8 +135,7 @@ async def test_an_exception_escaping_the_app_is_an_error_event(client_type, rais
 
     app.use(boom)
     async with served(app) as s, client_type('127.0.0.1', s.server.port) as client:
-        with pytest.raises((Closed, StreamReset)):
-            await client.request('GET', '/hello')
+        assert (await client.request('GET', '/hello')).status == 500
         await asyncio.sleep(SETTLE)
     [d] = errors
     assert _conn(d).path == '/hello' and isinstance(d['exception'], raised)
@@ -289,8 +288,10 @@ async def test_a_lone_disconnect_listener_is_told():
 async def test_reading_past_the_body_is_not_a_disconnect():
     async def past(conn, receive, send):
         await receive()
-        assert (await receive())['type'] == 'http.disconnect'
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(receive(), 0.1)
         await send(Response(b'ok'))
+        assert (await receive())['type'] == 'http.disconnect'
 
     app, seen = _app(**{'/past': past})
     await _http(app, _get(b'/past', method=b'POST', body=b'abc'))

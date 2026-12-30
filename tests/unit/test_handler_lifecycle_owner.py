@@ -77,8 +77,7 @@ async def test_a_route_failure_is_logged_before_after_handler_can_raise(caplog):
     with caplog.at_level('ERROR', logger='blackbull.app'), \
             pytest.raises(RuntimeError, match='interceptor'):
         await get(app, '/')
-    assert any('ValueError: route failure' in r.getMessage()
-               for r in caplog.records)
+    assert 'ValueError: route failure' in caplog.text
 
 
 async def test_enabling_grpc_again_replaces_the_registry():

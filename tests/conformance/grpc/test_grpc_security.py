@@ -446,24 +446,18 @@ class TestHandlerIsolation:
         assert trailers[b'grpc-status'] == str(int(GrpcStatus.INTERNAL)).encode()
 
     @pytest.mark.asyncio
-    async def test_non_exception_baseexception_propagates(self):
-        """A non-``Exception`` throwable (a raw ``BaseException``, and by the
-        same rule ``CancelledError`` / ``KeyboardInterrupt`` / ``SystemExit`` /
-        ``GeneratorExit``) is *not* masked into a gRPC status: it propagates so
-        task cancellation and interpreter shutdown are honoured.  Each call runs
-        in its own stream task, so this unwinds only that stream — it does not
-        crash the bridge."""
+    async def test_ctrl_c_propagates(self):
+        """``KeyboardInterrupt`` is not masked into a gRPC status: it stops the server."""
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/BaseBoom')
         async def base_boom(request, context):
-            raise BaseException('catastrophic')
+            raise KeyboardInterrupt
 
         events, send = _collector()
-        with pytest.raises(BaseException, match='catastrophic'):
+        with pytest.raises(KeyboardInterrupt):
             await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/BaseBoom')),
                              _receive_with(encode_message(b'')), send)
-        # No status was emitted — the throwable was propagated, not reported.
         assert not any(e['type'] == 'http.response.trailers' for e in events)
 
     @pytest.mark.asyncio

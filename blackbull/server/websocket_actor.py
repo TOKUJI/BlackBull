@@ -7,7 +7,8 @@ from functools import partial
 from ..actor import Actor, Message
 from ..native import NativeResponse, NativeWSMessage, report_dict, warns_app_dicts
 from ..connection import Connection
-from ..event_aggregator import EventAggregator
+from ..errors import ends_the_task
+from ..event_aggregator import EventAggregator, told_by_client
 from ..asgi import (ASGIEvent, WebSocketAcceptEvent, WebSocketCloseEvent,
                     WebSocketSendEvent)
 from ..env import get_settings
@@ -208,14 +209,16 @@ class WebSocketActor(Actor):
                 await self._app(self._conn, self._ws_receive, app_send)
                 if self.denial_status is not None and not self._denied:
                     raise RuntimeError('WebSocket application left the HTTP denial incomplete')
-            except ClientDisconnected:
-                return
-            except asyncio.CancelledError:
-                if not self._overdue or self._task.uncancel():
-                    raise
-                status = 408
-            except Exception as exc:
-                await self._aggregator.on_error(self._conn, exc)
+            except BaseException as exc:
+                if ends_the_task(exc):
+                    if (not self._overdue or not isinstance(exc, asyncio.CancelledError)
+                            or self._task.uncancel()):
+                        raise
+                    status = 408
+                else:
+                    await self._aggregator.on_error(self._conn, exc)
+                    if told_by_client(self._conn, exc):
+                        return
             finally:
                 self._task = None
             if not self._accepted:

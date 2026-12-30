@@ -80,7 +80,15 @@ join finishes or times out; cancellation of that join must not discard it.
 
 Isolate application and stream failures from sibling streams. Connection
 framing or HPACK failures terminate the connection; peer GOAWAY permits
-accepted response work to drain. Read `blackbull/event_aggregator.py` and
+accepted response work to drain.
+
+Judge a failure by facts, not by its type: another connection's loss raises the
+same exceptions as the client's. `ends_the_task` tells the task's own
+cancellation from an awaited task's, and `told_by_client` a client that was
+given up. Everything else goes through `report_failure`, which logs it and fires
+`error` once, and is answered with a 500 or, once the final head has been sent,
+by cutting the response: a server actor closes or resets whatever its sender has
+not `answered`. Read `blackbull/event_aggregator.py` and
 `app.py`; public contracts are in [Events](../guide/events.md).
 
 ## Read-path invariant
@@ -212,7 +220,8 @@ Decide at the response head, not after the response: a close decided later
 may meet the client's next request. A head whose request body the drain
 cannot settle (more than its budget left, an unfinished chunked body, a
 refused one) says `Connection: close`. After a complete response, a handler
-error or `BB_REQUEST_TIMEOUT` leaves the connection as a normal return would.
+error or `BB_REQUEST_TIMEOUT` leaves the connection as a normal return would;
+after an incomplete one the connection always closes.
 
 A WebSocket upgrade leaves the request loop and cannot rely on its drain.
 Refuse handshakes declaring content before switching; `Content-Length: 0`

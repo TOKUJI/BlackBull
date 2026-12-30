@@ -228,38 +228,31 @@ class TestNativeResponsePath:
         assert s._end_stream_sent is True
 
     async def test_single_object_nonterminal_body_trailers_no_expect_flag(self):
-        # Same object WITHOUT ``expects_trailers``: the trailers-coalescing
-        # fast path does not apply, so the body writes immediately (HEADERS +
-        # DATA, no END_STREAM) and the trailers write a standalone trailing
-        # HEADERS — still wire-correct H2 trailers, just two writes.
         s, w, f, mock = _make_sender()
         await s(NativeResponse(status=200,
                                header=[(b'content-type', b'text/plain')],
                                body=b'Hi', more_body=True,
                                trailers=[(b'x-t', b'v')]))
-        assert mock.write.call_count == 2
+        assert mock.write.call_count == 1
         frames = _collect_frames(w, f)
         assert len(frames) == 3
         assert not frames[1].end_stream
         assert frames[2].end_stream
         assert s._end_stream_sent is True
 
-    async def test_single_object_terminal_body_trailers_drop(self):
-        # Review-M1-style guard on H2: one object with header + terminal body
-        # + trailers must not write frames after END_STREAM (RFC 9113 §8.1).
+    async def test_single_object_terminal_body_keeps_its_trailers(self):
         s, w, f, _ = _make_sender()
         await s(NativeResponse(status=200,
                                header=[(b'content-type', b'text/plain')],
                                body=b'Hi',
                                trailers=[(b'x-t', b'v')]))
         frames = _collect_frames(w, f)
-        assert len(frames) == 2, f'expected HEADERS + DATA only; got {len(frames)}'
-        assert frames[1].end_stream
+        assert [frame.end_stream for frame in frames] == [False, False, True]
         assert s._end_stream_sent is True
 
     async def test_completed_drops_later_sends(self):
         s, w, f, _ = _make_sender()
-        await s(NativeResponse(status=200, body=b'Hi'))
+        await s(NativeResponse(status=200, header=[], body=b'Hi'))
         before = bytes(w)
         await s(NativeResponse(body=b'second'))
         assert bytes(w) == before, 'later sends after END_STREAM must be dropped'

@@ -225,17 +225,20 @@ def _record_frame(result, frame) -> None:
 
 
 class _RequestSender(HTTP2Sender):
-    __slots__ = ('headers_sent',)
+    __slots__ = ()
 
     async def send_headers(self, frame: FrameBase) -> None:
-        self.headers_sent = False
         try:
             await self(frame)
         except asyncio.CancelledError:
             # The first suspension is after the transport accepts the frame.
-            self.headers_sent = True
+            self._head_sent()
             raise
-        self.headers_sent = True
+        self._head_sent()
+
+    def _head_sent(self) -> None:
+        self._final_head = True
+        self._suppress_body = False
 
 
 class HTTP2Client(HTTP2Connection):
@@ -550,7 +553,7 @@ class HTTP2Client(HTTP2Connection):
             # a dict that grows once per failed send.  Anything the peer
             # still sends on it is ignored as after our own reset (§5.1).
             if (self._drop_pending(stream_id, via_rst=True) is not None
-                    and sender is not None and sender.headers_sent):
+                    and sender is not None and sender.begun):
                 self._cancel_stream(stream_id)
             raise
         finally:

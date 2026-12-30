@@ -31,6 +31,7 @@ from blackbull.client import HTTP2Client
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.recipient import (WebSocketRecipient)
 from blackbull.server.sender import AsyncioWriter
+from tests.conformance.http2._harness import answering_app
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,10 +78,7 @@ async def _drive(frames: list[bytes], app=None):
     """Run an actor over *frames*; return (actor, sent frames)."""
     writer = _Writer()
 
-    async def _app(*a, **kw):
-        pass
-
-    actor = HTTP2Actor(None, AsyncioWriter(writer), app or _app, aggregator=None)
+    actor = HTTP2Actor(None, AsyncioWriter(writer), app or answering_app(), aggregator=None)
     queue = list(frames)
     sent: list = []
     real_send = actor.send_frame
@@ -131,6 +129,7 @@ async def _working(scope, receive, send):
 
 async def _finishing(scope, receive, send):
     await asyncio.sleep(0.2)
+    await answering_app()(scope, receive, send)
 
 
 def _goaway_codes(sent) -> list[int]:

@@ -21,6 +21,7 @@ Two layers of coverage:
   API does not expose.  Kept for internal error-routing coverage.
 """
 
+import contextlib
 import pytest
 from http import HTTPStatus, HTTPMethod
 
@@ -670,7 +671,9 @@ async def test_status_handler_preserves_normal_and_started_response(boundary, la
         'headers': [], 'state': {},
     }
     if late_error:
-        with pytest.raises(RuntimeError, match='response already started'):
+        # Only an ASGI host's send tells that the response is already whole.
+        with (pytest.raises(RuntimeError, match='response already started')
+              if boundary == 'native' else contextlib.nullcontext()):
             await app(conn, None, send)
         assert len(selected) == 1
         assert isinstance(selected[0], ValueError)

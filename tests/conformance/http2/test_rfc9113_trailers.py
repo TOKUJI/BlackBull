@@ -27,6 +27,7 @@ writer — the same pattern as ``test_server_response.py`` — so no
 live sockets are needed.
 """
 
+import contextlib
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -78,7 +79,7 @@ def _decode_h2_headers(payload: bytes, factory: FrameFactory) -> list[tuple[str,
             for k, v in factory.decoder.decode(payload)]
 
 
-def _make_sender() -> tuple[HTTP2Sender, bytearray, FrameFactory]:
+def _make_sender(*, head_sent: bool = True) -> tuple[HTTP2Sender, bytearray, FrameFactory]:
     """Create an ``HTTP2Sender`` with a bytes-capturing fake writer.
 
     Returns ``(sender, written_buffer, factory)``.
@@ -89,6 +90,10 @@ def _make_sender() -> tuple[HTTP2Sender, bytearray, FrameFactory]:
     mock_writer.drain = AsyncMock()
     factory = FrameFactory()
     sender = HTTP2Sender(AsyncioWriter(mock_writer), factory, stream_id=1)
+    if head_sent:
+        with contextlib.suppress(StopIteration):        # the writer never suspends
+            sender.send_response_headers(200, []).send(None)
+        written.clear()
     return sender, written, factory
 
 
@@ -259,7 +264,7 @@ class TestH2TrailersAfterBody:
     async def test_body_then_trailers_produces_data_then_headers(self):
         """Full three-event sequence must produce DATA (no END_STREAM)
         followed by HEADERS (END_STREAM)."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = _make_sender(head_sent=False)
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -276,7 +281,7 @@ class TestH2TrailersAfterBody:
         """When ``more_body: True`` is passed on the body event, the
         preceding DATA frame must NOT carry END_STREAM — otherwise the
         peer would close the stream before reading trailers."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = _make_sender(head_sent=False)
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -292,7 +297,7 @@ class TestH2TrailersAfterBody:
     async def test_trailers_after_data_frames_end_stream(self):
         """The trailers HEADERS frame must be the LAST frame in the
         sequence and carry END_STREAM."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = _make_sender(head_sent=False)
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -370,7 +375,7 @@ class TestH2TrailersOnlyResponse:
         """``http.response.start`` → ``http.response.trailers`` without
         an intervening body event must emit HEADERS (start) + HEADERS
         (trailers, END_STREAM)."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = _make_sender(head_sent=False)
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
@@ -401,7 +406,7 @@ class TestH2TrailersSenderContract:
     async def test_body_without_trailers_closes_stream_normally(self):
         """``more_body: False`` on the last DATA frame must set END_STREAM
         — the normal (non-trailers) path still works."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = _make_sender(head_sent=False)
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'done', 'more_body': False})

@@ -468,6 +468,11 @@ class BaseSender(ABC):
         #: One of this sender's writes found the peer gone.
         self._peer_lost = False
 
+    @property
+    def transport_gone(self) -> bool:
+        """A write on this connection found its transport closed, by either side."""
+        return self._writer.peer_gone
+
     async def _settle_buffered_head(self) -> None:
         """Flush an interim head or replace an unsent final head."""
         status, headers = self._buffered_status, self._buffered_headers
@@ -549,6 +554,10 @@ class BaseSender(ABC):
             await self._guarded_write(self._writer.writelines, parts)
 
 
+#: What a sender's ``_suppress_body`` is until a head has been sent.
+_NO_HEAD = 'the response body was sent before its head, NativeResponse(status=..., header=[...])'
+
+
 class HTTP1Sender(BaseSender):
     """Translates content or ASGI HTTP send events into HTTP/1.1 wire-format bytes.
 
@@ -572,8 +581,8 @@ class HTTP1Sender(BaseSender):
         '_expect_trailers', '_head_mode', '_log_record', '_started',
         '_completed', '_trailers_started', '_content_length',
         '_body_bytes', '_suppress_body', '_informational',
-        '_response_started', '_poisoned', 'request_body', 'close_announced',
-        '_drain',
+        '_poisoned', 'request_body', 'close_announced',
+        '_drain', '_on_answered',
     )
     _raise_when_gone = True
 
@@ -598,12 +607,8 @@ class HTTP1Sender(BaseSender):
         self._trailers_started: bool = False
         self._content_length: int | None = None
         self._body_bytes: int = 0
-        self._suppress_body: bool = False
+        self._suppress_body: bool | str = _NO_HEAD
         self._informational: bool = False
-        # Tracks application response activity independently of ``_started``.
-        # The latter means final headers reached the wire and is intentionally
-        # false for buffered starts and informational responses.
-        self._response_started: bool = False
         self._poisoned: bool = False
         # RFC 9110 §9.3.2 — when the request was HEAD, the response must
         # have the same headers (including Content-Length) as a GET would
@@ -618,6 +623,21 @@ class HTTP1Sender(BaseSender):
         #: The final head last written said ``connection: close``; the
         #: connection then ends with that response, so no later request sees it.
         self.close_announced = False
+        self._on_answered: Callable[[], None] | None = None
+
+    def when_answered(self, callback: Callable[[], None]) -> None:
+        """Call *callback* once the whole response has been sent."""
+        self._on_answered = callback
+
+    @property
+    def begun(self) -> bool:
+        """The final head has been sent."""
+        return self._started
+
+    @property
+    def answered(self) -> bool:
+        """The whole response has been sent."""
+        return self._completed
 
     async def __call__(self, body: _SenderBody,
                        status: int = HTTPStatus.OK,
@@ -653,7 +673,6 @@ class HTTP1Sender(BaseSender):
 
         match body:
             case bytes():
-                self._response_started = True
                 h = _as_response_fields(headers)
                 if self._buffered_status is not None:
                     await self._settle_buffered_head()
@@ -668,7 +687,6 @@ class HTTP1Sender(BaseSender):
             case NativeResponse():
                 if body._header is not None:
                     head = body._header
-                    self._response_started = True
                     if self._buffered_status is not None:
                         await self._settle_buffered_head()
                     self._buffered_status = (_STATUS_BY_CODE.get(body.status)
@@ -690,20 +708,21 @@ class HTTP1Sender(BaseSender):
                 if body._extension is not None:
                     if await self._pathsend(body.file_path):
                         self._completed = True
-                    return
-                if body.body is not None:
-                    self._response_started = True
-                    await self._handle_body_content(body._body, body.more_body)
-                if body._trailers is not None and not self._completed:
-                    self._response_started = True
-                    await self._handle_trailers(
-                        body._trailers, body.more_trailers)
+                else:
+                    if body.body is not None:
+                        await self._handle_body_content(body._body, body.more_body)
+                    if body._trailers is not None and not self._completed:
+                        await self._handle_trailers(
+                            body._trailers, body.more_trailers)
 
             case {'type': str() as event_type}:
                 logger.warning('HTTP1Sender: unknown event type %r', event_type)
 
             case _:
                 raise TypeError(f'HTTP1Sender expected bytes or dict, got {type(body)!r}')
+
+        if self._on_answered is not None and self._completed:
+            self._on_answered()
 
     async def _handle_body_content(self, content: bytes, more_body: bool) -> None:
         """Write one body chunk — shared by the dict and native paths."""
@@ -730,6 +749,8 @@ class HTTP1Sender(BaseSender):
                     await self._write(b'0\r\n\r\n')
             elif content and not self._suppress_body:
                 await self._write(content)
+            elif self._suppress_body is _NO_HEAD:
+                raise RuntimeError(_NO_HEAD)
         if self._log_record is not None and content:
             self._log_record.response_bytes += len(content)
         if self._suppress_body:
@@ -1015,6 +1036,8 @@ class FlowControlStalled(Exception):
     cancelled it.  The stream was reset with ``CANCEL``.
     """
 
+    by_client = False
+
 
 class ConnectionWindow:
     """Connection send credit shared by every stream (RFC 9113 §6.9.1).
@@ -1023,10 +1046,12 @@ class ConnectionWindow:
     the actor wakes blocked senders on connection WINDOW_UPDATE.
     """
 
-    __slots__ = ('size', 'ended')
+    __slots__ = ('size', 'ended', 'on_answered')
 
     def __init__(self, size: int = DEFAULT_INITIAL_WINDOW_SIZE) -> None:
         self.size = size
+        #: By stream, what waits for the end of its response.
+        self.on_answered: dict[int, Callable[[], None]] = {}
         #: No WINDOW_UPDATE comes any more: only a write that needs one ends.
         self.ended = False
 
@@ -1081,7 +1106,7 @@ class HTTP2Sender(BaseSender):
                  on_broken: Callable[[int], None] | None = None):
         super().__init__(writer)
         self._head_mode = head_mode
-        self._suppress_body = False
+        self._suppress_body: bool | str = _NO_HEAD
         # Content still owed to the stated length; None when none is stated.
         self._remaining: int | None = None
         # RFC 9113 §8.1 allows no second final head.
@@ -1179,15 +1204,22 @@ class HTTP2Sender(BaseSender):
             self.retire_stream()
         raise ValueError(f'response body {problem} Content-Length')
 
+    def when_answered(self, callback: Callable[[], None] | None) -> None:
+        """As [`HTTP1Sender.when_answered`][]; ``None`` stops."""
+        if callback is None:
+            self._conn_window.on_answered.pop(self._stream_id, None)
+        else:
+            self._conn_window.on_answered[self._stream_id] = callback
+
+    @property
+    def begun(self) -> bool:
+        """The final head has been sent."""
+        return self._final_head
+
     @property
     def answered(self) -> bool:
         """The response has ended and none of its writes found the peer gone."""
         return self._end_stream_sent and not self._peer_lost
-
-    @property
-    def transport_gone(self) -> bool:
-        """A write on this connection found its transport closed, by either side."""
-        return self._writer.peer_gone
 
     @property
     def lost(self) -> bool:
@@ -1244,35 +1276,33 @@ class HTTP2Sender(BaseSender):
         if self._writer.peer_gone and self._raise_when_gone:
             raise client_gone(_LOST)
 
-    def _break(self, reason: str) -> FlowControlStalled:
+    def _break(self, reason: str, *, by_client: bool = False) -> FlowControlStalled:
         """End the stream behind a send that stopped part-way."""
         self._closed = True
         self._broken = FlowControlStalled(f'stream {self._stream_id}: {reason}')
+        self._broken.by_client = by_client
         if self._on_broken is not None:
             self._on_broken(self._stream_id)
         return self._broken
 
-    async def _refuse_second_head(self) -> bool:
+    async def _refuse_second_head(self) -> None:
         """Reset a stream whose final head already left (RFC 9113 §8.1); the
         second is dropped, as HTTP/1.1 drops it.
         """
         await self._write(self._factory.rst_stream(
             self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
         self.retire_stream()
-        return True
 
     async def _take_head(self, status: int, headers: HeaderList | None) -> bytes | None:
         """Encode a head for the write that brings its content.
 
         ``None`` when there is nothing to add: a head that promises no content
-        has been written, a second final head refused, or the stream has ended.
+        has been written, or the stream has ended.
         """
         if self._closed:        # encoding would advance the connection's HPACK table
             return None
         forbidden = self._head_mode or status in NO_CONTENT_GENERATED_STATUSES
         informational = forbidden and is_informational(status)
-        if self._final_head and not informational and await self._refuse_second_head():
-            return None
         self._suppress_body = forbidden
         head = build_response_headers(
             self._factory.encoder, self._stream_id, status, headers or [],
@@ -1286,8 +1316,14 @@ class HTTP2Sender(BaseSender):
         # or trailer section".  The head ends it.
         await self._write(head)
         if not informational:
-            self._end_stream_sent = True
+            self._end_stream()
         return None
+
+    def _end_stream(self) -> None:
+        self._end_stream_sent = True
+        waiting = self._conn_window.on_answered
+        if waiting and (callback := waiting.pop(self._stream_id, None)) is not None:
+            callback()
 
     async def _send_interim(self, status: int,
                             headers: list[tuple[bytes, bytes]],
@@ -1314,6 +1350,7 @@ class HTTP2Sender(BaseSender):
             end_stream=False, max_frame_size=self.max_frame_size))
         if not is_informational(status):
             self._final_head = True
+            self._suppress_body = False
 
     async def _write_data(self, body: bytes, end_stream: bool, head: bytes = b'') -> None:
         """Send *body* as DATA frames behind *head*, within the credit there is
@@ -1331,7 +1368,8 @@ class HTTP2Sender(BaseSender):
             if total:
                 await self._write_flow_controlled((frame, body), total)
             else:
-                self._end_stream_sent = end_stream      # though the write is cancelled
+                if end_stream:
+                    self._end_stream()      # though the write is cancelled
                 await self._write(frame)
             return
 
@@ -1401,7 +1439,7 @@ class HTTP2Sender(BaseSender):
                         protocol='http2')
             raise self._break(
                 f'peer sent no WINDOW_UPDATE within BB_{self._flow_control_cap.upper()}='
-                f'{self._flow_control_timeout}s') from exc
+                f'{self._flow_control_timeout}s', by_client=True) from exc
         return deadline
 
     async def _write_flow_controlled(
@@ -1487,6 +1525,10 @@ class HTTP2Sender(BaseSender):
                     payload, end_stream and not self._expect_trailers, head)
         else:
             if self._suppress_body:
+                if self._suppress_body is _NO_HEAD:
+                    if self._log_record is not None:
+                        self._log_record.response_bytes = 0
+                    raise RuntimeError(_NO_HEAD)
                 # No content before the final head: RFC 9113 §8.1 leaves an
                 # informational response part of the same exchange.
                 return None
@@ -1494,8 +1536,9 @@ class HTTP2Sender(BaseSender):
                 payload, end_stream=end_stream and not self._expect_trailers)
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_out')
-        if end_stream and not self._expect_trailers and not self._suppress_body:
-            self._end_stream_sent = True
+        if (end_stream and not self._expect_trailers and not self._suppress_body
+                and not self._end_stream_sent):
+            self._end_stream()
         return None
 
     async def _handle_trailers(
@@ -1529,6 +1572,8 @@ class HTTP2Sender(BaseSender):
 
         status = self._buffered_status
         if self._suppress_body and status is None:
+            if self._suppress_body is _NO_HEAD:
+                raise RuntimeError(_NO_HEAD)
             # RFC 9112 §6.3 rule 1: no trailer section either. The head
             # already carried END_STREAM, so there is nothing left to say.
             self._expect_trailers = False
@@ -1549,7 +1594,7 @@ class HTTP2Sender(BaseSender):
             max_frame_size=self._factory.peer_max_frame_size))
         await self._write_flow_controlled(parts, len(held))
         self._expect_trailers = False
-        self._end_stream_sent = True
+        self._end_stream()
 
     async def __call__(self, body: _SenderBody | FrameBase,
                        status: int = HTTPStatus.OK,
@@ -1596,6 +1641,9 @@ class HTTP2Sender(BaseSender):
                 if body._header is not None:
                     status = (_STATUS_BY_CODE.get(body.status)
                               or _unregistered_status(body.status))
+                    if self._final_head and not is_informational(status):
+                        await self._refuse_second_head()
+                        return
                     head = body._header
                     lengths = head.content_length
                     if not lengths:
@@ -1631,6 +1679,9 @@ class HTTP2Sender(BaseSender):
                         body._trailers, body.more_trailers, held or b'')
 
             elif isinstance(body, bytes):
+                if self._final_head and not is_informational(status):
+                    await self._refuse_second_head()
+                    return
                 headers = self._stated_fields(status, _as_response_fields(headers))
                 if self._remaining is not None and self._remaining != len(body):
                     self._remaining = None
@@ -1643,7 +1694,7 @@ class HTTP2Sender(BaseSender):
                 head = await self._take_head(status, headers)
                 if head is not None:
                     await self._write_data(body, True, head)
-                    self._end_stream_sent = True
+                    self._end_stream()
 
             elif isinstance(body, dict):
                 logger.info('HTTP2Sender: unhandled event type %r', body.get('type', ''))

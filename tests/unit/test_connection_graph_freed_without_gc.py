@@ -21,6 +21,7 @@ _PROBE = textwrap.dedent('''
     import asyncio, gc, logging, socket, struct, sys
     from hpack import Encoder
     from blackbull import BlackBull
+    from blackbull.grpc import GrpcServiceRegistry
     from blackbull.utils import Scheme
     from blackbull.server import Server
     from blackbull.server.listener import Listener, Tcp
@@ -29,9 +30,17 @@ _PROBE = textwrap.dedent('''
     logging.disable(logging.CRITICAL)
     WINDOW = (1 << 31) - 1
     app = BlackBull()
+    registry = GrpcServiceRegistry()
+    app.enable_grpc(registry)
+
+    @registry.method('/s.S/M')
+    async def method(request, context):
+        raise RuntimeError
 
     @app.route(path='/')
     async def root():
+        if when == 'failed':
+            raise RuntimeError
         return b'x' * (4 << 20) if when == 'during' else b'ok'
 
     @app.route(path='/ws', scheme=Scheme.websocket)
@@ -62,15 +71,20 @@ _PROBE = textwrap.dedent('''
             writer.write(b'\\x81\\x82' + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(b'ok')))
         else:
             settings = (4).to_bytes(2, 'big') + WINDOW.to_bytes(4, 'big')
-            block = Encoder().encode([(b':method', b'GET'), (b':path', b'/'),
-                                      (b':scheme', b'http'), (b':authority', b'x')])
+            grpc = protocol == 'grpc'
+            block = Encoder().encode([(b':method', b'POST' if grpc else b'GET'),
+                                      (b':path', b'/s.S/M' if grpc else b'/'),
+                                      (b':scheme', b'http'), (b':authority', b'x'),
+                                      *([(b'content-type', b'application/grpc')] * grpc)])
             writer.write(b'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n' + frame(4, 0, 0, settings)
                          + frame(8, 0, 0, (WINDOW - 65535).to_bytes(4, 'big'))
-                         + frame(1, 5, 1, block))
+                         + (frame(1, 4, 1, block) + frame(0, 1, 1, bytes(5)) if grpc
+                            else frame(1, 5, 1, block)))
         data = b''
-        while len(data) < 30000 if when == 'during' else b'ok' not in data:
+        while len(data) < 30000 if when == 'during' else not (b'ok' in data or b'Error' in data
+                                                                       or protocol == 'grpc' and data.count(b'\\0\\0\\0\\1') > 1):
             data += await reader.read(65536)
-        if when == 'after':
+        if when != 'during':
             await asyncio.sleep(0.05)
         if close == 'rst':
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
@@ -109,7 +123,7 @@ _PROBE = textwrap.dedent('''
 
 @pytest.mark.parametrize('protocol,when', [
     ('http1', 'after'), ('http1', 'during'), ('http2', 'after'), ('http2', 'during'),
-    ('ws', 'after')])
+    ('ws', 'after'), ('http1', 'failed'), ('http2', 'failed'), ('grpc', 'failed')])
 @pytest.mark.parametrize('close', ['fin', 'rst'])
 def test_a_finished_connection_is_freed_by_refcount(protocol, close, when):
     if (sys.version_info < (3, 12, 8) and protocol == 'http2'
@@ -124,7 +138,7 @@ def test_a_finished_connection_is_freed_by_refcount(protocol, close, when):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('protocol', ['http1', 'http2'])
-async def test_an_error_observer_still_gets_the_reset_with_its_traceback(protocol):
+async def test_a_reset_is_no_error_event(protocol):
     app = BlackBull()
     seen = []
 
@@ -134,10 +148,7 @@ async def test_an_error_observer_still_gets_the_reset_with_its_traceback(protoco
 
     @app.on('error')
     async def observer(event):
-        await asyncio.sleep(0.05)       # runs after the connection has ended
-        exc = event.detail['exception']
-        leaves = exc.exceptions if isinstance(exc, ExceptionGroup) else (exc,)
-        seen.extend((type(e).__name__, e.__traceback__ is not None) for e in leaves)
+        seen.append(event.detail['exception'])
 
     async with served(app) as server:
         if protocol == 'http1':
@@ -156,4 +167,4 @@ async def test_an_error_observer_still_gets_the_reset_with_its_traceback(protoco
             socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         wire.writer.transport.abort()
         await asyncio.sleep(0.3)
-    assert seen == [('ConnectionResetError', True)]
+    assert not seen

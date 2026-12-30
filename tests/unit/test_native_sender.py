@@ -202,18 +202,13 @@ class TestNativeResponsePath:
         assert w2.data.endswith(
             b'2\r\nHi\r\n0\r\nx-first: 1\r\nx-second: 2\r\n\r\n')
 
-    async def test_single_object_terminal_body_trailers_drop(self):
-        # Trailers not declared at the response start cannot change framing
-        # after a terminal body has selected Content-Length.
+    async def test_single_object_terminal_body_keeps_its_trailers(self):
         s, w = _sender()
         await s(NativeResponse(status=200,
                                header=[(b'content-type', b'text/plain')],
                                body=b'Hi',
                                trailers=[(b'x-t', b'v')]))
-        assert b'content-length: 2\r\n' in w.data
-        assert w.data.endswith(b'\r\n\r\nHi')
-        assert b'x-t: v' not in w.data
-        assert b'0\r\n' not in w.data
+        assert w.data.endswith(b'\r\n\r\n2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
         assert s._completed is True
 
     async def test_single_object_declared_terminal_body_trailers(self):
@@ -244,7 +239,7 @@ class TestNativeResponsePath:
 
     async def test_completed_drops_later_sends(self):
         s, w = _sender()
-        await s(NativeResponse(status=200, body=b'Hi'))
+        await s(NativeResponse(status=200, header=[], body=b'Hi'))
         before = w.data
         await s(NativeResponse(body=b'second'))
         assert w.data == before      # second response dropped

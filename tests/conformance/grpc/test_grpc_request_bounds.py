@@ -32,6 +32,8 @@ async def _call(chunks, shape='unary', *, encoding=b'', native=False, receiver=N
             item = next(chunks)
         except StopIteration:
             pytest.fail('read beyond the supplied input boundary')
+        if isinstance(item, asyncio.CancelledError):
+            asyncio.current_task().cancel()     # by the caller, not a failure of the read
         if isinstance(item, BaseException):
             raise item
         return item
@@ -177,7 +179,8 @@ async def test_disconnect_before_body_completion_is_cancelled(shape, native):
 @pytest.mark.parametrize('native', [False, True])
 async def test_caller_cancellation_escapes(shape, native):
     with pytest.raises(asyncio.CancelledError):
-        await _call([(b'\x00', True), asyncio.CancelledError()], shape, native=native)
+        await asyncio.create_task(
+            _call([(b'\x00', True), asyncio.CancelledError()], shape, native=native))
 
 
 @pytest.mark.asyncio

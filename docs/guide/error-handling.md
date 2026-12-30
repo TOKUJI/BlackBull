@@ -12,7 +12,18 @@ them with `@app.on_error(...)`.
 | Method neither standard nor registered on any route | 501 |
 | Path not registered | 404 |
 | Method not allowed | 405 + `Allow` header listing valid methods |
-| Unhandled exception in handler | 500 |
+| Unhandled exception in a handler, a middleware, or a `request_received` or `before_handler` interceptor | 500 |
+| Handler returned without sending a response | 500 |
+| Error handler raised, or answered nothing | the default response for the first error |
+
+Any exception counts, `SystemExit` and the `CancelledError` of a task that the
+handler awaited included; only `KeyboardInterrupt` and the cancellation of the
+request itself pass through.  Each is logged once, at ERROR with its traceback,
+and fires the [`error`](events.md#error-the-application-failed) event.
+
+Once part of the response has been sent there is nothing left to answer with:
+HTTP/1.1 closes the connection and HTTP/2 resets the stream, so the client can
+tell that the response is incomplete.
 
 The default handler adapts its body to the `BLACKBULL_ENV`
 environment variable, the request's peer, and its `Accept` header.
@@ -110,7 +121,7 @@ Exceptions, including validation errors and route guards, select:
 An explicit `@app.on_error(Exception)` takes priority over status handlers.
 Route lookup 404/405/501 uses status handlers directly.
 A handler that returns `Response(status=403)` sends that response as is;
-raise `HTTPException(HTTPStatus.FORBIDDEN)` to reach the 403 handler.
+raise `HTTPException(403)` to reach the 403 handler.
 
 ## What's in `conn.state`
 
@@ -120,7 +131,7 @@ the error before calling your handler:
 | Key | Type | Present when |
 |---|---|---|
 | `'error_status'` | `HTTPStatus` | Always |
-| `'error_exception'` | `Exception` | Triggered by an uncaught exception |
+| `'error_exception'` | `BaseException` | Triggered by an uncaught exception; gone after the request |
 | `'allowed_methods'` | tuple of `str` | 405 Method Not Allowed |
 
 Reading these is how a custom handler builds a response that

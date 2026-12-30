@@ -10,6 +10,8 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from .errors import ends_the_task
+
 logger = logging.getLogger(__name__)
 
 
@@ -149,8 +151,10 @@ class EventDispatcher:
     async def _safe_observe(self, handler: EventHandler, event: Event) -> None:
         try:
             await handler(event)
-        except Exception:
-            logger.exception("Observer failed for event %r", event.name)
+        except BaseException as exc:
+            if ends_the_task(exc):
+                raise
+            logger.error("Observer failed for event %r", event.name, exc_info=exc)
 
     async def drain(self, timeout: float = 5.0) -> bool:
         """Wait for observer quiescence, including tasks emitted by observers.

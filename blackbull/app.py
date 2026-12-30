@@ -7,7 +7,7 @@ back to this one.
 import functools
 import json
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from typing import Any, NoReturn
 from http import HTTPStatus, HTTPMethod
 from pathlib import Path
 import asyncio
@@ -16,7 +16,9 @@ import traceback
 
 import logging
 from .event import Event, EventDispatcher, EventHooks
-from .event_aggregator import emit_scope_end, handler_event, request_received_event
+from .errors import ends_the_task
+from .event_aggregator import (client_given_up, emit_error, emit_scope_end, handler_event, report_failure,
+                               request_received_event, told_by_client)
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
 from .validation import ValidationError
@@ -25,7 +27,8 @@ from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
 from .protocol.field_grammar import FieldError, media_type
-from .native import DictReceive, NativeSend, ReceiveChannel, _inject_response_headers, asgi_send_boundary
+from .native import (ASGISend, DictReceive, NativeSend, ReceiveChannel, _inject_response_headers,
+                     asgi_send_boundary)
 from .response import _emit_response, wrap_native_send
 from .asgi import ASGIEvent, ASGISendCallable, _ASGIAppAdapter
 from .config import AppConfig
@@ -49,12 +52,17 @@ _SCOPE_END_EVENTS = _REQUEST_END_EVENTS | {'scope_completed'}
 _wrap_send_native = wrap_native_send
 
 
-def _to_asgi_boundary(send: ASGISendCallable, *, websocket_extensions=None):
-    """Wrap an external ASGI host's ``send`` with native→ASGI conversion.
+def _raise_failure(exc: BaseException) -> NoReturn:
+    """Raise *exc*, but not as if the caller had been cancelled when only a task
+    that a hook awaited was."""
+    if isinstance(exc, asyncio.CancelledError) and not ends_the_task(exc):
+        raise RuntimeError('a hook awaited a cancelled task') from exc
+    raise exc
 
-    [`BlackBull.__call__`][BlackBull.__call__] decides when to install it.
-    """
-    return asgi_send_boundary(send, warn_dicts=True, websocket_extensions=websocket_extensions)
+
+def _convert_sends(chain, conn, receive, send):
+    """Let a global middleware send what a handler may, a ``Response`` included."""
+    return chain(conn, receive, _wrap_send_native(send, conn) if conn.type == 'http' else send)
 
 
 class _WarmBody:
@@ -513,10 +521,10 @@ class BlackBull(EventHooks):
             raise
         try:
             await self._dispatcher.emit(Event('app_startup'))
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             self._logger.error('app_startup hook failed:\n%s', traceback.format_exc())
             await self._rollback_mounted_lifespans()
-            raise
+            _raise_failure(exc)
 
     async def _rollback_mounted_lifespans(self) -> None:
         for adapter in reversed(getattr(self, '_mounted_asgi_apps', ())):
@@ -534,10 +542,10 @@ class BlackBull(EventHooks):
                 await self._dispatcher.emit(Event('app_shutdown'))
             finally:
                 await self._dispatcher.aclose()
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             self._logger.error('app_shutdown hook failed:\n%s', traceback.format_exc())
             await self._rollback_mounted_lifespans()
-            raise
+            _raise_failure(exc)
 
     async def _handle_lifespan(self, receive, send):
         """The ASGI lifespan protocol over the native hooks, for an external host."""
@@ -657,59 +665,100 @@ class BlackBull(EventHooks):
             if dispatcher.has_listeners('before_handler'):
                 await dispatcher.emit(handler_event('before_handler', conn, function))
             await function(conn, receive, send)
-        except Exception as e:
+        except BaseException as e:
             handled = isinstance(e, _HandledResponseError)
-            routed = routes_errors and not handled
-            # Logged before after_handler, whose interceptor may raise.
-            if routed:
-                if isinstance(e, (ClientDisconnected, ConnectionResetError)):
-                    # Peer disconnect during body reads is an ordinary close, not a handler failure.
-                    if _DEBUG:
-                        self._logger.debug('client disconnected before request body completed')
-                elif isinstance(e, HTTPException):
-                    if is_server_error(e.status):
-                        self._logger.error(traceback.format_exc())
-                    else:
-                        self._logger.info('%s on %s %s: %s', int(e.status),
-                                          conn.method, conn.path, e.detail or e)
-                else:
-                    self._logger.error(traceback.format_exc())
+            routed = routes_errors and not handled and not ends_the_task(e)
+            # Reported before after_handler, whose interceptor may raise.
+            left = routed and told_by_client(conn, e)
+            if routed and not left:
+                await self._report(conn, e)
             if dispatcher.has_listeners('after_handler'):
                 await dispatcher.emit(handler_event('after_handler', conn, function,
                                                     e.error if handled else e))
+            if left:
+                return
             if not routed:
                 if not handled:
                     raise
                 if e.abort:
                     raise e.error
                 return
-            # Bound only here: a local holding an exception that propagates
-            # ties this frame to its traceback, a cycle only the collector frees.
-            exc = e
-        except BaseException as e:
-            # Cancellation and interpreter exits: reported, never routed.
-            if dispatcher.has_listeners('after_handler'):
-                await dispatcher.emit(handler_event('after_handler', conn, function, e))
-            raise
+            answer = self._error_handler(conn, e)
         else:
+            if not routes_errors and (failure := conn.state.get('error_exception')) is not None:
+                # The protocol has logged and answered it.
+                await emit_error(self._dispatcher, conn, failure)
+                self._forget_failure(conn)
             if dispatcher.has_listeners('after_handler'):
                 await dispatcher.emit(handler_event('after_handler', conn, function, None))
             return
 
-        if not isinstance(exc, ClientDisconnected):
-            err_status = (exc.status if isinstance(exc, HTTPException)
-                          else HTTPStatus.INTERNAL_SERVER_ERROR)
-            conn.state.update({
-                'error_status': err_status,
-                'error_exception': exc,
-            })
-            handler = self._error_router.resolve(type(exc), err_status)
-            if handler is not None:
+        try:
+            await answer(conn, receive, send)
+        except _RequestBodyError:
+            # It read the body that had failed: the default answer goes out.
+            await _default_error_handler(conn, receive, send)
+        self._forget_failure(conn)
+
+    def _forget_failure(self, conn) -> None:
+        """Break the cycle from *conn* through its failure's traceback, unless an
+        event still tells of it; ``error_status`` stays."""
+        if not self._dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
+            conn.state.pop('error_exception', None)
+
+    async def _report(self, conn, exc: BaseException) -> None:
+        if isinstance(exc, HTTPException) and not is_server_error(exc.status):
+            self._logger.info('%s on %s %s: %s', int(exc.status),
+                              conn.method, conn.path, exc.detail or exc)
+        else:
+            await report_failure(self._dispatcher, conn, exc, self._logger)
+
+    def _error_handler(self, conn, exc: BaseException):
+        """The handler that answers for *exc*, which it reads from ``conn.state``."""
+        status = (exc.status if isinstance(exc, HTTPException)
+                  else HTTPStatus.INTERNAL_SERVER_ERROR)
+        conn.state.update({'error_status': status, 'error_exception': exc})
+        return self._error_router.resolve(type(exc), status)
+
+    async def _end_unanswered(self, conn, receive, send, exc: BaseException | None) -> None:
+        """End what the middleware and handlers left with *exc*, or without a
+        whole response (``None``): report it, and answer while no final head
+        has been sent.  Otherwise the server cuts the response; *exc* is raised,
+        for an ASGI host to do the same."""
+        state = conn.state
+        raised = exc is not None
+        if exc is None:
+            if client_given_up(conn):
+                return
+            if 'error_status' not in state:     # else its handler failed, and that is reported
+                exc = RuntimeError('the handler returned without completing the response')
+        elif told_by_client(conn, exc):
+            return
+        if exc is not None:
+            await self._report(conn, exc)
+        if conn.type == 'http' and not getattr(send, 'begun', True) and not client_given_up(conn):
+            answers = [_default_error_handler]
+            if 'error_status' not in state:
+                answers.insert(0, self._error_handler(conn, exc))
+            send_native = _wrap_send_native(send, conn)
+            for answer in answers:
                 try:
-                    await handler(conn, receive, send)
-                except _RequestBodyError:
-                    # It read the body that had failed: the default answer goes out.
-                    await _default_error_handler(conn, receive, send)
+                    await answer(conn, receive, send_native)
+                except BaseException as failure:
+                    if ends_the_task(failure):
+                        raise
+                    if told_by_client(conn, failure):
+                        return
+                    await self._report(conn, failure)
+                if send.begun:
+                    break
+        if getattr(send, 'answered', False) or not raised:
+            self._forget_failure(conn)
+        else:
+            try:
+                raise exc
+            finally:
+                exc = None      # as in __call__
 
     def _build_chain(self):
         chain = self._dispatch
@@ -720,6 +769,9 @@ class BlackBull(EventHooks):
             # handler-boundary adapter; all of them are native, so a second
             # altitude has nothing to catch.
             chain = functools.partial(mw, call_next=chain)
+        if not all((getattr(mw, '__module__', None) or '').startswith('blackbull.')
+                   for mw in self._global_middlewares):     # the framework's own send native messages
+            chain = functools.partial(_convert_sends, chain)
         self._chain = chain
         # Registration after the first request rebuilds no chain, so a
         # receive-exposing route added then is not wrapped (a missed BBD011
@@ -757,14 +809,13 @@ class BlackBull(EventHooks):
         if isinstance(conn, Connection):
             request = conn
             if self._asgi and conn.type != 'websocket':
-                send = _to_asgi_boundary(send)
+                send = ASGISend(send)
         elif (kind := conn.get('type')) == 'lifespan':
             await self._handle_lifespan(receive, send)
             return
         else:
-            send = _to_asgi_boundary(
-                send, websocket_extensions=(conn.get('extensions') or {}
-                                            if kind == 'websocket' else None))
+            send = (ASGISend(send) if kind != 'websocket' else asgi_send_boundary(
+                send, warn_dicts=True, websocket_extensions=conn.get('extensions') or {}))
             # Reuse the stashed native Connection on compatibility scopes.
             # No WebSocket extra needs the scope dict past this point: each is
             # derived from a request header or set by the actor.
@@ -785,27 +836,33 @@ class BlackBull(EventHooks):
                 and request.type in self._wraps_receive):
             receive = DictReceive(receive)
 
-        # Emit terminal events after the whole middleware chain, including buffered responses.
-        dispatcher = self._dispatcher
-        if not dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
-            await self._chain(request, receive, send)
-            return
-        want_request_end = (request.type == 'http'
-                            and dispatcher.has_any_listeners(_REQUEST_END_EVENTS))
         exc: BaseException | None = None
         try:
-            await self._chain(request, receive, send)
-        except ClientDisconnected:
-            pass  # an answer found the peer gone: an ordinary close
-        except BaseException as e:
-            exc = e
-            raise
+            try:
+                await self._chain(request, receive, send)
+            except BaseException as e:
+                if not told_by_client(request, e):
+                    exc = e
+                if ends_the_task(e):
+                    raise
+                await self._end_unanswered(request, receive, send, e)
+            else:
+                if not getattr(send, 'answered', True) and request.type == 'http':
+                    await self._end_unanswered(request, receive, send, None)
         finally:
-            gone = want_request_end and (
-                request.disconnected or (target is not request and disconnected(target)))
-            await emit_scope_end(
-                dispatcher, request, exc or request.state.get('error_exception'),
-                completed=want_request_end, disconnected=gone)
+            # After the whole middleware chain, including buffered responses.
+            dispatcher = self._dispatcher
+            if dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
+                want_request_end = (request.type == 'http'
+                                    and dispatcher.has_any_listeners(_REQUEST_END_EVENTS))
+                gone = want_request_end and (
+                    request.disconnected or (target is not request and disconnected(target)))
+                await emit_scope_end(
+                    dispatcher, request, exc or request.state.get('error_exception'),
+                    completed=want_request_end, disconnected=gone)
+                if exc is None or getattr(send, 'answered', False):     # else it is raised
+                    request.state.pop('error_exception', None)
+            exc = None      # its traceback holds this frame
 
     def to_asgi(self):
         """Return the ASGI 3.0 callable to hand to an external host (uvicorn …).

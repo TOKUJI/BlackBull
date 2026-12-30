@@ -45,8 +45,9 @@ raised by an interceptor:
 - aborts the remaining interceptors for that event, and
 - propagates to the code that called `emit`.
 
-If an `error` interceptor raises an ordinary exception while reporting
-cancellation or process exit, the server logs it and propagates the original signal.
+A request that `request_received` or `before_handler` refuses this way is
+answered by the [error handlers](error-handling.md), as if the handler had
+raised.  An exception of an `error` interceptor is only logged.
 
 For lifespan events, an interceptor exception surfaces to whatever
 runs the lifespan — BlackBull's server or an external ASGI host —
@@ -197,6 +198,7 @@ not carry, such as `status` and `duration_ms`).
 | `request_completed` | HTTP request finished — response fully sent (or failed before that) | `conn`, `client_ip`, `method`, `path`, `http_version`, `status`, `response_bytes`, `duration_ms` | Observation only; not fired if client disconnected or for WebSocket |
 | `scope_completed` | Any ASGI scope finished — HTTP request, WebSocket connection, or gRPC call | `conn`, `type`, `client_ip`, `path`, `exception` | Guaranteed once per scope, every protocol, on success or error; the cleanup hook. Pair with `@app.on(..., blocking=True)` |
 | `request_disconnected` | HTTP client closed connection before response complete | `conn`, `client_ip`, `method`, `path`, `http_version` | Observation only; mutually exclusive with `request_completed` |
+| `error` | The application failed; see [below](#error-the-application-failed) | `conn`, `exception` | Observation only |
 | `websocket_message` | WebSocket message fully received and reassembled, before the handler reads it | `conn`, `text`, `bytes` | Observation only |
 | `websocket_connected` | `websocket.accept` sent | `conn`, `connection_id`, `path`, `client_ip`, `subprotocol` | Observation only |
 | `websocket_disconnected` | WebSocket connection closed | `conn`, `connection_id`, `client_ip`, `path`, `code` | Observation only |
@@ -228,7 +230,7 @@ runs as an ASGI app under an external server (uvicorn, hypercorn,
 async def require_api_key(event):
     headers = event.detail['conn'].headers
     if headers.get(b'x-api-key') != b'secret':
-        raise PermissionError('missing or invalid API key')
+        raise HTTPException(401, 'missing or invalid API key')
 
 @app.on('request_received')
 async def record_hit(event):
@@ -391,12 +393,24 @@ cancellation and logs a warning naming the listener, and the next
 listener is still served.  Detached observers are not awaited before
 the transport closes.
 
-## Exception handling
+### `error` — the application failed
 
-There is no built-in re-emission of failures as a separate
-`error` event.  If you want one, register a wrapper observer
-that emits an application-defined event in its own `except`
-block.
+Fires once for each failure of your code while it serves a client, together
+with the ERROR record in the log: an exception of a handler, a middleware, an
+interceptor, an error handler, a WebSocket handler, a gRPC method, an
+[`ASGIApp`](foreign-asgi.md) or a [raw protocol handler](raw-protocols.md), and
+a handler that returned without completing its response.
+
+```python
+@app.on('error')
+async def alert(event):
+    conn = event.detail['conn']         # {} for a raw protocol handler
+    await pager.notify(conn and conn.path, event.detail['exception'])
+```
+
+It does not fire for a client that left or stopped reading, for a request the
+server cancelled (`BB_REQUEST_TIMEOUT`, shutdown), or for an `HTTPException`
+below 500.  A failing observer is logged only.
 
 ## Observer task lifecycle at shutdown
 

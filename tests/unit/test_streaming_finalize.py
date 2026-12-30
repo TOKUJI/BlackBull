@@ -207,7 +207,7 @@ async def test_h2_connection_abort_finalizes_the_stream():
 
 @pytest.mark.asyncio
 async def test_grpc_stream_to_a_gone_peer_ends_quietly(caplog):
-    from blackbull.connection import Connection
+    from blackbull.connection import Connection, mark_disconnected
     from blackbull.grpc import GrpcServiceRegistry, encode_message
     from blackbull.request import ClientDisconnected
 
@@ -229,6 +229,7 @@ async def test_grpc_stream_to_a_gone_peer_ends_quietly(caplog):
         nonlocal sends
         sends += 1
         if sends > 2:
+            mark_disconnected(conn)
             raise ClientDisconnected()
 
     sent = False
@@ -256,7 +257,7 @@ async def test_grpc_stream_to_a_gone_peer_ends_quietly(caplog):
 async def test_an_error_answer_to_a_gone_peer_is_an_ordinary_close(path, reported):
     """An error answer that finds the peer gone ends the scope quietly and
     still reports what went wrong, not the lost connection."""
-    from blackbull.connection import Connection
+    from blackbull.connection import Connection, mark_disconnected
     from blackbull.grpc import GrpcServiceRegistry
     from blackbull.request import ClientDisconnected
 
@@ -273,6 +274,7 @@ async def test_an_error_answer_to_a_gone_peer_is_an_ordinary_close(path, reporte
         seen.append(event.detail['exception'])
 
     async def send(*args, **kwargs):
+        mark_disconnected(conn)
         raise ClientDisconnected()
 
     headers = [(b'content-type', b'application/grpc')] if path == '/grpc' else []

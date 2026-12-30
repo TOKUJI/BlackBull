@@ -33,6 +33,7 @@ from blackbull.protocol.frame_types import (FrameTypes, FrameFlags,
                                             HeaderFrameFlags, SettingFrameFlags)
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.sender import AsyncioWriter
+from tests.conformance.http2._harness import answering_app
 
 
 # ---------------------------------------------------------------------------
@@ -345,10 +346,7 @@ class TestContinuationFloodGuard:
     async def test_continuation_within_cap_still_dispatches(self):
         """The guard must not regress legitimate fragmented HEADERS
         that stay under BB_HEADER_MAX_TOTAL."""
-        called: list[dict] = []
-
-        async def app(scope, receive, send):
-            called.append(scope)
+        called: list = []
 
         encoder = Encoder()
         block = encoder.encode([
@@ -363,7 +361,7 @@ class TestContinuationFloodGuard:
         c = _make_h2_frame(FrameTypes.CONTINUATION, HeaderFrameFlags.END_HEADERS,
                            1, block[mid:])
 
-        handler = _make_handler(app)
+        handler = _make_handler(answering_app(called))
         handler.receive = AsyncMock(side_effect=[h, c, None])
         await handler.run()
 

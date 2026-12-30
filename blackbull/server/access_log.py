@@ -13,6 +13,7 @@ from ..event_aggregator import EventAggregator  # noqa: TC002
 from ..logger import enqueue_access_log
 from ..env import read_setting
 
+logger = logging.getLogger(__name__)
 _access_logger = logging.getLogger('blackbull.access')
 
 # Diagnostic checkpoints are opt-in; their clock reads add request work.
@@ -94,11 +95,14 @@ def emit_access_log(record: 'AccessLogRecord') -> None:
     standard logging path; direct enqueue must not bypass them.
     """
     if _access_logger.isEnabledFor(logging.INFO):
-        record.finalize()
-        extra = record.as_extra()
-        if (_access_logger.handlers or _access_logger.filters
-                or not enqueue_access_log(record, extra)):
-            _access_logger.info(record, extra=extra)
+        try:
+            record.finalize()
+            extra = record.as_extra()
+            if (_access_logger.handlers or _access_logger.filters
+                    or not enqueue_access_log(record, extra)):
+                _access_logger.info(record, extra=extra)
+        except Exception:       # of a user's filter or handler: the request goes on
+            logger.exception('access log record failed')
 
 
 def request_record_needed(aggregator: EventAggregator | None) -> bool:
