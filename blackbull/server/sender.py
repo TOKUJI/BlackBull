@@ -584,7 +584,7 @@ class HTTP1Sender(BaseSender):
         'supports_interim',
         '_buffered_status', '_buffered_headers', '_chunked',
         '_expect_trailers', '_head_mode', '_log_record', '_started',
-        '_completed', '_trailers_started', '_content_length',
+        'answered', '_trailers_started', '_content_length',
         '_body_bytes', '_suppress_body', '_informational',
         '_poisoned', 'request_body', 'close_announced',
         '_drain',
@@ -608,7 +608,7 @@ class HTTP1Sender(BaseSender):
         # Further response events are then dropped, so a handler that raises
         # *after* completing its response cannot write a second one onto the
         # same keep-alive connection (the H2 post-END_STREAM drop).
-        self._completed: bool = False
+        self.answered: bool = False
         self._trailers_started: bool = False
         self._content_length: int | None = None
         self._body_bytes: int = 0
@@ -634,11 +634,6 @@ class HTTP1Sender(BaseSender):
         """The final head has been sent."""
         return self._started
 
-    @property
-    def answered(self) -> bool:
-        """The whole response has been sent."""
-        return self._completed
-
     async def __call__(self, body: _SenderBody,
                        status: int = HTTPStatus.OK,
                        headers: HeaderList = ()):
@@ -649,7 +644,7 @@ class HTTP1Sender(BaseSender):
         event types are logged and dropped; unsupported values raise TypeError.
         Once a write has found the peer gone, raise ClientDisconnected.
         """
-        if self._completed or self._poisoned:
+        if self.answered or self._poisoned:
             if self._ended:
                 raise client_gone(_OVER)
             return
@@ -682,7 +677,7 @@ class HTTP1Sender(BaseSender):
                     self._log_record.response_bytes += len(body)
                 await self._flush(status, h, body)
                 if not self._informational:
-                    self._completed = True
+                    self.answered = True
 
             case NativeResponse():
                 if body._header is not None:
@@ -707,11 +702,11 @@ class HTTP1Sender(BaseSender):
                         self._log_record.mark('start_arm_out')
                 if body._extension is not None:
                     if await self._pathsend(body.file_path):
-                        self._completed = True
+                        self.answered = True
                 else:
                     if body.body is not None:
                         await self._handle_body_content(body._body, body.more_body)
-                    if body._trailers is not None and not self._completed:
+                    if body._trailers is not None and not self.answered:
                         await self._handle_trailers(
                             body._trailers, body.more_trailers)
 
@@ -721,7 +716,7 @@ class HTTP1Sender(BaseSender):
             case _:
                 raise TypeError(f'HTTP1Sender expected bytes or dict, got {type(body)!r}')
 
-        if self._on_answered is not None and self._completed:
+        if self._on_answered is not None and self.answered:
             self._on_answered()
 
     async def _handle_body_content(self, content: bytes, more_body: bool) -> None:
@@ -761,13 +756,13 @@ class HTTP1Sender(BaseSender):
                     self._informational = False
                     self._suppress_body = False
                 else:
-                    self._completed = True
+                    self.answered = True
             return
         if self._log_record is not None and not more_body:
             self._log_record.mark('body_arm_out')
         if (not more_body
                 and (not self._expect_trailers or self._head_mode)):
-            self._completed = True
+            self.answered = True
 
     async def _handle_trailers(self, headers: _MinimalResponseHeaders,
                                more_trailers: bool = False) -> None:
@@ -775,7 +770,7 @@ class HTTP1Sender(BaseSender):
         if self._buffered_status is not None:
             # No body event: the content ends empty, behind its head.
             await self._handle_body_content(b'', False)
-        if self._completed or not (self._expect_trailers or self._chunked):
+        if self.answered or not (self._expect_trailers or self._chunked):
             return
         parts = [name + b': ' + value + b'\r\n' for name, value in headers]
         if not self._trailers_started:
@@ -786,7 +781,7 @@ class HTTP1Sender(BaseSender):
         await self._write_many(parts)
         if not more_trailers:
             self._expect_trailers = False
-            self._completed = True
+            self.answered = True
 
     def end(self) -> None:
         self._ended = self._closed = self._poisoned = True
