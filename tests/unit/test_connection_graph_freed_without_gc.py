@@ -65,6 +65,8 @@ _PROBE = textwrap.dedent('''
         if scope['type'] == 'websocket':
             return await echo(None, receive, send)
         await receive()
+        if when == 'silent':
+            return
         if when != 'failed':
             await send({'type': 'http.response.start', 'status': 200})
             await send({'type': 'http.response.body', 'body': b'part', 'more_body': when == 'cut'})
@@ -137,7 +139,8 @@ _PROBE = textwrap.dedent('''
     ('http1', 'after'), ('http1', 'during'), ('http2', 'after'), ('http2', 'during'),
     ('http1', 'waited'), ('http2', 'waited'), ('http1', 'cut'), ('http2', 'cut'), ('ws', 'after'),
     ('http1', 'failed'), ('http2', 'failed'), ('grpc', 'failed'), ('ws', 'failed'),
-    *itertools.product(['asgi http1', 'asgi http2', 'mounted http1'], ['after', 'cut', 'failed']),
+    *itertools.product(['asgi http1', 'asgi http2', 'mounted http1'],
+                       ['after', 'cut', 'failed', 'silent']),
     ('asgi ws', 'failed')])
 @pytest.mark.parametrize('close', ['fin', 'rst'])
 def test_a_finished_connection_is_freed_by_refcount(protocol, close, when):

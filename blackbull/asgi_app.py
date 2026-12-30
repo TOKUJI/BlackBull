@@ -356,6 +356,7 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
                 if ends_the_task(exc) or isinstance(exc, _HandledResponseError):
                     raise
                 raise _HandledResponseError(exc, abort=True) from exc
+            self._mount_owner._forget_failure(conn)     # a return without a response
         return mounted
 
     async def _lifespan_startup(self) -> None:
