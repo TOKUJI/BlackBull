@@ -6561,7 +6561,7 @@ namespace. Until then only the <code>BLACKBULL_</code> names are read.</p>
 <!-- /generated -->
 
 <h2 id="warm-up">Warm-up<a class="headerlink" href="#warm-up" title="Permanent link">&para;</a></h2>
-<p>Warm-up runs any hooks registered with <code>@app.on_warmup</code> <strong>once, in the master, before the listening socket is created and before workers fork</strong>, so every worker inherits the warmed heap (specialized bytecode, primed codecs/TLS) via copy-on-write.  These knobs only matter when the app registers at least one warm-up hook; with none, warm-up is a no-op.</p>
+<p>Warm-up runs any hooks registered with <code>@app.on_warmup</code> <strong>once, in the master, before the listening socket is created and before workers fork</strong>, so every worker inherits the warmed heap (specialized bytecode, primed codecs/TLS) via copy-on-write.  A listener that terminates TLS is warmed up with or without a hook, unless it requires a client certificate.</p>
 <!-- generated: Warm-up -->
 <table>
 <thead>
@@ -6575,7 +6575,7 @@ namespace. Until then only the <code>BLACKBULL_</code> names are read.</p>
 <tr>
 <td><code>BB_WARMUP_BUDGET_S</code></td>
 <td><code>60.0</code></td>
-<td>Hard wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind — warm-up is best-effort and never blocks boot indefinitely.</td>
+<td>Wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind.  A hook that blocks the event loop, as <code>time.sleep()</code> does, cannot be stopped.</td>
 </tr>
 <tr>
 <td><code>BB_WARMUP_TLS_N</code></td>

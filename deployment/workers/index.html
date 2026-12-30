@@ -1402,6 +1402,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-does-not-cross-the-fork" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What does not cross the fork
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#which-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6313,6 +6324,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-does-not-cross-the-fork" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What does not cross the fork
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#which-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6578,6 +6600,13 @@ close or process-operation error, while the first startup error remains the
 reported failure. If cleanup itself has several independent failures and no
 startup error is active, they are reported together as an <code>ExceptionGroup</code>;
 a single cleanup failure is raised unchanged.</p>
+<p>A worker that ends before it has ever served, such as one whose <code>on_startup</code>
+hook fails, stops the server with an error too. One that ends later is replaced
+within about a second. If its replacement cannot start, another is started after
+1, 2, 4 … up to 30 seconds, while the other workers go on.</p>
+<p>Several workers need at least one listener that all of them serve. With only an
+MQTT or raw protocol port, or only <code>workers='one'</code> listeners, run <code>workers=1</code>;
+the server refuses to start otherwise.</p>
 <p>On Linux each worker binds its own <code>SO_REUSEPORT</code> listening socket by
 default (<code>BB_SOCKET_REUSEPORT=auto</code>), and the kernel spreads connections
 evenly across them.  On a shared socket whichever worker accepts first takes
@@ -6605,6 +6634,17 @@ sticky-session reverse proxy.</p>
 <p>The built-in <code>Cache</code> middleware (and the <code>blackbull-session</code>
 extension package) explicitly state their per-worker limits — see
 <a href="../../guide/middleware/">Middleware</a>.</p>
+<h3 id="what-does-not-cross-the-fork">What does not cross the fork<a class="headerlink" href="#what-does-not-cross-the-fork" title="Permanent link">&para;</a></h3>
+<p>The application is imported once, in the master, and each worker is a fork of
+it (one worker under <code>--reload</code> as well). Of what the import made:</p>
+<ul>
+<li>threads do not run in the workers;</li>
+<li>a lock that a thread held at that moment is never released there;</li>
+<li><code>atexit</code> functions run in the master only;</li>
+<li>standard input is empty in the workers, except with one worker under <code>--reload</code>.</li>
+</ul>
+<p>Start threads, clients and connection pools in <code>@app.on_startup</code>, and end them in
+<code>@app.on_shutdown</code>; both run in every worker.</p>
 <h3 id="which-setting">Which setting<a class="headerlink" href="#which-setting" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -6742,9 +6782,11 @@ Only warm reusable code and data here; open per-worker resources at startup.</p>
 <p>The hook must therefore warm and nothing else.  A DB pool or a
 socket opened here would be inherited by every worker as the <em>same</em>
 file descriptor, which is a bug, not a saving; per-worker resources
-belong in <code>@app.on_startup</code>.  Warm-up is best-effort — an
+belong in <code>@app.on_startup</code>.  Tasks that the hooks leave behind are
+cancelled before the fork.  Warm-up is best-effort — an
 exception is logged and the master degrades to a cold start — and
-the whole budget is capped by <code>BB_WARMUP_BUDGET_S</code> (default 60 s).</p>
+the whole budget is capped by <code>BB_WARMUP_BUDGET_S</code> (default 60 s), except
+for a hook that blocks the event loop, as <code>time.sleep()</code> does.</p>
 <p>In single-worker mode there is no fork, and the one process is
 warmed before it binds.</p>
 <h2 id="uvloop"><code>uvloop</code><a class="headerlink" href="#uvloop" title="Permanent link">&para;</a></h2>

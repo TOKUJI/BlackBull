@@ -6325,7 +6325,7 @@ place that question is answered:</p>
   what lets HTTP scale.</li>
 <li><code>'one'</code> — exactly one worker accepts on it. The default for anything else,
   because a protocol that keeps state between exchanges must answer them from
-  the same process.</li>
+  the same process. With several workers at least one listener must be <code>'all'</code>.</li>
 </ul>
 <p>Workers that do not own a listener close its descriptor at startup, so a
 protocol with one owner cannot be answered elsewhere even by accident.</p>

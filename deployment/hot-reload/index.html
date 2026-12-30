@@ -6269,7 +6269,9 @@ app.run<span class="o">(</span><span class="nv">port</span><span class="o">=</sp
 </code></pre></div>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <p>The master keeps the listeners open while a new Python interpreter runs the
-original invocation. The replacement workers finish lifespan startup before
+original invocation, in the environment the server was started with, so an edited
+<code>.env</code> or <code>--config</code> file takes effect (on systems other than Linux, a variable
+set before <code>import blackbull</code> keeps its first value). The replacement workers finish lifespan startup before
 they take new connections on shared listeners. The master then retires the
 previous workers. If replacement startup fails or times out, the master logs
 the failure and keeps the active workers. Save a corrected file to try again.</p>
@@ -6303,8 +6305,19 @@ not act on it.</p>
 <h2 id="default-watch-path">Default watch path<a class="headerlink" href="#default-watch-path" title="Permanent link">&para;</a></h2>
 <p>If <code>--reload-path</code> is not passed, BlackBull watches the current
 working directory.</p>
+<p>A path that cannot be watched stops the start with an error: one that does not
+exist, or a folder with a symbolic link to one of its parents somewhere below it,
+as some package managers create in <code>node_modules</code>. Name the source folders with
+<code>--reload-path</code> then.</p>
 <h2 id="caveats">Caveats<a class="headerlink" href="#caveats" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong><code>breakpoint()</code> and <code>input()</code> need one worker.</strong>  With several, a
+  worker's standard input is empty.</li>
+<li><strong>Workers are forked</strong>, with one worker too: threads, held locks and
+  <code>atexit</code> functions of the import <a href="../workers/#what-does-not-cross-the-fork">do not reach
+  them</a>.</li>
+<li><strong>The first start must succeed.</strong>  A server whose first workers fail
+  to start exits; only a failing reload keeps the previous code.</li>
 <li><strong>Development only.</strong> Use <code>--reload</code> for the edit-save loop. Use the
   deployment supervisor to roll out code in production.</li>
 <li><strong>First <code>*.py</code> change after start may be delayed.</strong>  The

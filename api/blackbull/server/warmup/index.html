@@ -6237,15 +6237,15 @@ Failures log and fall back to cold startup; the wall-clock budget must bound boo
 
 
 <h3 id="blackbull.server.warmup.run_warmup" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">run_warmup</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">ssl_context</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">run_warmup</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">ssl_contexts</span><span class="o">=</span><span class="p">())</span></code>
 
 <a href="#blackbull.server.warmup.run_warmup" class="headerlink" title="Permanent link">&para;</a></h3>
 
 
     <div class="doc doc-contents ">
 
-        <p>Run best-effort warmup hooks before fork in a temporary, closed event loop.</p>
-<p>Single-worker startup runs hooks on the serving loop instead.</p>
+        <p>Warm up before the fork, in a temporary event loop of which nothing is
+left; a single worker warms up on its serving loop instead.</p>
 
 
     </div>
@@ -6279,7 +6279,7 @@ Failures log and fall back to cold startup; the wall-clock budget must bound boo
 
 
 <h3 id="blackbull.server.warmup.warmup_inline" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">warmup_inline</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">ssl_context</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">warmup_inline</span><span class="p">(</span><span class="n">app</span><span class="p">,</span> <span class="n">ssl_contexts</span><span class="o">=</span><span class="p">())</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-async"><code>async</code></small>
@@ -6290,7 +6290,8 @@ Failures log and fall back to cold startup; the wall-clock budget must bound boo
 
     <div class="doc doc-contents ">
 
-        <p>Run best-effort hooks on the serving loop; log hook failures without preventing startup.</p>
+        <p>Run the hooks, then TLS handshakes with each of <em>ssl_contexts</em>, on the
+running loop within <code>BB_WARMUP_BUDGET_S</code>; no failure prevents the start.</p>
 
 
     </div>
