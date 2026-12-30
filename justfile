@@ -18,7 +18,7 @@ audit-code:
 # bound fails its test instead of exhausting the machine.
 mutate pattern +tests:
     rm -rf mutants
-    ulimit -v 3500000 && BB_MUTATE_TESTS="{{tests}}" uv run --extra mutation mutmut run --max-children 2 "{{pattern}}"
+    ulimit -v 3500000 && BB_MUTATE_TESTS={{quote(tests)}} uv run --extra mutation mutmut run --max-children 2 {{quote(pattern)}}
     uv run --extra mutation mutmut results --all true
 
 # Type-check with beartype instrumentation
@@ -35,11 +35,11 @@ docs-build:
 
 # Move changelog.d/ into CHANGELOG.md as VERSION's section, for its release commit
 changelog version:
-    uvx towncrier@26.9.0 build --yes --version "{{version}}"
+    uvx towncrier@26.9.0 build --yes --version {{quote(version)}}
 
 # Run the pinned HTTP/1.1 probe in native, compatibility, or both lanes
 http11probe lane='both':
-    scripts/run-http11probe.sh --lane "{{lane}}"
+    scripts/run-http11probe.sh --lane {{quote(lane)}}
 
 # Run the repository-authoritative local peer comparison
 bench-compare:
@@ -145,7 +145,7 @@ vuln-target-down:
 
 # Run the BLA-526 robustness probe against running targets (both lanes)
 vuln-check base_url="http://127.0.0.1:8000" h2_url="https://127.0.0.1:8443" lane="all" tier="quick":
-    uv run python tools/security/probe.py --base-url "{{base_url}}" --h2-url "{{h2_url}}" --lane "{{lane}}" --tier "{{tier}}"
+    uv run python tools/security/probe.py --base-url {{quote(base_url)}} --h2-url {{quote(h2_url)}} --lane {{quote(lane)}} --tier {{quote(tier)}}
 
 # G2-1 gate: every check against a do-nothing peer must earn zero PASS
 vuln-stub-gate:
@@ -186,7 +186,7 @@ vuln-container:
 # G2-4 detector verification: a tiny --memory must be detected as an OOM
 # (24m already serves the fixture at rest; 12m makes the kernel OOM-kill it)
 vuln-container-oom mem="12m":
-    uv run python tools/security/container_run.py --expect-oom --memory {{mem}}
+    uv run python tools/security/container_run.py --expect-oom --memory {{quote(mem)}}
 
 # G7: quick tier across the configuration matrix (uvloop on/off x 1/2 workers)
 # plus the explicit-caps operational config; verdicts must agree (G7-1/G7-2).
@@ -265,7 +265,7 @@ vuln-reachability tier="quick" workers="1":
     # .coverage.* file before combine
     (setsid env PYTHONPATH=$PWD/tools/security/covproc \
         COVERAGE_PROCESS_START=$PWD/.coveragerc-reach \
-        BB_WORKERS={{workers}} \
+        BB_WORKERS={{quote(workers)}} \
         uv run python tools/security/fixture_app.py --port 8123 \
         --tls-port 8444 > /tmp/bla526-research/reach-fixture.log 2>&1 &)
     for _ in $(seq 1 40); do
@@ -274,7 +274,7 @@ vuln-reachability tier="quick" workers="1":
     done
     echo "fixture processes: $(pgrep -fc 'fixture_app.py --port 8123')"
     uv run python tools/security/probe.py --base-url http://127.0.0.1:8123 \
-        --h2-url https://127.0.0.1:8444 --tier {{tier}} \
+        --h2-url https://127.0.0.1:8444 --tier {{quote(tier)}} \
         > bench/results/security/reachability-probe.txt 2>&1 || true
     pgrep -f "fixture_app.py --port 8123" | xargs -r kill -INT
     # wait for every interpreter to write its data file
@@ -307,65 +307,69 @@ fuzz-seed:
 fuzz-http1 t="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    t={{quote(t)}}
+    [[ $t =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $t" >&2; exit 2; }
     export UV_CACHE_DIR=$PWD/.uv-cache XDG_RUNTIME_DIR=/tmp/xdg-runtime
     if ! uv run python -c 'import atheris' 2>/dev/null; then
         echo "atheris is not installed: uv pip install atheris (docs/security/probe.md, G6)"
         exit 3
     fi
     mkdir -p /tmp/bla526-fuzz-http1
-    timeout -k 5 $(( {{t}} + 30 )) uv run python tools/security/fuzz_run.py http1 \
-        -max_total_time={{t}} -artifact_prefix=/tmp/bla526-fuzz-http1/ corpus/ || [ $? -eq 124 ]
+    timeout -k 5 $(( t + 30 )) uv run python tools/security/fuzz_run.py http1 \
+        -max_total_time="$t" -artifact_prefix=/tmp/bla526-fuzz-http1/ corpus/ || [ $? -eq 124 ]
 
 fuzz-http2 t="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    t={{quote(t)}}
+    [[ $t =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $t" >&2; exit 2; }
     export UV_CACHE_DIR=$PWD/.uv-cache XDG_RUNTIME_DIR=/tmp/xdg-runtime
     if ! uv run python -c 'import atheris' 2>/dev/null; then
         echo "atheris is not installed: uv pip install atheris (docs/security/probe.md, G6)"
         exit 3
     fi
     mkdir -p /tmp/bla526-fuzz-http2
-    timeout -k 5 $(( {{t}} + 30 )) uv run python tools/security/fuzz_run.py http2 \
-        -max_total_time={{t}} -artifact_prefix=/tmp/bla526-fuzz-http2/ corpus/ || [ $? -eq 124 ]
+    timeout -k 5 $(( t + 30 )) uv run python tools/security/fuzz_run.py http2 \
+        -max_total_time="$t" -artifact_prefix=/tmp/bla526-fuzz-http2/ corpus/ || [ $? -eq 124 ]
 
 fuzz-all t="60": (fuzz-http1 t) (fuzz-http2 t)
 
 # YouTrack REST access. Credentials are read only by scripts/youtrack.sh.
 yt-search query='project: BLA #Unresolved':
-    scripts/youtrack.sh search "{{query}}"
+    scripts/youtrack.sh search {{quote(query)}}
 
 yt-show issue:
-    scripts/youtrack.sh show "{{issue}}"
+    scripts/youtrack.sh show {{quote(issue)}}
 
 yt-version name:
-    scripts/youtrack.sh version "{{name}}"
+    scripts/youtrack.sh version {{quote(name)}}
 
 yt-version-release name date:
-    scripts/youtrack.sh version-release "{{name}}" "{{date}}"
+    scripts/youtrack.sh version-release {{quote(name)}} {{quote(date)}}
 
 yt-create summary description:
-    scripts/youtrack.sh create "{{summary}}" "{{description}}"
+    scripts/youtrack.sh create {{quote(summary)}} {{quote(description)}}
 
 yt-comment issue text:
-    scripts/youtrack.sh comment "{{issue}}" "{{text}}"
+    scripts/youtrack.sh comment {{quote(issue)}} {{quote(text)}}
 
 yt-attach issue file:
-    scripts/youtrack.sh attach "{{issue}}" "{{file}}"
+    scripts/youtrack.sh attach {{quote(issue)}} {{quote(file)}}
 
 # Replace an issue's description with the contents of a file
 yt-update issue description_file:
-    scripts/youtrack.sh update "{{issue}}" "{{description_file}}"
+    scripts/youtrack.sh update {{quote(issue)}} {{quote(description_file)}}
 
 # Read a Knowledge Base article (BLA-A-<n>); no id lists them all
 yt-article article='':
-    scripts/youtrack.sh article {{article}}
+    scripts/youtrack.sh article {{ if article == '' { '' } else { quote(article) } }}
 
 # Replace a Knowledge Base article's body.  ASK THE USER FIRST — see AGENTS.md
 yt-article-update article content_file:
-    scripts/youtrack.sh article-update "{{article}}" "{{content_file}}"
+    scripts/youtrack.sh article-update {{quote(article)}} {{quote(content_file)}}
 
 yt-command issue command:
-    scripts/youtrack.sh command "{{issue}}" "{{command}}"
+    scripts/youtrack.sh command {{quote(issue)}} {{quote(command)}}
 
 yt-close issue:
-    scripts/youtrack.sh close "{{issue}}"
+    scripts/youtrack.sh close {{quote(issue)}}

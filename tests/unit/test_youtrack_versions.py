@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -71,3 +73,32 @@ def test_invalid_release_date_never_contacts_tracker(tmp_path, date):
     )
     assert result.returncode != 0
     assert not called.exists()
+
+
+@pytest.mark.skipif(shutil.which('just') is None, reason='needs just')
+def test_a_recipe_hands_its_text_over_unchanged(tmp_path):
+    curl = tmp_path / 'curl'
+    curl.write_text(f'#!{sys.executable}\nimport sys\nopen({str(tmp_path / "sent")!r}, "w").write(sys.stdin.read())\nprint("{{}}")\n')
+    curl.chmod(0o755)
+    text = f'`touch {tmp_path / "ran"}` $(touch {tmp_path / "ran"}) $HOME "a" \'b\' \\n\n```\ncode\n```'
+    env = {**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+           'YOUTRACK_URL': 'https://example.test', 'YOUTRACK_TOKEN': 'test-token'}
+    result = subprocess.run(['just', 'yt-comment', 'BLA-1', text], cwd=Path(__file__).parents[2],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / 'sent').read_text())['text'] == text
+    assert not (tmp_path / 'ran').exists()
+
+
+def test_every_recipe_quotes_its_arguments():
+    justfile = (Path(__file__).parents[2] / 'justfile').read_text()
+    assert [use for use in re.findall(r'\{\{.*?\}\}', justfile) if 'quote(' not in use] == []
+
+
+@pytest.mark.skipif(shutil.which('just') is None, reason='needs just')
+@pytest.mark.parametrize('recipe', ['fuzz-http1', 'fuzz-http2'])
+def test_a_fuzz_time_that_is_no_number_is_refused(recipe, tmp_path):
+    result = subprocess.run(['just', recipe, f'a[$(touch {tmp_path / "ran"})]'], cwd=Path(__file__).parents[2],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2, result.stderr
+    assert not (tmp_path / 'ran').exists()
