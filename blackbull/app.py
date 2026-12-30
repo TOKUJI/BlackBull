@@ -684,12 +684,13 @@ class BlackBull(EventHooks):
                     raise
                 if e.abort:
                     raise e.error
+                self._forget_failure(conn)
                 return
             answer = self._error_handler(conn, e)
         else:
-            if not routes_errors and (failure := conn.state.get('error_exception')) is not None:
+            if not routes_errors and conn.state.get('error_exception') is not None:
                 # The protocol has logged and answered it.
-                await emit_error(self._dispatcher, conn, failure)
+                await emit_error(self._dispatcher, conn, conn.state['error_exception'])
                 self._forget_failure(conn)
             if dispatcher.has_listeners('after_handler'):
                 await dispatcher.emit(handler_event('after_handler', conn, function, None))

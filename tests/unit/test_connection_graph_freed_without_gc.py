@@ -4,6 +4,7 @@ Checked in a subprocess with the GC disabled: the test harness's own frames
 would otherwise keep the objects under test alive.
 """
 import asyncio
+import itertools
 import socket
 import struct
 import subprocess
@@ -19,7 +20,7 @@ from tests.harness import read_h2_frame, served
 
 _PROBE = textwrap.dedent('''
     import asyncio, gc, logging, socket, struct, sys
-    from blackbull import BlackBull, Response
+    from blackbull import ASGIApp, BlackBull, Response
     from blackbull.grpc import GrpcServiceRegistry
     from blackbull.native import NativeResponse
     from blackbull.utils import Scheme
@@ -59,13 +60,32 @@ _PROBE = textwrap.dedent('''
         await send({'type': 'websocket.accept'})
         event = await receive()
         await send({'type': 'websocket.send', 'text': event['text']})
+        if when == 'failed':
+            raise RuntimeError
+
+    async def foreign(scope, receive, send):
+        if scope['type'] == 'websocket':
+            return await echo(None, receive, send)
+        await receive()
+        if when != 'failed':
+            await send({'type': 'http.response.start', 'status': 200})
+            await send({'type': 'http.response.body', 'body': b'part', 'more_body': when == 'cut'})
+        if when != 'after':
+            raise RuntimeError
+
+    path = '/m' if protocol.startswith('mounted') else '/'
+    if protocol.startswith('asgi'):
+        app, protocol = ASGIApp(foreign, lifespan=False), protocol.removeprefix('asgi ')
+    elif protocol.startswith('mounted'):
+        app.mount('/m', ASGIApp(foreign, lifespan=False, mounted=True))
+        protocol = protocol.removeprefix('mounted ')
 
     async def one(server):
         wire = await server.wire()
         sock = wire.writer.get_extra_info('socket')
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         if protocol == 'http1':
-            await wire.send(b'POST / HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 2\\r\\n\\r\\nhi')
+            await wire.send(f'POST {path} HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 2\\r\\n\\r\\nhi'.encode())
             await (wire.recv_exactly(30000) if when == 'during' else
                    wire.recv_all() if when == 'cut' else wire.response())
         elif protocol == 'ws':
@@ -80,7 +100,7 @@ _PROBE = textwrap.dedent('''
             if protocol == 'grpc':
                 await client.post(1, '/s.S/M', bytes(5), fields=[('content-type', 'application/grpc')])
             else:
-                await client.post(1, '/', b'hi')
+                await client.post(1, path, b'hi')
             await client.read(lambda: 1 in client.ends
                               or when == 'during' and len(client.body.get(1, b'')) > 30000)
         if when != 'during':
@@ -119,10 +139,12 @@ _PROBE = textwrap.dedent('''
 @pytest.mark.parametrize('protocol,when', [
     ('http1', 'after'), ('http1', 'during'), ('http2', 'after'), ('http2', 'during'),
     ('http1', 'waited'), ('http2', 'waited'), ('http1', 'cut'), ('http2', 'cut'), ('ws', 'after'),
-    ('http1', 'failed'), ('http2', 'failed'), ('grpc', 'failed')])
+    ('http1', 'failed'), ('http2', 'failed'), ('grpc', 'failed'), ('ws', 'failed'),
+    *itertools.product(['asgi http1', 'asgi http2', 'mounted http1'], ['after', 'cut', 'failed']),
+    ('asgi ws', 'failed')])
 @pytest.mark.parametrize('close', ['fin', 'rst'])
 def test_a_finished_connection_is_freed_by_refcount(protocol, close, when):
-    if (sys.version_info < (3, 12, 8) and protocol == 'http2'
+    if (sys.version_info < (3, 12, 8) and protocol.endswith(('http2', 'grpc'))
             and (close == 'rst' or when == 'during')):
         pytest.skip('TaskGroup.__aexit__ before 3.12.8 keeps the group it raises '
                     'in a local, a cycle through its traceback')

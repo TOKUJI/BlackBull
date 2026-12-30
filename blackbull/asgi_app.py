@@ -169,9 +169,10 @@ class _Exchange:
     async def run(self, call, dispatcher):
         """Supervise the app until its response completes.
 
-        Returns the exception answered for.  One raised after the response
-        started, or a return before it completed, propagates: the transport
-        then ends the exchange.
+        An exception that was answered for is raised as a
+        ``_HandledResponseError``.  One raised after the response started, or a
+        return before it completed, propagates: the transport then ends the
+        exchange.
         """
         try:
             await call()
@@ -179,19 +180,16 @@ class _Exchange:
             if ends_the_task(exc):
                 raise
             if told_by_client(self.conn, exc) or self._gone and isinstance(exc, SendAfterDisconnect):
-                return None
+                return
             if isinstance(exc, _RequestBodyError):
                 status = exc.status
             else:
                 status = HTTPStatus.INTERNAL_SERVER_ERROR
                 await report_failure(dispatcher, self.conn, exc, logger)
-            if self._gone:
-                return exc
-            if self._state == _START:
+            if self._state == _START and not self._gone:
                 await self._error_response(status)
-                return exc
-            if self._state == _DONE:
-                return exc
+            if self._state == _DONE or self._gone:
+                raise _HandledResponseError(exc) from exc
             raise
         finally:
             # Even unwaited: a receive() outliving the app must not hang.
@@ -201,15 +199,16 @@ class _Exchange:
             elif not self._settled.is_set():
                 self._settle()
         if self._gone or self._state in (_DONE, _REFUSED):
-            return None
-        exc = RuntimeError('the ASGI application returned without '
-                           + ('starting a response' if self._state == _START
-                              else 'completing the response'))
-        await report_failure(dispatcher, self.conn, exc, logger)
-        if self._state == _START:
-            await self._error_response(HTTPStatus.INTERNAL_SERVER_ERROR)
-            return None
-        raise exc
+            return
+        try:
+            raise RuntimeError('the ASGI application returned without '
+                               + ('starting a response' if self._state == _START
+                                  else 'completing the response'))
+        except RuntimeError as exc:
+            await report_failure(dispatcher, self.conn, exc, logger)
+            if self._state != _START:
+                raise
+        await self._error_response(HTTPStatus.INTERNAL_SERVER_ERROR)
 
     async def _error_response(self, status: HTTPStatus):
         self._state = _DONE
@@ -350,15 +349,13 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
             exchange.scope['method'] = conn.state.get('_original_method', conn.method)
             exchange.scope['state'] = self._lifespan_state.copy()
             try:
-                exc = await exchange.run(
+                await exchange.run(
                     lambda: self.app(exchange.scope, exchange.receive, exchange.send),
                     self._mount_owner._dispatcher)
             except BaseException as exc:
-                if ends_the_task(exc):
+                if ends_the_task(exc) or isinstance(exc, _HandledResponseError):
                     raise
                 raise _HandledResponseError(exc, abort=True) from exc
-            if exc is not None:
-                raise _HandledResponseError(exc) from exc
         return mounted
 
     async def _lifespan_startup(self) -> None:
@@ -438,17 +435,16 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
     async def _serve_websocket(self, conn, receive, send):
         state = self._lifespan_state.copy() if self._inner is None else conn.state
         exchange = _WebSocketExchange(conn, receive, send, state)
-        exc = None
         try:
             await self.app(exchange.scope, exchange.receive, exchange.send)
         except SendAfterDisconnect:
-            return
-        except BaseException as error:
-            exc = error
-            raise
-        finally:
+            pass
+        except BaseException as exc:
             if self._inner is None:
                 await emit_scope_end(self._dispatcher, conn, exc, completed=False)
+            raise
+        if self._inner is None:
+            await emit_scope_end(self._dispatcher, conn, None, completed=False)
 
     async def _serve(self, conn, exchange):
         dispatcher = self._dispatcher
@@ -466,19 +462,27 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
             called = True
             await app(exchange.scope, exchange.receive, exchange.send)
 
-        exc = None
+        # A failure is held only by its except clause: its traceback holds this frame.
         try:
-            exc = await exchange.run(call, dispatcher)
-        except BaseException as e:
-            exc = e
+            await exchange.run(call, dispatcher)
+        except _HandledResponseError as handled:
+            await self._ended(conn, called, handled.error)
+        except BaseException as exc:
+            await self._ended(conn, called, exc)
             raise
+        else:
+            await self._ended(conn, called, None)
+        conn.state.pop('error_exception', None)
+
+    async def _ended(self, conn, called: bool, exc: BaseException | None) -> None:
+        """Tell that the request is over; the app was *called*, and *exc* came out."""
+        dispatcher = self._dispatcher
+        try:
+            if called and dispatcher.has_listeners('after_handler'):
+                await dispatcher.emit(handler_event('after_handler', conn, self.app, exc))
         finally:
-            try:
-                if called and dispatcher.has_listeners('after_handler'):
-                    await dispatcher.emit(handler_event('after_handler', conn, app, exc))
-            finally:
-                await emit_scope_end(dispatcher, conn, exc, completed=True,
-                                     disconnected=disconnected(conn))
+            await emit_scope_end(dispatcher, conn, exc, completed=True,
+                                 disconnected=disconnected(conn))
 
 
 class _MountedASGIApp(ASGIApp):
