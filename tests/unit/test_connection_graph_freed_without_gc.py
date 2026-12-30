@@ -21,6 +21,7 @@ _PROBE = textwrap.dedent('''
     import asyncio, gc, logging, socket, struct, sys
     from blackbull import BlackBull, Response
     from blackbull.grpc import GrpcServiceRegistry
+    from blackbull.native import NativeResponse
     from blackbull.utils import Scheme
     from tests.harness import WebSocketWire, served
     from tests.integration.test_h2_send_order import Client
@@ -35,6 +36,12 @@ _PROBE = textwrap.dedent('''
     @registry.method('/s.S/M')
     async def method(request, context):
         raise RuntimeError
+
+    if when == 'cut':
+        @app.use
+        async def failing(conn, receive, send, call_next):
+            await send(NativeResponse(status=200, header=[], body=b'part', more_body=True))
+            raise RuntimeError
 
     @app.route(path='/', methods=['POST'])
     async def root(conn, receive, send):
@@ -59,7 +66,8 @@ _PROBE = textwrap.dedent('''
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         if protocol == 'http1':
             await wire.send(b'POST / HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 2\\r\\n\\r\\nhi')
-            await (wire.recv_exactly(30000) if when == 'during' else wire.response())
+            await (wire.recv_exactly(30000) if when == 'during' else
+                   wire.recv_all() if when == 'cut' else wire.response())
         elif protocol == 'ws':
             ws = WebSocketWire(wire, False)
             assert await ws.open('/ws') == 101
@@ -110,7 +118,7 @@ _PROBE = textwrap.dedent('''
 
 @pytest.mark.parametrize('protocol,when', [
     ('http1', 'after'), ('http1', 'during'), ('http2', 'after'), ('http2', 'during'),
-    ('http1', 'waited'), ('http2', 'waited'), ('ws', 'after'),
+    ('http1', 'waited'), ('http2', 'waited'), ('http1', 'cut'), ('http2', 'cut'), ('ws', 'after'),
     ('http1', 'failed'), ('http2', 'failed'), ('grpc', 'failed')])
 @pytest.mark.parametrize('close', ['fin', 'rst'])
 def test_a_finished_connection_is_freed_by_refcount(protocol, close, when):

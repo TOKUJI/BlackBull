@@ -724,16 +724,16 @@ class BlackBull(EventHooks):
         conn.state.update({'error_status': status, 'error_exception': exc})
         return self._error_router.resolve(type(exc), status)
 
-    async def _end_unanswered(self, conn, receive, send, exc: BaseException | None) -> None:
+    async def _end_unanswered(self, conn, receive, send, exc: BaseException | None) -> bool:
         """End what the middleware and handlers left with *exc*, or without a
         whole response (``None``): report it, and answer while no final head
-        has been sent.  Otherwise the server cuts the response; *exc* is raised,
-        for an ASGI host to do the same."""
+        has been sent.  Otherwise the server cuts the response; ``False`` then
+        says to raise *exc*, for an ASGI host to do the same."""
         state = conn.state
         raised = exc is not None
         if exc is None:
             if client_given_up(conn):
-                return
+                return True
             status = state.get('error_status')
             if status is None:
                 exc = RuntimeError('the handler returned without completing the response')
@@ -742,7 +742,7 @@ class BlackBull(EventHooks):
                 # and of a 5xx the failure is reported already.
                 exc = RuntimeError(f'the error handler for {int(status)} left its answer unfinished')
         elif told_by_client(conn, exc):
-            return
+            return True
         if exc is not None:
             await self._report(conn, exc)
         if conn.type == 'http' and not getattr(send, 'begun', True) and not client_given_up(conn):
@@ -761,18 +761,29 @@ class BlackBull(EventHooks):
                     if ends_the_task(failure):
                         raise
                     if failure is cut or told_by_client(conn, failure):
-                        return
+                        return True
                     await self._report(conn, failure)
                     self._error_handler(conn, failure)      # its status is the default answer's
                 if send.begun:
                     break
-        if getattr(send, 'answered', False) or not raised:
-            self._forget_failure(conn)
-        else:
-            try:
-                raise exc
-            finally:
-                exc = None      # as in __call__
+        if raised and not getattr(send, 'answered', False):
+            return False
+        self._forget_failure(conn)
+        return True
+
+    async def _end_scope(self, target, request, send, raised: BaseException | None) -> None:
+        """Tell that *request* is over, after the whole middleware chain and what
+        it buffered; *raised* came out of the chain."""
+        dispatcher = self._dispatcher
+        state = request.state
+        failure = (state.get('error_exception')
+                   if raised is None or told_by_client(request, raised) else raised)
+        ends = request.type == 'http' and dispatcher.has_any_listeners(_REQUEST_END_EVENTS)
+        gone = ends and (
+            request.disconnected or (target is not request and disconnected(target)))
+        await emit_scope_end(dispatcher, request, failure, completed=ends, disconnected=gone)
+        if failure is not raised or getattr(send, 'answered', False):     # else it goes on
+            state.pop('error_exception', None)
 
     def _build_chain(self):
         chain = self._dispatch
@@ -850,33 +861,23 @@ class BlackBull(EventHooks):
                 and request.type in self._wraps_receive):
             receive = DictReceive(receive)
 
-        exc: BaseException | None = None
+        dispatcher = self._dispatcher
         try:
+            await self._chain(request, receive, send)
+        except BaseException as e:      # kept in no other local: its traceback holds this frame
             try:
-                await self._chain(request, receive, send)
-            except BaseException as e:
-                if not told_by_client(request, e):
-                    exc = e
-                if ends_the_task(e):
+                if ends_the_task(e) or not await self._end_unanswered(request, receive, send, e):
                     raise
-                await self._end_unanswered(request, receive, send, e)
-            else:
+            finally:
+                if dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
+                    await self._end_scope(target, request, send, e)
+        else:
+            try:
                 if not getattr(send, 'answered', True) and request.type == 'http':
                     await self._end_unanswered(request, receive, send, None)
-        finally:
-            # After the whole middleware chain, including buffered responses.
-            dispatcher = self._dispatcher
-            if dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
-                want_request_end = (request.type == 'http'
-                                    and dispatcher.has_any_listeners(_REQUEST_END_EVENTS))
-                gone = want_request_end and (
-                    request.disconnected or (target is not request and disconnected(target)))
-                await emit_scope_end(
-                    dispatcher, request, exc or request.state.get('error_exception'),
-                    completed=want_request_end, disconnected=gone)
-                if exc is None or getattr(send, 'answered', False):     # else it is raised
-                    request.state.pop('error_exception', None)
-            exc = None          # its traceback holds this frame
+            finally:
+                if dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
+                    await self._end_scope(target, request, send, None)
 
     def to_asgi(self):
         """Return the ASGI 3.0 callable to hand to an external host (uvicorn …).
