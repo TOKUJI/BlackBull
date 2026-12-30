@@ -334,26 +334,28 @@ def test_what_a_cancelled_send_has_written_is_not_written_again_on_http1(kind, w
     asyncio.run(main())
 
 
-@pytest.mark.parametrize('kind,status', [('unary', '0'), ('streaming', '4')])
+@pytest.mark.parametrize('force_asgi', ['0', '1'])
+@pytest.mark.parametrize('client_streaming', [False, True])
+@pytest.mark.parametrize('streaming', [False, True])
 def test_a_grpc_deadline_that_expires_while_the_response_waits_sends_no_second_one(
-        kind, status, caplog):
-    """The unary response is out; the message of the stream is, its status is not."""
+        streaming, client_streaming, force_asgi, time_limit, caplog):  # noqa: F811
+    """The message is out; its status is too only where both are one send: unary, not as ASGI events."""
+    status = '4' if streaming or force_asgi == '1' else '0'
+    time_limit(force_asgi, 'BB_FORCE_ASGI_SCOPE')
     app, registry, begin = _app(), GrpcServiceRegistry(), asyncio.Event()
     _big(app, begin)
 
-    if kind == 'unary':
-        @registry.method('/s.S/M')
-        async def method(request, context):
-            begin.set()
-            await asyncio.sleep(0.05)
-            return b'hello'
-    else:
-        @registry.method('/s.S/M')
-        async def method(request, context):
-            begin.set()
-            await asyncio.sleep(0.05)
-            yield b'hello'
+    async def unary(request, context):
+        if client_streaming:
+            assert [message async for message in request] == [b'']
+        begin.set()
+        await asyncio.sleep(0.05)
+        return b'hello'
 
+    async def stream(request, context):
+        yield await unary(request, context)
+
+    registry.add_method('/s.S/M', stream if streaming else unary, client_streaming=client_streaming)
     app.enable_grpc(registry)
 
     async def main():
