@@ -7,6 +7,7 @@ path with no consumer detection.
 """
 import pytest
 
+from blackbull import BlackBull
 from blackbull.server.sender import HTTP1Sender, AbstractWriter
 from blackbull.native import NativeResponse
 from blackbull.asgi import ASGIEvent
@@ -205,7 +206,10 @@ class TestNativeResponsePath:
 
     @pytest.mark.parametrize('more_body', [False, True])
     async def test_trailers_beside_their_head_and_body_are_sent(self, more_body):
-        async def app(conn, receive, send):
+        app = BlackBull()
+
+        @app.route(path='/')
+        async def handler(conn, receive, send):
             await send(NativeResponse(status=200, header=[], body=b'Hi', more_body=more_body,
                                       trailers=[(b'x-t', b'v')]))
 
