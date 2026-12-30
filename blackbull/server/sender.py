@@ -1335,12 +1335,13 @@ class HTTP2Sender(BaseSender):
                 await self._write(frame)
             return
 
-        offset, deadline, max_frame_size = 0, None, self.max_frame_size
+        offset, deadline = 0, None
         try:
             while offset < total:
                 if self._closed or self._writer.peer_gone:
                     self._peer_lost |= self._writer.peer_gone
-                    return self._refuse_send()
+                    self._refuse_send()
+                    return
                 size = min(self._conn_window.size, self.stream_window_size,
                            total - offset, _DATA_WRITE_OCTETS)
                 if size <= 0:
@@ -1352,11 +1353,13 @@ class HTTP2Sender(BaseSender):
                     continue
                 parts = [head] if head else []
                 head, deadline, end = b'', None, offset + size
+                max_frame_size = self._factory.peer_max_frame_size
                 while offset < end:
                     chunk = body[offset:min(offset + max_frame_size, end)]
-                    offset += len(chunk)
+                    length = len(chunk)
+                    offset += length
                     last = end_stream and offset == total
-                    parts += (len(chunk).to_bytes(3, 'big')
+                    parts += (length.to_bytes(3, 'big')
                               + (_DATA_END if last else _DATA) + sid_bytes, chunk)
                 await self._write_flow_controlled(parts, size)
         except asyncio.CancelledError:

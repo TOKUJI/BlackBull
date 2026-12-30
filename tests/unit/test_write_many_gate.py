@@ -18,18 +18,20 @@ expressing *what* they have (``_write_many((a, b))``), not *how* to send it.
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import patch
 
 import pytest
 
+from blackbull import BlackBull
 from blackbull.native import NativeResponse
-from blackbull.protocol.frame import FrameFactory
 from blackbull.server.sender import (
     _VECTORED_JOIN_THRESHOLD,
     AbstractWriter,
-    ConnectionWindow,
+    AsyncioWriter,
     HTTP1Sender,
-    HTTP2Sender,
 )
+from tests.harness import served
+from tests.integration.test_h2_send_order import Client, WINDOW
 
 
 class _RecordingWriter(AbstractWriter):
@@ -209,24 +211,51 @@ class TestGateOverARealSocket:
 
 @pytest.mark.asyncio
 async def test_http1_trailers_are_one_write():
-    writer = _RecordingWriter()
-    sender = _sender(writer)
-    await sender(NativeResponse(status=200, header=[], expects_trailers=True,
-                                body=b'ok', more_body=True))
-    writer.write_calls.clear()
-    await sender(NativeResponse(trailers=[(b'x-%d' % n, b'v') for n in range(8)]))
-    assert writer.write_calls == [
-        b'0\r\n' + b''.join(b'x-%d: v\r\n' % n for n in range(8)) + b'\r\n']
+    app = BlackBull()
+    trailers = [(b'x-%d' % n, b'v') for n in range(8)]
+
+    @app.route(path='/')
+    async def answer(conn, receive, send):
+        await send(NativeResponse(status=200, header=[], expects_trailers=True,
+                                  body=b'ok', more_body=True))
+        await send(NativeResponse(trailers=trailers))
+
+    async with served(app) as server:
+        wire = await server.wire()
+        with patch.object(AsyncioWriter, 'write', autospec=True,
+                          side_effect=AsyncioWriter.write) as write:
+            await wire.send(b'GET / HTTP/1.1\r\nHost: a\r\nTE: trailers\r\n\r\n')
+            response = await wire.response()
+        assert response.status == 200
+        assert response.body == b'ok'
+        assert response.trailers == trailers
+        assert write.call_args.args[1] == (
+            b'0\r\n' + b''.join(k + b': ' + v + b'\r\n' for k, v in trailers) + b'\r\n')
 
 
 @pytest.mark.asyncio
 async def test_an_http2_body_is_written_as_far_as_credit_goes_in_bounded_writes():
-    size = 17 * 1024 * 1024         # more than the length field of a frame can say
-    writer = _RecordingWriter()
-    sender = HTTP2Sender(writer, FrameFactory(), 1, conn_window=ConnectionWindow(size),
-                         initial_window=size)
-    await sender(NativeResponse(status=200, header=[], body=bytes(size)))
-    assert not writer.write_calls
-    sizes = [sum(map(len, parts)) for parts in writer.writelines_calls]
-    assert len(sizes) == size // (64 * 1024)
-    assert max(sizes) <= 64 * 1024 + 1024      # frame heads and the field block
+    app = BlackBull()
+    size = 17 * 1024 * 1024
+    body = bytes(range(251)) * (size // 251 + 1)
+    body = body[:size]
+
+    @app.route(path='/')
+    async def answer(conn, receive, send):
+        await send(NativeResponse(status=200, header=[], body=body))
+
+    async with served(app) as server:
+        wire = await server.wire()
+        client = Client(wire)
+        await client.start(window=size)
+        await client.allow(0, size - WINDOW)
+        with patch.object(AsyncioWriter, 'writelines', autospec=True,
+                          side_effect=AsyncioWriter.writelines) as writes:
+            await client.get(1, '/')
+            await client.read(lambda: 1 in client.heads)
+            assert client.heads[1][':status'] == '200'
+            await client.expect_data(1, body)
+        sizes = [sum(map(len, call.args[1])) for call in writes.call_args_list]
+        assert sum(sizes) >= size + 9 * (size // 16384)
+        assert len(sizes) == size // (64 * 1024)
+        assert max(sizes) <= 64 * 1024 + 1024

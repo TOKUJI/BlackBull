@@ -83,6 +83,18 @@ class Client:
             if kind in (DATA, HEADERS) and flags & 1:
                 self.ends[stream] = 'end'
 
+    async def expect_data(self, stream: int, body: bytes) -> None:
+        offset = 0
+        while offset < len(body):
+            kind, flags, sid, payload = await read_h2_frame(self._reader)
+            if kind == SETTINGS:
+                continue
+            assert (kind, sid) == (DATA, stream)
+            assert 0 < len(payload) <= 16384
+            assert payload == body[offset:offset + len(payload)]
+            offset += len(payload)
+            assert flags == int(offset == len(body))
+
     async def finish(self, stream: int) -> str | int:
         await self.read(lambda: stream in self.ends)
         return self.ends[stream]
@@ -359,14 +371,43 @@ def test_a_first_chunk_is_not_lost_when_credit_comes_late(run, time_limit):
 
 
 @LOOPS
+def test_data_respects_a_smaller_frame_limit_after_waiting_for_credit(run):
+    async def main():
+        app = BlackBull()
+        body = bytes(range(256)) * 256
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(body)
+
+        async with served(app) as server:
+            wire = await server.wire()
+            client = Client(wire)
+            await client.start(window=0)
+            await wire.send(frame(SETTINGS, 0, 0, b'\x00\x05\x00\x01\x00\x00'))
+            await client.allow(0, 1)
+            await client.get(1, '/')
+            await client.read(lambda: 1 in client.heads)
+            await wire.send(frame(SETTINGS, 0, 0, b'\x00\x05\x00\x00\x40\x00'))
+            await client.allow(1, len(body))
+            await client.expect_data(1, body)
+
+    run(main())
+
+
+@LOOPS
 def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run):
+    class Unsendable(bytes):
+        def __getitem__(self, key):
+            raise TypeError('cannot slice the first chunk')
+
     async def main():
         app, _ = _app()
 
         @app.route(path='/')
         async def answer(conn, receive, send):
             await send(NativeResponse(status=200, header=[], expects_trailers=True))
-            await send(NativeResponse(body='text', more_body=True))
+            await send(NativeResponse(body=Unsendable(bytes(WINDOW)), more_body=True))
             await asyncio.sleep(0)
             await send(NativeResponse(trailers=[(b'x-end', b'1')]))
 
