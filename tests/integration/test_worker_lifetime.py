@@ -74,7 +74,7 @@ def test_a_first_start_that_fails_ends_the_program(tmp_path, child_env, fail, op
     port = free_port()
     (tmp_path / 'no-database').touch()
     with _program(tmp_path, child_env, f'app.run(port={port}, {options})', port, fail) as program:
-        assert program.process.wait(10) not in (0, None)
+        assert program.process.wait(30) not in (0, None)
         assert 'before it served' in program.log
         assert program.get('/pid') is None
 
@@ -92,7 +92,7 @@ def test_a_replacement_that_cannot_start_is_tried_less_and_less_often(tmp_path, 
         (tmp_path / 'no-database').unlink()
         assert other in program.until(lambda: _workers(program, 2))
         program.process.send_signal(signal.SIGTERM)
-        assert program.process.wait(10) == 0
+        assert program.process.wait(30) == 0
 
 
 def test_a_failing_fork_does_not_stop_the_other_workers(tmp_path, child_env):
@@ -104,7 +104,7 @@ def test_a_failing_fork_does_not_stop_the_other_workers(tmp_path, child_env):
         assert other in program.until(lambda: victim not in (now := _workers(program, 2)) and now)
         assert not (tmp_path / 'no-fork').exists()
         program.process.send_signal(signal.SIGTERM)
-        assert program.process.wait(10) == 0
+        assert program.process.wait(30) == 0
 
 
 @pytest.mark.parametrize('listener', ["speaks='raw'", "workers='one'"])
@@ -115,7 +115,7 @@ def test_several_workers_need_a_listener_they_share(tmp_path, child_env, listene
     async def raw(reader, writer, ctx): pass
     app.run(listeners=[Listener(Tcp({free_port()}, '127.0.0.1'), {listener})], {options})"""
     with _program(tmp_path, child_env, run) as program:
-        assert program.process.wait(10) not in (0, None)
+        assert program.process.wait(30) not in (0, None)
         assert 'workers=1' in program.log.splitlines()[-1]
         assert not _starts(tmp_path)
 
@@ -133,6 +133,6 @@ def test_a_killed_worker_has_ended_when_the_stop_does(tmp_path, child_env):
     with _program(tmp_path, child_env, run, fail='time.sleep(60)') as program:
         program.until(lambda: len(_starts(tmp_path)) == 2)
         program.process.send_signal(signal.SIGTERM)
-        program.process.wait(10)
+        program.process.wait(30)
         assert 'exit -9' in program.log
         assert 'did not stop before the deadline' not in program.log

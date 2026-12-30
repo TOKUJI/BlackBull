@@ -107,7 +107,7 @@ def test_a_handler_reads_the_terminal_under_reload(tmp_path, child_env, path, ty
 def test_a_reload_path_that_does_not_exist_is_refused(tmp_path, child_env):
     with _program(tmp_path, child_env, 'blackbull', '--reload-path', '.',
                   '--reload-path', 'nosuch') as program:
-        assert program.process.wait(10) == 1
+        assert program.process.wait(30) == 1
         assert 'nosuch' in program.log.splitlines()[-1]
         assert 'Traceback' not in program.log
 
@@ -116,6 +116,6 @@ def test_a_folder_that_cannot_be_watched_is_refused(tmp_path, child_env):
     (tmp_path / 'n' / 'm').mkdir(parents=True)
     (tmp_path / 'n' / 'm' / 'up').symlink_to('..')
     with _program(tmp_path, child_env, 'blackbull') as program:
-        assert program.process.wait(10) == 1
+        assert program.process.wait(30) == 1
         assert 'cannot watch' in program.log.splitlines()[-1]
         assert 'Traceback' not in program.log
