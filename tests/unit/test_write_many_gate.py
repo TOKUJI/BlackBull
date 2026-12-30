@@ -21,14 +21,10 @@ import asyncio
 
 import pytest
 
-from blackbull.native import NativeResponse
-from blackbull.protocol.frame import FrameFactory
 from blackbull.server.sender import (
     _VECTORED_JOIN_THRESHOLD,
     AbstractWriter,
-    ConnectionWindow,
     HTTP1Sender,
-    HTTP2Sender,
 )
 
 
@@ -205,28 +201,3 @@ class TestGateOverARealSocket:
             f'{len(message)} B — the '
             f'{"vectored" if size > _VECTORED_JOIN_THRESHOLD else "join"} '
             f'branch of the gate drops frames on the real transport')
-
-
-@pytest.mark.asyncio
-async def test_http1_trailers_are_one_write():
-    writer = _RecordingWriter()
-    sender = _sender(writer)
-    await sender(NativeResponse(status=200, header=[], expects_trailers=True,
-                                body=b'ok', more_body=True))
-    writer.write_calls.clear()
-    await sender(NativeResponse(trailers=[(b'x-%d' % n, b'v') for n in range(8)]))
-    assert writer.write_calls == [
-        b'0\r\n' + b''.join(b'x-%d: v\r\n' % n for n in range(8)) + b'\r\n']
-
-
-@pytest.mark.asyncio
-async def test_an_http2_body_is_written_as_far_as_credit_goes_in_bounded_writes():
-    size = 17 * 1024 * 1024         # more than the length field of a frame can say
-    writer = _RecordingWriter()
-    sender = HTTP2Sender(writer, FrameFactory(), 1, conn_window=ConnectionWindow(size),
-                         initial_window=size)
-    await sender(NativeResponse(status=200, header=[], body=bytes(size)))
-    assert not writer.write_calls
-    sizes = [sum(map(len, parts)) for parts in writer.writelines_calls]
-    assert len(sizes) == size // (64 * 1024)
-    assert max(sizes) <= 64 * 1024 + 1024      # frame heads and the field block

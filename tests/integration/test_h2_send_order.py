@@ -16,6 +16,7 @@ from tests.integration.test_connection_close import LOOPS
 pytestmark = pytest.mark.integration
 
 DATA, HEADERS, RST_STREAM, SETTINGS, WINDOW_UPDATE = 0, 1, 3, 4, 8
+INITIAL_WINDOW_SIZE, MAX_FRAME_SIZE = 4, 5
 INTERNAL_ERROR, CANCEL = 2, 8
 WINDOW = 65_535
 frame = WebSocketWire.h2_frame
@@ -39,16 +40,21 @@ class Client:
         self._reader = getattr(wire, 'reader', wire)
         self._encoder, self._decoder = Encoder(), Decoder()
         self.heads: dict[int, dict] = {}
-        self.body: dict[int, bytes] = {}
+        self.body: dict[int, bytearray] = {}
+        self.largest = 0                            # DATA payload
         self.trailers: dict[int, dict] = {}
         self.ends: dict[int, str | int] = {}        # 'end', or the code of RST_STREAM
         self.credit = 0                             # given back to the connection
 
     async def start(self, *paths: str, window: int = WINDOW) -> None:
-        settings = b'\x00\x04' + window.to_bytes(4, 'big')
-        await self._wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(SETTINGS, 0, 0, settings))
+        await self._wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n')
+        await self.set(INITIAL_WINDOW_SIZE, window)
         for at, path in enumerate(paths):
             await self.get(2 * at + 1, path)
+
+    async def set(self, setting: int, value: int) -> None:
+        await self._wire.send(frame(SETTINGS, 0, 0, setting.to_bytes(2, 'big')
+                                    + value.to_bytes(4, 'big')))
 
     async def get(self, stream: int, path: str, *, end: bool = True,
                   method: str = 'GET') -> None:
@@ -71,7 +77,8 @@ class Client:
             kind, flags, stream, payload = await read_h2_frame(self._reader)
             if kind == DATA:
                 assert stream not in self.ends, 'DATA after the end of the stream'
-                self.body[stream] = self.body.get(stream, b'') + payload
+                self.body.setdefault(stream, bytearray()).extend(payload)
+                self.largest = max(self.largest, len(payload))
             elif kind == HEADERS:
                 fields = dict(self._decoder.decode(payload))
                 (self.heads if ':status' in fields else self.trailers)[stream] = fields
@@ -359,22 +366,80 @@ def test_a_first_chunk_is_not_lost_when_credit_comes_late(run, time_limit):
 
 
 @LOOPS
-def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run):
+def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run, time_limit):
+    time_limit(0.3)
+
     async def main():
         app, _ = _app()
 
         @app.route(path='/')
         async def answer(conn, receive, send):
             await send(NativeResponse(status=200, header=[], expects_trailers=True))
-            await send(NativeResponse(body='text', more_body=True))
-            await asyncio.sleep(0)
+            chunk = asyncio.create_task(send(NativeResponse(body=b'lost', more_body=True)))
+            await asyncio.wait([chunk])
+            await asyncio.sleep(0.6)
             await send(NativeResponse(trailers=[(b'x-end', b'1')]))
 
         async with served(app) as server:
             client = Client(await server.wire(alpn=['h2']))
-            await client.start('/')
-            assert await client.finish(1) == INTERNAL_ERROR
+            await client.start('/', window=0)
+            assert await client.finish(1) == CANCEL
             assert 1 not in client.trailers
+
+    run(main())
+
+
+# -- frames and writes --------------------------------------------------------
+
+@LOOPS
+def test_a_body_that_waited_keeps_to_the_frame_size_the_client_allows_now(run):
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer():
+            return bytes(100_000)
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start(window=0)
+            await client.set(MAX_FRAME_SIZE, 65_536)
+            await client.get(1, '/')
+            await client.read(lambda: 1 in client.heads)
+            await client.set(MAX_FRAME_SIZE, 16_384)
+            await client.allow(1, 60_000)
+            await client.read(lambda: len(client.body.get(1, b'')) == 60_000)
+            assert client.largest == 16_384
+
+    run(main())
+
+
+@LOOPS
+def test_a_large_body_arrives_whole_and_lets_another_response_through(run):
+    size = 17 * 1024 * 1024         # more than the length field of a frame can say
+
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def large():
+            return bytes(size)
+
+        @app.route(path='/other')
+        async def small():
+            return b'ok'
+
+        async with served(app) as server:
+            client = Client(await server.lazy_wire(alpn=['h2'], rcvbuf=65_536))
+            await client.start('/', window=1 << 25)
+            await client.allow(0, 1 << 25)
+            await asyncio.sleep(0.3)        # the socket takes no more
+            await client.get(3, '/other')
+            assert await client.finish(3) == 'end'
+            assert len(client.body[1]) < size // 2
+            assert await client.finish(1) == 'end'
+            assert len(client.body[1]) == size
+            assert client.largest == 16_384
 
     run(main())
 
