@@ -24,6 +24,8 @@ class _CapturingSender:
     async def __call__(self, body, status=None, headers=None):
         self.sent.append(body)
 
+    begun = True
+
     @property
     def answered(self) -> bool:
         return bool(self.sent) and not self.sent[-1].more_body

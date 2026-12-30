@@ -222,7 +222,7 @@ class TestHTTP1SenderPathsend:
         assert w.data == b''
         assert w.sendfile_calls == []
         assert s._started is False
-        assert s._completed is False
+        assert s.answered is False
 
     @pytest.mark.asyncio
     async def test_partial_sendfile_is_retried_to_completion(self, tmp_path):
@@ -235,7 +235,7 @@ class TestHTTP1SenderPathsend:
 
         assert w.sendfile_calls == [(0, 4), (2, 2)]
         assert w.data.endswith(b'body')
-        assert s._completed is True
+        assert s.answered is True
 
     @pytest.mark.asyncio
     async def test_stalled_sendfile_is_not_reported_as_complete(self, tmp_path):
@@ -246,7 +246,7 @@ class TestHTTP1SenderPathsend:
 
         with pytest.raises(ConnectionResetError, match='sendfile'):
             await s({'type': 'http.response.pathsend', 'path': path})
-        assert s._completed is False
+        assert s.answered is False
         assert s._poisoned is True
 
     @pytest.mark.asyncio
@@ -261,7 +261,7 @@ class TestHTTP1SenderPathsend:
 
         with pytest.raises(ConnectionResetError, match='pathsend'):
             await s({'type': 'http.response.pathsend', 'path': path})
-        assert s._completed is False
+        assert s.answered is False
         assert s._poisoned is True
 
     @pytest.mark.asyncio
@@ -312,7 +312,7 @@ class TestHTTP1SenderPathsend:
         with caplog.at_level('WARNING', logger='blackbull.server.sender'):
             await s({'type': 'http.response.pathsend', 'path': path})
         assert w.data == b''
-        assert s._completed is False
+        assert s.answered is False
         assert any('pathsend without buffered start' in r.message
                    for r in caplog.records)
 

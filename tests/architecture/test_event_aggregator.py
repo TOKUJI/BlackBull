@@ -19,11 +19,10 @@ def aggregator(dispatcher):
 
 @pytest.mark.asyncio
 async def test_on_error_with_exception_group(aggregator, dispatcher) -> None:
-    scope = {"type": "http"}
     eg = ExceptionGroup("multi", [ValueError("a"), RuntimeError("b")])
-    await aggregator.on_error(scope, eg)
+    await aggregator.on_error({}, eg)
     dispatcher.emit.assert_called_once_with(
-        Event("error", {"conn": scope, "exception": eg})
+        Event("error", {"conn": {}, "exception": eg})
     )
 
 

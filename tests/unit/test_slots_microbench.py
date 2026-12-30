@@ -118,9 +118,9 @@ def test_print_per_instance_sizes(capsys):
     # still owed to a stated length and whether it broke after HEADERS.
     # Every sender's `_peer_lost` records whether one of its writes found the
     # peer gone, which only the write itself knows; `_ended` whether the
-    # request is over.
+    # request is over; `_on_answered` who waits for the end of the response.
     for name, size in sizes.items():
-        assert size <= 232, (
+        assert size <= 240, (
             f'{name} is {size} bytes — far above the slots-equipped '
             f'baseline (~48-96 bytes); check that __slots__ is still in '
             f'effect.'

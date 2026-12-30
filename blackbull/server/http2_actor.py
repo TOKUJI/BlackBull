@@ -15,6 +15,7 @@ from hpack import OversizedHeaderListError
 
 from ..actor import Actor, Message
 from ..env import get_settings
+from ..errors import ends_the_task
 from ..event_aggregator import EventAggregator
 from ..logger import log, debug_gate
 from ..protocol.frame import FrameFactory
@@ -196,14 +197,13 @@ class StreamActor(Actor):
         try:
             try:
                 await self._app(self._conn, self._receive, self._send)
-            except ClientDisconnected:
-                pass  # an answer found the peer gone: an ordinary close
             except BaseException as exc:
+                if ends_the_task(exc):
+                    raise
                 if self._aggregator is not None:
                     await self._aggregator.on_error(self._conn, exc)
-                raise
-        except Exception:
-            if not self._send._closed:    # else it was reset, or the peer is gone
+            # Closed: it was reset, or the peer is gone.
+            if not (self._send._end_stream_sent or self._send._closed):
                 await self._http2_actor.send_frame(
                     self._http2_actor.factory.rst_stream(
                         self._stream.stream_id, ErrorCodes.INTERNAL_ERROR)
@@ -657,7 +657,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
             | set(self._recipients)
         )
         for stream_id in stream_ids:
-            self._retire_stream(stream_id, via_rst=False)
+            # Nothing more reaches the client: none of these completed.
+            self._retire_stream(stream_id, via_rst=False, by_peer=True)
 
     async def receive(self) -> bytes:
         """Read one HTTP/2 frame from the connection."""
@@ -772,7 +773,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     liveness.disarm()
         finally:
             # Each refers back to this actor.
-            self._task_group = self._liveness = None
+            self._task_group = self._liveness = self._credit_replay = None
             if self._reader is not None:
                 self._reader.watch_loss(None)
 

@@ -172,7 +172,7 @@ async def test_only_a_transport_body_error_keeps_its_status(
             reply = await client.request('POST', '/foreign/', body=chunks())
     assert (reply.status, reply.body) == (expected, HTTPStatus(expected).phrase.encode())
     assert reply.headers.get(b'content-type') == b'text/plain; charset=utf-8'
-    assert ('Exception in ASGI application' in caplog.text) == (source == 'app')
+    assert ('POST /foreign/ failed' in caplog.text) == (source == 'app')
 
 
 async def test_foreign_app_reading_a_stream_over_the_body_limit_answers_413(monkeypatch):

@@ -405,10 +405,10 @@ def wrap_native_send(raw_send, conn=None, *, warn_dicts: bool = True):
     # Accepted shape: event is a Response, StreamingResponse, bytes-like, dict
     # or native message; status and headers apply to the bytes form only.
     async def _send(event, status=HTTPStatus.OK, headers=()):
-        if isinstance(event, Response):
-            await raw_send(event.to_native())
-        elif type(event) is NativeResponse:
+        if type(event) is NativeResponse:
             await raw_send(event)
+        elif isinstance(event, Response):
+            await raw_send(event.to_native())
         elif isinstance(event, StreamingResponse):
             # The nested adapter closes over raw_send, not itself or stream;
             # request adapters must remain reclaimable by refcounting alone.

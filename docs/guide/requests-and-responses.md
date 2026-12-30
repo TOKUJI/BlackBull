@@ -113,7 +113,9 @@ handler itself).  A call that is cancelled loses what it had read, which
 
 For streaming uploads, iterate `conn.stream()`: it yields one chunk at a
 time, where `read_body` buffers them all.  Reading `receive()` directly is
-deprecated ([BBD011](../reference/deprecations.md)).
+deprecated ([BBD011](../reference/deprecations.md)); after the body it waits,
+and returns `http.disconnect` once the client has left or the response is
+complete.
 
 ### The body has a ceiling, and it is not the handler's job
 

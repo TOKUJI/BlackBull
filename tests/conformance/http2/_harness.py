@@ -8,13 +8,25 @@ copies predate this and can migrate to it.)
 """
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 from hpack import Encoder
 
+from blackbull.native import NativeResponse
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import FrameTypes, HeaderFrameFlags
 from blackbull.server.http2_connection import HTTP2Connection
 from blackbull.server.recipient import AbstractReader, IncompleteReadError
 from tests.harness import read_h2_frame
+
+
+def answering_app(called: list | None = None) -> AsyncMock:
+    """An app that answers every request with an empty 200; *called* gains each connection."""
+    async def answer(conn, receive, send):
+        if called is not None:
+            called.append(conn)
+        await send(NativeResponse(status=200, header=[], body=b''))
+    return AsyncMock(side_effect=answer)
 
 
 def h2_section(block, *, sid=1, split=False, end_stream=True, self_dependent=False):

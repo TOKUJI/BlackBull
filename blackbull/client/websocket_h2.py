@@ -172,7 +172,7 @@ class WebSocketH2Client:
                 if frame.end_stream or (limit and interim > limit):
                     raise HandshakeError('invalid interim CONNECT response')
         except BaseException:
-            if sender is not None and sender.headers_sent and not _ended(frame, queue):
+            if sender is not None and sender.begun and not _ended(frame, queue):
                 client._cancel_stream(self._stream_id)
             client.unregister_raw_stream(self._stream_id)
             raise

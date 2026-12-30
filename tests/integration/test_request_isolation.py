@@ -227,12 +227,10 @@ async def test_a_read_prepared_in_a_request_takes_nothing_from_the_next(
         except ClientDisconnected:
             return 'ended'
 
-    @app.use
-    @as_middleware
-    async def keeps(conn, receive, send, call_next):
+    async def keeps(conn, receive, send):       # below any middleware: the server's own send
         if conn.path == '/first':
             left.append(asyncio.create_task(read(body_of(receive, send).next_chunk())))
-        await call_next(conn, receive, send)
+        await app(conn, receive, send)
 
     @app.route(path='/first', methods=['POST'])
     async def first(conn):
@@ -244,7 +242,7 @@ async def test_a_read_prepared_in_a_request_takes_nothing_from_the_next(
         await asyncio.wait(left, timeout=2)
         return await conn.body()
 
-    assert (await _bodies(app, client_type, ('POST', '/first', b'one'),
+    assert (await _bodies(keeps, client_type, ('POST', '/first', b'one'),
                           ('POST', '/second', b'two')))[1] == b'two'
     assert await asyncio.wait_for(left[0], 1) == got
 
@@ -523,9 +521,7 @@ async def test_the_access_log_line_is_written_in_the_requests_context(client_typ
 
 @pytest.mark.asyncio
 @CLIENTS
-@pytest.mark.parametrize('failing_interceptor', [False, True])
-async def test_a_request_that_times_out_is_cancelled_in_its_context(
-        monkeypatch, client_type, failing_interceptor):
+async def test_a_request_that_times_out_is_cancelled_in_its_context(monkeypatch, client_type):
     from blackbull.env import reset_settings_cache
     monkeypatch.setenv('BB_REQUEST_TIMEOUT', '0.05')
     reset_settings_cache()
@@ -533,11 +529,9 @@ async def test_a_request_that_times_out_is_cancelled_in_its_context(
     users = []
     errors = []
 
-    if failing_interceptor:
-        @app.intercept('error')
-        async def fail(event):
-            errors.append(event.detail['exception'])
-            raise RuntimeError('failed to report cancellation')
+    @app.on('error', blocking=True)
+    async def failed(event):
+        errors.append(event.detail['exception'])
 
     @app.route(path='/')
     async def slow():
@@ -556,9 +550,7 @@ async def test_a_request_that_times_out_is_cancelled_in_its_context(
                 await client.request('GET', '/')
             assert reset.value.error_code == ErrorCodes.CANCEL
     assert users == ['alice']
-    if failing_interceptor:
-        [error] = errors
-        assert isinstance(error, asyncio.CancelledError)
+    assert not errors           # the server ended it: a warning in the log, no failure
 
 
 def test_a_request_the_loop_drops_is_cleaned_up_in_its_context():

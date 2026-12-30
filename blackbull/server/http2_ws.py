@@ -138,7 +138,9 @@ class HTTP2WSWriter(AbstractWriter):
         await self._sender(NativeResponse(body=data, more_body=False))
 
     async def close(self) -> None:
-        if not self._sender.answered:       # an end that was cancelled is still owed
+        # Before the handshake there is nothing to end; an end cancelled before
+        # its write is still owed.
+        if self._sender.begun and not self._sender.answered:
             # A gone peer needs no stream end, and part of a message gets none.
             with contextlib.suppress(ClientDisconnected, FlowControlStalled):
                 await self.end()

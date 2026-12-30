@@ -312,7 +312,7 @@ class ConfigurationError(Exception):
 class _HandledResponseError(Exception):
     """The handler answered for an error; never render a second response."""
 
-    def __init__(self, error: Exception, *, abort: bool = False):
+    def __init__(self, error: BaseException, *, abort: bool = False):
         self.error = error
         self.abort = abort
 

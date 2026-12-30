@@ -17,6 +17,7 @@ from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import (ErrorCodes, FrameTypes, FrameFlags,
                                             HeaderFrameFlags, DataFrameFlags,
                                             SettingFrameFlags)
+from tests.conformance.http2._harness import answering_app
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +92,7 @@ class _ByteByByteReader(AbstractReader):
 def _make_h2_actor(app=None):
     """Create an HTTP2Actor with a fake writer and mocked send_frame."""
     if app is None:
-        app = AsyncMock()
+        app = answering_app()
     writer = MagicMock()
     writer.drain = AsyncMock()
     writer.close = MagicMock()
@@ -955,6 +956,7 @@ class TestHTTP2StreamStateMachine:
             # Keep the handler in flight so the stream node is still live
             # (not yet pruned) when the WINDOW_UPDATE arrives.
             await release.wait()
+            await answering_app()(scope, receive, send)
 
         handler, _ = _make_h2_actor(app=app)
         frames = [h_frame, d_frame, wu_frame]
@@ -1400,7 +1402,7 @@ class TestHTTP2FragmentedRead:
         h_frame_bytes = _make_headers_frame(stream_id=1, end_stream=True)
         reader = _ByteByByteReader(h_frame_bytes)
 
-        app = AsyncMock()
+        app = answering_app()
         writer = MagicMock()
         writer.drain = AsyncMock()
         writer.close = MagicMock()

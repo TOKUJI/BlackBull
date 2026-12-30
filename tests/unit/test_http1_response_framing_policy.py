@@ -130,7 +130,7 @@ async def test_known_length_stream_keeps_one_content_length_and_raw_body(lane):
     assert _values(head, b'content-length') == [b'2']
     assert _values(head, b'transfer-encoding') == []
     assert body == b'ab'
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -184,7 +184,7 @@ async def test_known_length_stream_rejects_overflow_or_short_terminal_chunk(
     with pytest.raises(ValueError, match='Content-Length'):
         await sender({'type': 'http.response.body', 'body': last,
                       'more_body': False})
-    assert sender._completed is False
+    assert sender.answered is False
     failed_wire = bytes(writer.data)
     await sender(b'error', HTTPStatus.INTERNAL_SERVER_ERROR)
     assert bytes(writer.data) == failed_wire
@@ -204,7 +204,7 @@ async def test_known_length_stream_may_finish_with_an_empty_terminal_event():
 
     _head, body = _split(bytes(writer.data))
     assert body == b'ab'
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -231,7 +231,7 @@ async def test_no_content_status_removes_framing_and_discards_body():
     assert _values(head, b'content-length') == []
     assert _values(head, b'transfer-encoding') == []
     assert body == b''
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -245,7 +245,7 @@ async def test_reset_content_uses_an_explicit_zero_length_boundary():
     assert _values(head, b'content-length') == [b'0']
     assert _values(head, b'transfer-encoding') == []
     assert body == b''
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -259,7 +259,7 @@ async def test_not_modified_preserves_metadata_length_but_discards_body():
     assert _values(head, b'content-length') == [b'99']
     assert _values(head, b'transfer-encoding') == []
     assert body == b''
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -332,7 +332,7 @@ async def test_head_keeps_computed_length_but_discards_body_and_app_te():
     assert _values(head, b'content-length') == [b'2']
     assert _values(head, b'transfer-encoding') == []
     assert body == b''
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.asyncio
@@ -369,7 +369,7 @@ async def test_declared_trailers_remain_chunked_and_complete_on_trailers():
     assert _values(head, b'content-length') == []
     assert _values(head, b'transfer-encoding') == [b'chunked']
     assert body == b'2\r\nok\r\n0\r\nx-end: yes\r\n\r\n'
-    assert sender._completed is True
+    assert sender.answered is True
 
 
 @pytest.mark.parametrize('lane', ['dict', 'native'])

@@ -56,6 +56,8 @@ _PKG = _REPO_ROOT / 'blackbull'
 # ``NativeResponse.to_asgi()`` — the native → ASGI expansion.  Every entry is a
 # boundary: there is no residual caller left.
 _TO_ASGI_ALLOWED: dict[str, str] = {
+    'blackbull/native.py::ASGISend.__call__':
+        'boundary — the external host edge for HTTP: BlackBull(asgi=True) under uvicorn',
     'blackbull/native.py::asgi_send_boundary._send':
         'boundary — the shared send-side expansion both ASGI edges call; the '
         'edges themselves are enumerated in _BOUNDARY_WRAPPER_ALLOWED below',
@@ -71,8 +73,8 @@ _TO_ASGI_ALLOWED: dict[str, str] = {
 # itself moved into one helper, so without this the edges would stop being
 # enumerated: any module could acquire a boundary by calling it.
 _BOUNDARY_WRAPPER_ALLOWED: dict[str, str] = {
-    'blackbull/app.py::_to_asgi_boundary':
-        'boundary — the external host edge: BlackBull(asgi=True) under uvicorn',
+    'blackbull/app.py::BlackBull.__call__':
+        'boundary — the external host edge for WebSocket',
     'blackbull/middleware/utils.py::_to_asgi_send':
         'boundary — a @as_middleware middleware that declared `scope`; the '
         'dicts exist across that one frame and are native again on both sides',

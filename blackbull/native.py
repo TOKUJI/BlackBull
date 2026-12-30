@@ -206,7 +206,11 @@ class NativeResponse:
                         else None if header is None else _as_response_fields(header))
         self._body = body
         self.more_body = more_body
-        self._trailers = None if trailers is None else _as_response_fields(trailers)
+        if trailers is None:
+            self._trailers = None
+        else:
+            self._trailers = _as_response_fields(trailers)
+            expects_trailers = expects_trailers or header is not None
         self.more_trailers = more_trailers
         self.expects_trailers = expects_trailers
         # Sendfile form: the response body *is* this file, and the sender is
@@ -468,6 +472,58 @@ def report_dict(event):
     """Warn BBD010, at the sink's caller, for a plain dict not yet reported."""
     if type(event) is dict:
         _warn_deprecated('BBD010', stacklevel=3)
+
+
+class ASGISend:
+    """An external ASGI host's HTTP ``send``: it takes native messages, and
+    tells how far the response has come.  A dict passes through and warns (BBD010).
+    A second final head is dropped with all that follows, as BlackBull's server does."""
+
+    __slots__ = ('_send', '_trailers', '_cut', 'begun', 'answered', 'peer_gone')
+
+    def __init__(self, host_send) -> None:
+        self._send = host_send
+        self._trailers = self._cut = False
+        #: The final head was sent; the whole response was; the host said that
+        #: the client has left.
+        self.begun = self.answered = self.peer_gone = False
+
+    async def __call__(self, event):
+        if isinstance(event, NativeResponse):
+            messages = event.to_asgi()
+        else:
+            report_dict(event)
+            messages, event = (event,), _native_from_asgi(event)
+            if not isinstance(event, NativeResponse):
+                if not self._cut:
+                    await self._send(messages[0])
+                return
+        if self._cut:
+            return
+        send = self._send
+        extension = event._extension
+        try:
+            if event._header is not None and event.status >= 200 and (
+                    extension is None or type(extension) is str):       # a final head; no push
+                if self.begun:
+                    self._cut = True
+                    return
+                await send(messages[0])     # the host may refuse what follows
+                self.begun = True
+                self._trailers = event.expects_trailers
+                messages = messages[1:]
+            for message in messages:
+                await send(message)
+        except OSError as exc:
+            if self.begun and type(extension) is str:       # of the file to send
+                raise
+            from .request import client_gone  # noqa: PLC0415 — it imports this module
+            self.peer_gone = True
+            raise client_gone('the ASGI host says that the client has left') from exc
+        if event._trailers is not None:
+            self.answered = not event.more_trailers
+        elif event._body is not None or type(extension) is str:
+            self.answered = self.begun and not event.more_body and not self._trailers
 
 
 def asgi_send_boundary(inner_send, *, warn_dicts: bool = False,

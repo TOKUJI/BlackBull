@@ -97,6 +97,7 @@ async def _emit(sender, mode, body=b'hello'):
         await sender(NativeResponse.with_trailers(
             200, [], body, [(b'grpc-status', b'0')]))
     elif mode == 'ws':
+        await sender.send_response_headers(200, [])
         await HTTP2WSWriter(sender).write(body)
     else:
         await sender(NativeResponse(status=200, header=[], expects_trailers=True))
@@ -300,7 +301,9 @@ async def test_client_control_frame_waits_for_complete_message(control):
     client = HTTP2Client('localhost', 1)
     reader = HTTP2StreamReader(1024, _no_credit)
     factory = client.frame_factory
-    session = _stream_session(client, 1, reader, HTTP2Sender(writer, factory, 1))
+    sender = HTTP2Sender(writer, factory, 1)
+    await sender.send_response_headers(200, [])
+    session = _stream_session(client, 1, reader, sender)
     payload = b'x' * 20000
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(session.send_bytes(payload))
@@ -333,8 +336,10 @@ async def test_websocket_close_waits_for_credit_and_ends_stream(reuse_sender):
     client._control_sender = HTTP2Sender(writer, client.frame_factory, 0)
     window = client._conn_window
     window.size = 0
-    sender = client._make_sender(1) if reuse_sender else None
-    session = _stream_session(client, 1, HTTP2StreamReader(1, _no_credit), sender)
+    sender = client._make_sender(1)
+    await sender.send_response_headers(200, [])
+    session = _stream_session(client, 1, HTTP2StreamReader(1, _no_credit),
+                              sender if reuse_sender else None)
     task = asyncio.create_task(session.close())
     try:
         await _turn()

@@ -651,16 +651,18 @@ class HTTP1Channel:
     it cannot reach the next request's body.
     """
 
-    __slots__ = ('_reader', '_writer', '_body', '_told', '_peer_left', 'verdict')
+    __slots__ = ('_reader', '_sender', '_body', '_told', '_peer_left', 'verdict',
+                 '_on_loss', '_parting')
     _head_fallback = True
 
-    def __init__(self, reader: AbstractReader, writer: AbstractWriter,
-                 body: HTTP1Recipient | None):
+    def __init__(self, reader: AbstractReader, sender, body: HTTP1Recipient | None):
         self._reader = reader
-        self._writer = writer
+        self._sender = sender
         self._body = body
         self._told = False          # receive() has given the empty body
         self._peer_left = False
+        #: What a receive() after the body waits on.
+        self._parting: asyncio.Future | None = None
         #: What [`HTTP1Recipient.after_dispatch`][] said when the request ended.
         self.verdict = CONNECTION_REUSABLE
 
@@ -669,10 +671,14 @@ class HTTP1Channel:
         and the connection is the next request's to watch."""
         body = self._body
         if body is not None:
+            self._sender.request_body = None        # it held this channel
             self.verdict = body.after_dispatch()
             self._peer_left = self._peer_left or body.peer_left
             self._body = None
             self._told = body._done or self.verdict is not CONNECTION_REUSABLE
+        if self._parting is not None:
+            self._reader.watch_loss(None)
+            self._part()
         self._reader = None
 
     def next_chunk(self) -> Coroutine[Any, Any, bytes | None]:
@@ -695,27 +701,51 @@ class HTTP1Channel:
 
     async def __call__(self) -> dict:
         body = self._body
-        if body is not None:
+        if body is not None and not body._done:
             return await body(self)
-        if self._told:
-            return {'type': ASGIEvent.HTTP_DISCONNECT}
-        self._told = True
-        return {'type': ASGIEvent.HTTP_REQUEST, 'body': b'', 'more_body': False}
+        if body is None and not self._told:
+            self._told = True
+            return {'type': ASGIEvent.HTTP_REQUEST, 'body': b'', 'more_body': False}
+        await self._client_leaves()
+        return {'type': ASGIEvent.HTTP_DISCONNECT}
+
+    async def _client_leaves(self) -> None:
+        """Wait until the client has left or its response is complete."""
+        sender = self._sender
+        if self._reader is None or sender.answered or self.given_up:
+            return
+        if self._parting is None:
+            self._parting = asyncio.get_running_loop().create_future()
+            sender.when_answered(self._part)
+            self._reader.watch_loss(self._lost)
+        await asyncio.shield(self._parting)
+
+    def _part(self) -> None:
+        self._sender.when_answered(None)
+        if self._parting is not None and not self._parting.done():
+            self._parting.set_result(None)
+
+    def _lost(self) -> None:
+        self._peer_left = True
+        if (callback := getattr(self, '_on_loss', None)) is not None:
+            callback()
+        self._part()
 
     def watch_loss(self, callback: Callable[[], None] | None) -> None:
         """Call *callback* if the connection is lost, with ``peer_gone``
         already set; ``None`` stops, before the response ends."""
-        if self._reader is None:
-            return
-        if callback is None:
-            self._reader.watch_loss(None)
-            return
+        self._on_loss = callback
+        if self._reader is not None:
+            self._reader.watch_loss(None if callback is None and self._parting is None
+                                    else self._lost)
 
-        def lost():
-            self._peer_left = True
-            callback()
-
-        self._reader.watch_loss(lost)
+    @property
+    def given_up(self) -> bool:
+        """The client left, or was given up for not reading or sending on: no
+        answer can reach it."""
+        body = self._body
+        return (self._sender.transport_gone or self.peer_gone
+                or body is not None and body.must_close)
 
     @property
     def peer_gone(self) -> bool:
@@ -723,7 +753,7 @@ class HTTP1Channel:
         write that found it gone, or a loss [`watch_loss`][] was told of.  A
         body this server refused (timeout, rate floor, size) or a connection
         it closed itself (a write timeout) is not the peer leaving."""
-        writer, body = self._writer, self._body
+        writer, body = self._sender._writer, self._body
         return ((self._peer_left or writer.peer_gone or (body is not None and body.peer_left))
                 and not writer.closed_by_server)
 
@@ -741,6 +771,7 @@ class HTTP2Recipient(OneReader, BaseRecipient):
 
     _head_fallback = True
     _lost = False
+    _refused = False        # for what the client sent
     _on_loss: Callable[[], None] | None = None
     _on_disconnect: Callable[[], None] | None = None
     _unread = False
@@ -878,7 +909,7 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         / ``BB_MIN_BODY_RATE``).
         """
         if self._body_limits_refuse(len(frame.payload)):
-            return ErrorCodes.ENHANCE_YOUR_CALM
+            return self._refuse(ErrorCodes.ENHANCE_YOUR_CALM)
         credit = 0
         if self._credit_cb is not None:
             # Flow-control debit is the full frame length including padding
@@ -893,7 +924,7 @@ class HTTP2Recipient(OneReader, BaseRecipient):
                             requested=self._uncredited + credit,
                             limit=self._credit_budget,
                             protocol='http2')
-                return ErrorCodes.FLOW_CONTROL_ERROR
+                return self._refuse(ErrorCodes.FLOW_CONTROL_ERROR)
         if self._frames is not None and len(self._frames) >= self._queue_depth:
             # With credit, a zero/tiny-frame flood; see ``_EVENT_CAP_MULTIPLIER``.
             logger.warning('HTTP2Recipient queue full on stream — dropping DATA frame')
@@ -901,10 +932,14 @@ class HTTP2Recipient(OneReader, BaseRecipient):
                         requested=len(self._frames) + 1,
                         limit=self._queue_depth,
                         protocol='http2')
-            return ErrorCodes.ENHANCE_YOUR_CALM
+            return self._refuse(ErrorCodes.ENHANCE_YOUR_CALM)
         self._uncredited += credit
         self._put(frame.payload, bool(frame.end_stream), credit)
         return None
+
+    def _refuse(self, code: ErrorCodes) -> ErrorCodes:
+        self._refused = True
+        return code
 
     def put_end_of_stream(self) -> None:
         """Enqueue an empty final body event when request trailers end the stream."""
@@ -915,6 +950,18 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         """The peer left before this stream's response reached it: a reset or
         a lost connection, or a response write that found it gone."""
         return self._peer_left or (self._sender is not None and self._sender.lost)
+
+    @property
+    def given_up(self) -> bool:
+        """As [`HTTP1Channel.given_up`][]."""
+        broken = self.broken
+        return (self.peer_gone or self._refused or broken is not None and broken.by_client
+                or self._sender is not None and self._sender.transport_gone)
+
+    @property
+    def broken(self):
+        """What each send raises since one stopped part-way."""
+        return self._sender._broken if self._sender is not None else None
 
     def put_disconnect(self, *, peer: bool = False) -> None:
         """Unblock a waiting __call__() with an http.disconnect event.
@@ -1003,11 +1050,19 @@ class HTTP2Recipient(OneReader, BaseRecipient):
             while not (frames := self._frames):
                 if self._disconnect_pending:
                     return None
+                # With nothing more to read, the end of the response is told too.
+                sender = self._sender if self._done else None
+                if sender is not None:
+                    if sender.answered:
+                        return None
+                    sender.when_answered(self._wake)
                 self._arrival = asyncio.get_running_loop().create_future()
                 try:
                     await self._arrival
                 finally:
                     self._arrival = None
+                    if sender is not None:
+                        sender.when_answered(None)
             payload, end_stream, credit = frames[0]
             if credit:
                 # Once only, and the frame stays until the wait below is over: a

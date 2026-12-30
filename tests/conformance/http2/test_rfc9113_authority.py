@@ -29,6 +29,7 @@ from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import (
     FrameTypes, ErrorCodes, HeaderFrameFlags, PseudoHeaders,
 )
+from tests.conformance.http2._harness import answering_app
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +58,7 @@ def _make_headers_frame(stream_id: int = 1, end_stream: bool = True,
 
 def _make_h2_actor(app=None):
     if app is None:
-        app = AsyncMock()
+        app = answering_app()
     writer = MagicMock()
     writer.drain = AsyncMock()
     writer.close = MagicMock()

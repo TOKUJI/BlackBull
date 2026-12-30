@@ -32,7 +32,7 @@ from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.sender import AsyncioWriter
 from blackbull.env import reset_settings_cache
 from tests.caps._drive import make_app
-from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame
+from tests.conformance.http2._harness import _make_h2_frame, _make_headers_frame, answering_app
 from tests.harness import read_h2_frame, served
 
 pytestmark = pytest.mark.asyncio
@@ -82,7 +82,7 @@ def _make_actor():
     writer = MagicMock()
     writer.drain = AsyncMock()
     writer.close = MagicMock()
-    app = AsyncMock()
+    app = answering_app()
     actor = HTTP2Actor(None, AsyncioWriter(writer), app, aggregator=None)
     actor.send_frame = AsyncMock()
     return actor, app, writer

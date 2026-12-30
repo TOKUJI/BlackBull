@@ -7,9 +7,11 @@ path with no consumer detection.
 """
 import pytest
 
+from blackbull import BlackBull
 from blackbull.server.sender import HTTP1Sender, AbstractWriter
 from blackbull.native import NativeResponse
 from blackbull.asgi import ASGIEvent
+from tests.harness import exchange
 
 pytestmark = pytest.mark.asyncio
 
@@ -96,7 +98,7 @@ class TestNativeResponsePath:
         assert b'content-type: text/plain\r\n' in w.data
         assert b'content-length: 2\r\n' in w.data
         assert w.data.endswith(b'\r\n\r\nHi')
-        assert s._completed is True
+        assert s.answered is True
 
     async def test_header_only_is_buffered(self):
         s, w = _sender()
@@ -114,7 +116,7 @@ class TestNativeResponsePath:
         assert b'content-type: text/plain\r\n' in w.data
         assert b'content-length: 2\r\n' in w.data
         assert w.data.endswith(b'\r\n\r\nHi')
-        assert s._completed is True
+        assert s.answered is True
 
     async def test_streaming_chunks(self):
         s, w = _sender()
@@ -157,7 +159,7 @@ class TestNativeResponsePath:
         assert w2.data == w1.data
         assert b'transfer-encoding: chunked' in w2.data
         assert w2.data.endswith(b'2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
-        assert s2._completed is True
+        assert s2.answered is True
 
     async def test_terminal_body_then_trailers_matches_dict_path(self):
         # The start declaration assigns completion to the trailers event, so
@@ -180,7 +182,7 @@ class TestNativeResponsePath:
         assert b'transfer-encoding: chunked\r\n' in w2.data
         assert b'content-length:' not in w2.data
         assert w2.data.endswith(b'2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
-        assert s2._completed is True
+        assert s2.answered is True
 
     async def test_multiple_native_trailer_objects_match_dict_path(self):
         s1, w1 = _sender()
@@ -202,19 +204,17 @@ class TestNativeResponsePath:
         assert w2.data.endswith(
             b'2\r\nHi\r\n0\r\nx-first: 1\r\nx-second: 2\r\n\r\n')
 
-    async def test_single_object_terminal_body_trailers_drop(self):
-        # Trailers not declared at the response start cannot change framing
-        # after a terminal body has selected Content-Length.
-        s, w = _sender()
-        await s(NativeResponse(status=200,
-                               header=[(b'content-type', b'text/plain')],
-                               body=b'Hi',
-                               trailers=[(b'x-t', b'v')]))
-        assert b'content-length: 2\r\n' in w.data
-        assert w.data.endswith(b'\r\n\r\nHi')
-        assert b'x-t: v' not in w.data
-        assert b'0\r\n' not in w.data
-        assert s._completed is True
+    @pytest.mark.parametrize('more_body', [False, True])
+    async def test_trailers_beside_their_head_and_body_are_sent(self, more_body):
+        app = BlackBull()
+
+        @app.route(path='/')
+        async def handler(conn, receive, send):
+            await send(NativeResponse(status=200, header=[], body=b'Hi', more_body=more_body,
+                                      trailers=[(b'x-t', b'v')]))
+
+        [response] = await exchange(app, b'GET / HTTP/1.1\r\nhost: a\r\nte: trailers\r\n\r\n')
+        assert (response.status, response.body, response.trailers) == (200, b'Hi', [(b'x-t', b'v')])
 
     async def test_single_object_declared_terminal_body_trailers(self):
         s, w = _sender()
@@ -226,7 +226,7 @@ class TestNativeResponsePath:
         assert b'transfer-encoding: chunked\r\n' in w.data
         assert b'content-length:' not in w.data
         assert w.data.endswith(b'2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
-        assert s._completed is True
+        assert s.answered is True
 
     async def test_single_object_nonterminal_body_trailers(self):
         # Legitimate single-object trailers: a non-terminal body keeps
@@ -240,11 +240,11 @@ class TestNativeResponsePath:
         assert b'transfer-encoding: chunked' in w.data
         assert b'x-t: v' in w.data
         assert w.data.endswith(b'2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
-        assert s._completed is True
+        assert s.answered is True
 
     async def test_completed_drops_later_sends(self):
         s, w = _sender()
-        await s(NativeResponse(status=200, body=b'Hi'))
+        await s(NativeResponse(status=200, header=[], body=b'Hi'))
         before = w.data
         await s(NativeResponse(body=b'second'))
         assert w.data == before      # second response dropped

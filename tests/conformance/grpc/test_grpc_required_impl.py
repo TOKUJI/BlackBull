@@ -177,19 +177,20 @@ class TestRequiredBaseExceptionHandling:
 
     @pytest.mark.asyncio
     async def test_cancellederror_propagates_and_is_not_swallowed(self):
-        # Cancellation (a BaseException, not Exception) must escape the serving
-        # path so the surrounding task actually cancels — never be turned into a
-        # gRPC status.
+        # Cancellation of the serving task must escape, so that it actually
+        # cancels — never be turned into a gRPC status.
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/Cancel')
         async def cancel(request, context):
-            raise asyncio.CancelledError
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
 
         events, send = _collector()
         with pytest.raises(asyncio.CancelledError):
-            await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Cancel')),
-                             _receive_with(encode_message(b'')), send)
+            await asyncio.create_task(serve_grpc(
+                reg, Connection.from_scope(_grpc_scope('/svc/Cancel')),
+                _receive_with(encode_message(b'')), send))
         # And no status was emitted (the error was not masked into a response).
         assert b'grpc-status' not in _all_headers(events)
 

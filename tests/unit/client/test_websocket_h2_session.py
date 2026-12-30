@@ -56,6 +56,11 @@ async def _make_session(stream_id: int = 1, wire: AbstractWriter | None = None):
     client.register_raw_stream(stream_id)
     reader = await client.attach_stream_reader(stream_id)
     sender = HTTP2Sender(wire, FrameFactory(), stream_id)
+    gone, wire.peer_gone = wire.peer_gone, False
+    await sender.send_response_headers(200, [])
+    wire.peer_gone = wire.peer_gone or gone
+    if isinstance(wire, _Wire):
+        wire.written.clear()
     session = _stream_session(client, stream_id, reader, sender)
     # The peer's factory — this is what hand-feeds inbound DATA frames.
     return session, reader, FrameFactory(), wire
