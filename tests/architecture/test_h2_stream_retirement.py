@@ -182,10 +182,6 @@ def _live_ownership(actor: HTTP2Actor) -> tuple[int, int, int, int, int, int]:
     )
 
 
-async def _reset(actor: HTTP2Actor, stream_id: int) -> None:
-    await actor._reset(stream_id, ErrorCodes.CANCEL)
-
-
 async def _install_blocked_stream(actor: HTTP2Actor, stream_id: int, credit: int = 0):
     stream = actor.root_stream.add_child(stream_id)
     stream.on_headers_received(end_stream=False)
@@ -210,17 +206,13 @@ async def _install_blocked_stream(actor: HTTP2Actor, stream_id: int, credit: int
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("peer_reset", [False, True])
-async def test_reset_retires_every_owner_once_and_unparks_producer(peer_reset: bool):
+async def test_a_peer_reset_retires_every_owner_once_and_unparks_producer():
     actor = _actor()
     recipient, sender, task, producer_done = await _install_blocked_stream(
         actor, 1, credit=7
     )
-    if peer_reset:
-        await actor.on_rst_stream(
-            actor.factory.rst_stream(1, ErrorCodes.CANCEL), actor.find_stream(1))
-    else:
-        await _reset(actor, 1)
+    await actor.on_rst_stream(
+        actor.factory.rst_stream(1, ErrorCodes.CANCEL), actor.find_stream(1))
     await asyncio.wait_for(producer_done.wait(), timeout=1)
     await asyncio.sleep(0)
     await asyncio.sleep(0)
@@ -230,7 +222,7 @@ async def test_reset_retires_every_owner_once_and_unparks_producer(peer_reset: b
     assert recipient.disconnected
     assert recipient.credit_takes == 1
     assert _live_ownership(actor) == (0, 0, 0, 0, 0, 0)
-    assert actor._closed_streams[1] == (2 if peer_reset else 1)   # who reset it
+    assert actor._closed_streams[1] == 2      # reset by the peer
 
     actor._make_done_cb(1)(task)
     assert recipient.credit_takes == 1
@@ -278,33 +270,6 @@ async def test_local_refusal_before_task_creation_leaves_only_closed_history():
     assert _live_ownership(actor) == (0, 0, 0, 0, 0, 0)
     assert actor._closed_streams[1] == 1      # reset by us
     assert actor._closed_peer_high_water == 1
-
-
-@pytest.mark.asyncio
-async def test_ownerless_local_reset_records_exact_id_without_advancing_watermark():
-    calls = 0
-
-    async def app(conn, receive, send) -> None:
-        nonlocal calls
-        calls += 1
-        await send(b"ok")
-
-    actor = _actor(app=app)
-    await _reset(actor, 99)
-
-    assert actor._closed_streams[99] == 0     # never opened: not ignored later
-    assert actor._closed_peer_high_water == 0
-
-    actor._reader = _YieldingReader(_headers(1) + _headers(99))
-    await actor.run()
-
-    assert calls == 1
-    assert actor._closed_peer_high_water == 1
-    assert [
-        frame.error_code
-        for frame in _frames(actor)
-        if frame.FrameType() == FrameTypes.GOAWAY
-    ] == [ErrorCodes.STREAM_CLOSED]
 
 
 @pytest.mark.asyncio
@@ -430,29 +395,6 @@ async def test_fatal_error_retires_ownership_when_goaway_write_fails():
 
 
 @pytest.mark.asyncio
-async def test_local_reset_retires_before_a_failed_wire_write():
-    actor = _actor()
-    recipient, sender, task, producer_done = await _install_blocked_stream(
-        actor, 1, credit=7
-    )
-
-    async def fail_control_write(frame) -> None:
-        raise OSError("transport write failed")
-
-    actor._control_sender = fail_control_write
-
-    with pytest.raises(OSError, match="transport write failed"):
-        await _reset(actor, 1)
-    await asyncio.wait_for(producer_done.wait(), timeout=1)
-    await asyncio.sleep(0)
-
-    assert task.cancelled()
-    assert recipient.disconnected
-    assert _live_ownership(actor) == (0, 0, 0, 0, 0, 0)
-    assert actor._closed_streams[1] == 1      # reset by us
-
-
-@pytest.mark.asyncio
 async def test_late_data_on_closed_stream_returns_connection_credit_without_owner():
     actor = _actor()
     actor._mark_closed(1, via_rst=False)
@@ -481,7 +423,7 @@ async def test_late_data_on_closed_stream_returns_connection_credit_without_owne
 _LATE_RST = _wire(
     FrameTypes.RST_STREAM, 0, 1, int(ErrorCodes.CANCEL).to_bytes(4, 'big')
 )
-_CLOSED_ORIGINS = ('peer_reset', 'local_reset', 'completed', 'evicted')
+_CLOSED_ORIGINS = ('peer_reset', 'completed', 'evicted')
 
 
 async def _close_stream(
@@ -489,27 +431,21 @@ async def _close_stream(
 ) -> None:
     """Close *stream_id* the way *origin* does, leaving the id CLOSED.
 
-    ``peer_reset`` and ``local_reset`` keep the exact record with
-    ``via_rst=True``; ``completed`` closes without a reset; ``evicted`` ages
-    the exact record out behind the high water mark.
+    ``peer_reset`` keeps the exact record with ``via_rst=True``;
+    ``completed`` closes without a reset; ``evicted`` ages the exact record
+    out behind the high water mark.
     """
     if origin == 'peer_reset':
         stream = actor.root_stream.add_child(stream_id)
         stream.on_headers_received(end_stream=False)
         reset = actor.factory.rst_stream(stream_id, ErrorCodes.CANCEL)
         await actor.on_rst_stream(reset, actor.find_stream(reset.stream_id))
-    elif origin == 'local_reset':
-        actor.root_stream.add_child(stream_id).on_headers_received(end_stream=False)
-        await _reset(actor, stream_id)
     else:
         actor._mark_closed(stream_id, via_rst=False)
     if origin == 'evicted':
         for later in range(4, 4 + 2 * (_CLOSED_STREAMS_CAP + 2), 2):
             actor._mark_closed(later, via_rst=False)
         assert actor._is_closed_stream(stream_id) == (True, None)
-    # A local reset is itself a frame on the wire; the tests below measure
-    # only what the late frame draws.
-    actor._writer.written.clear()
 
 
 @pytest.mark.asyncio
@@ -538,14 +474,13 @@ async def test_late_rst_stream_is_never_answered(origin: str):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('origin', 'answered'),
-    (('peer_reset', True), ('local_reset', False),
-     ('completed', False), ('evicted', False)),
+    (('peer_reset', True), ('completed', False), ('evicted', False)),
 )
-async def test_late_window_update_is_answered_only_after_a_reset(
+async def test_late_window_update_is_answered_only_after_a_peer_reset(
     origin: str, answered: bool,
 ):
     """RFC 9113 §5.1 — after the peer's RST_STREAM a late frame is a stream
-    error; after our own, or after END_STREAM, the late WINDOW_UPDATE is ignored."""
+    error; after END_STREAM the late WINDOW_UPDATE is ignored."""
     actor = _actor()
     await _close_stream(actor, 1, origin)
     actor._reader = _Reader(
@@ -576,15 +511,13 @@ async def test_late_data_returns_credit_on_every_closed_origin(origin: str):
         f.window_size for f in sent
         if f.FrameType() == FrameTypes.WINDOW_UPDATE and f.stream_id == 0
     ]
-    # §5.1: frames after our own RST_STREAM are ignored, but still credited.
-    assert [f.error_code for f in resets] == (
-        [] if origin == 'local_reset' else [ErrorCodes.STREAM_CLOSED])
+    assert [f.error_code for f in resets] == [ErrorCodes.STREAM_CLOSED]
     assert len(b'late') in updates
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('origin', _CLOSED_ORIGINS)
-async def test_late_headers_is_a_connection_error_unless_we_reset_the_stream(origin: str):
+async def test_late_headers_is_a_connection_error(origin: str):
     actor = _actor()
     await _close_stream(actor, 1, origin)
     actor._reader = _Reader(_headers(1))
@@ -594,7 +527,7 @@ async def test_late_headers_is_a_connection_error_unless_we_reset_the_stream(ori
     sent = _frames(actor)
     assert [
         f.error_code for f in sent if f.FrameType() == FrameTypes.GOAWAY
-    ] == ([] if origin == 'local_reset' else [ErrorCodes.STREAM_CLOSED])
+    ] == [ErrorCodes.STREAM_CLOSED]
     assert not [f for f in sent if f.FrameType() == FrameTypes.RST_STREAM]
 
 

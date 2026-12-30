@@ -16,6 +16,7 @@ from tests.integration.test_request_failures import HTTP2
 
 pytestmark = pytest.mark.integration
 
+PRIORITY = 2
 PROTOCOL_ERROR, FLOW_CONTROL_ERROR = 1, 3
 
 
@@ -76,7 +77,7 @@ RESETS = pytest.mark.parametrize('handler,fields,code', [
 
 
 @RESETS
-@pytest.mark.parametrize('late', ['data', 'trailers', 'credit'])
+@pytest.mark.parametrize('late', ['data', 'trailers', 'credit', 'priority', 'reset'])
 def test_what_arrives_after_a_reset_of_ours_is_ignored(handler, fields, code, late, time_limit):  # noqa: F811
     """RFC 9113 section 5.1: the peer sent it before it could know."""
     time_limit(5000, 'BB_MAX_BODY_SIZE')
@@ -107,8 +108,12 @@ def test_what_arrives_after_a_reset_of_ours_is_ignored(handler, fields, code, la
                 sent += 12_000
             elif late == 'trailers':
                 await client.end(1, ('x-end', '1'))
-            else:
+            elif late == 'credit':
                 await client.allow(1, 100)
+            elif late == 'priority':
+                await wire.send(frame(PRIORITY, 0, 1, bytes(4) + b'\1'))
+            else:
+                await client.reset(1)
             await _answered(client, 3)          # a second RST_STREAM or a GOAWAY fails it
             if sent:
                 await client.read(lambda: client.credit >= sent)
@@ -117,11 +122,15 @@ def test_what_arrives_after_a_reset_of_ours_is_ignored(handler, fields, code, la
 
 
 def test_a_peer_that_breaks_the_window_gets_one_reset(time_limit):  # noqa: F811
-    app = _app()
+    app, ended = _app(), []
 
     @app.route(path='/', methods=['POST'])
     async def upload(conn, receive, send):
-        await asyncio.sleep(30)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            ended.append('cancelled')
+            raise
 
     async def main():
         async with served(app) as server:
@@ -133,6 +142,8 @@ def test_a_peer_that_breaks_the_window_gets_one_reset(time_limit):  # noqa: F811
             for _ in range(5):
                 await wire.send(frame(DATA, 0, 1, bytes(16_000)))
             assert await client.finish(1) == FLOW_CONTROL_ERROR
+            await _answered(client, 3)
+            assert ended == ['cancelled']
 
     asyncio.run(main())
 
