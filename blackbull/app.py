@@ -710,8 +710,9 @@ class BlackBull(EventHooks):
     def _forget_failure(self, conn) -> None:
         """Break the cycle from *conn* through its failure's traceback, unless an
         event still tells of it; ``error_status`` stays."""
-        if not self._dispatcher.has_any_listeners(_SCOPE_END_EVENTS):
-            conn.state.pop('error_exception', None)
+        if ('error_exception' in conn.state
+                and not self._dispatcher.has_any_listeners(_SCOPE_END_EVENTS)):
+            del conn.state['error_exception']
 
     async def _report(self, conn, exc: BaseException) -> None:
         if isinstance(exc, HTTPException) and not is_server_error(exc.status):
