@@ -422,11 +422,14 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
         # Unannotated for the per-request-closure reason (see response.py::wrap_native_send).
         async def _replay():
-            while self._credit_pending and not self._goaway_sent:
-                amount = min(self._credit_pending, 0x7fffffff)
-                self._credit_pending -= amount
-                self._inbound_window += amount
-                await self.send_frame(self.factory.window_update(0, amount))
+            try:
+                while self._credit_pending and not self._goaway_sent:
+                    amount = min(self._credit_pending, 0x7fffffff)
+                    self._credit_pending -= amount
+                    self._inbound_window += amount
+                    await self.send_frame(self.factory.window_update(0, amount))
+            finally:
+                self._credit_replay = None      # a cancelled task's traceback holds self
 
         self._credit_replay = self._detach(_replay)
         return self._credit_replay

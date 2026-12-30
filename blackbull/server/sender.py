@@ -790,6 +790,7 @@ class HTTP1Sender(BaseSender):
 
     def end(self) -> None:
         self._ended = self._closed = self._poisoned = True
+        self.request_body = self._on_answered = None        # they hold this sender
 
     def _ensure_framing_headers(self, status: int,
                                 head: _MinimalResponseHeaders,

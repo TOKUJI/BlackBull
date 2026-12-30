@@ -734,16 +734,24 @@ class BlackBull(EventHooks):
         if exc is None:
             if client_given_up(conn):
                 return
-            if not is_server_error(state.get('error_status', 0)):       # else that is reported
+            status = state.get('error_status')
+            if status is None:
                 exc = RuntimeError('the handler returned without completing the response')
+            elif getattr(send, 'begun', False) and not is_server_error(status):
+                # An error handler that sent nothing leaves it to the default one,
+                # and of a 5xx the failure is reported already.
+                exc = RuntimeError(f'the error handler for {int(status)} left its answer unfinished')
         elif told_by_client(conn, exc):
             return
         if exc is not None:
             await self._report(conn, exc)
         if conn.type == 'http' and not getattr(send, 'begun', True) and not client_given_up(conn):
             answers = [_default_error_handler]
-            if 'error_status' not in state:
-                answers.insert(0, self._error_handler(conn, exc))
+            handled = 'error_status' in state       # an error handler has had its turn
+            if exc is not None:
+                handler = self._error_handler(conn, exc)
+                if not handled:
+                    answers.insert(0, handler)
             send_native = _wrap_send_native(send, conn)
             cut = cut_of(conn)
             for answer in answers:
@@ -755,6 +763,7 @@ class BlackBull(EventHooks):
                     if failure is cut or told_by_client(conn, failure):
                         return
                     await self._report(conn, failure)
+                    self._error_handler(conn, failure)      # its status is the default answer's
                 if send.begun:
                     break
         if getattr(send, 'answered', False) or not raised:
@@ -763,7 +772,7 @@ class BlackBull(EventHooks):
             try:
                 raise exc
             finally:
-                del exc         # as in __call__
+                exc = None      # as in __call__
 
     def _build_chain(self):
         chain = self._dispatch
@@ -867,7 +876,7 @@ class BlackBull(EventHooks):
                     completed=want_request_end, disconnected=gone)
                 if exc is None or getattr(send, 'answered', False):     # else it is raised
                     request.state.pop('error_exception', None)
-            del exc             # its traceback holds this frame
+            exc = None          # its traceback holds this frame
 
     def to_asgi(self):
         """Return the ASGI 3.0 callable to hand to an external host (uvicorn …).

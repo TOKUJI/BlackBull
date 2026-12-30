@@ -59,13 +59,13 @@ class Client:
                                     + value.to_bytes(4, 'big')))
 
     async def get(self, stream: int, path: str, *, end: bool = True,
-                  method: str = 'GET') -> None:
+                  method: str = 'GET', fields=()) -> None:
         block = self._encoder.encode([(':method', method), (':scheme', 'http'),
-                                      (':path', path), (':authority', 'a')])
+                                      (':path', path), (':authority', 'a'), *fields])
         await self._wire.send(frame(HEADERS, 4 | end, stream, block))
 
-    async def post(self, stream: int, path: str, body: bytes) -> None:
-        await self.get(stream, path, end=False, method='POST')
+    async def post(self, stream: int, path: str, body: bytes, *, fields=()) -> None:
+        await self.get(stream, path, end=False, method='POST', fields=fields)
         await self._wire.send(frame(DATA, 1, stream, body))
 
     async def allow(self, stream: int, octets: int) -> None:

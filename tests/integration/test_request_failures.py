@@ -1,5 +1,6 @@
 """However a request fails, its client gets an answer or an end, and the failure is reported once."""
 import asyncio
+import contextlib
 import logging
 import socket
 import struct
@@ -430,24 +431,55 @@ def test_a_second_answer_is_a_failure_of_the_handler(http2, reports):
 
 
 @HTTP2
-def test_an_error_handler_that_answers_nothing_gets_the_default(http2, reports):
-    app, _ = _app()
+@pytest.mark.parametrize('path,expected', [('/', 404), ('/', 500), ('/missing', 404)])
+def test_an_error_handler_that_answers_nothing_gets_the_default(http2, path, expected, reports):
+    app, events = _app()
 
     @app.route(path='/')
     async def handler():
-        raise RuntimeError('boom')
+        raise HTTPException(expected)
 
-    @app.on_error(500)
+    @app.on_error(expected)
     async def only_logs(conn, receive, send):
         pass
 
     async def main():
         async with served(app) as server:
-            (status, _, ended), after = await _ask(server, http2)
-            assert (status, ended, after) == (500, True, OK)
+            (status, _, ended), after = await _ask(server, http2, path)
+            assert (status, ended, after) == (expected, True, OK)
 
     asyncio.run(main())
-    assert 'boom' in reports()[0]
+    failures = expected == 500
+    assert len(reports()) == failures
+    assert [name for name, _ in events] == ['error'] * failures + ['request_completed']
+
+
+@HTTP2
+@pytest.mark.parametrize('path,first', [('/', 401), ('/', 503), ('/missing', 404)])
+@pytest.mark.parametrize('then,expected', [(ConnectionRefusedError(), 500),
+                                           (HTTPException(403), 403)])
+def test_a_failing_error_handler_is_answered_for_its_own_error(
+        http2, path, first, then, expected, reports):
+    app, events = _app()
+
+    @app.route(path='/')
+    async def handler():
+        raise HTTPException(first)
+
+    @app.on_error(first)
+    async def failing(conn, receive, send):
+        raise then
+
+    async def main():
+        async with served(app) as server:
+            (status, _, ended), after = await _ask(server, http2, path)
+            assert (status, ended, after) == (expected, True, OK)
+
+    asyncio.run(main())
+    failures = (first == 503) + (expected == 500)
+    assert len(reports()) == failures
+    assert [name for name, _ in events] == ['error'] * failures + ['request_completed']
+    assert events[-1][1]['status'] == expected
 
 
 @HTTP2
@@ -789,6 +821,44 @@ def test_an_asgi_host_gets_the_answer_of_a_global_middleware(answers, reports):
 
     assert asyncio.run(main()) == (429 if answers else 500)
     assert len(reports()) == (not answers)
+
+
+@pytest.mark.parametrize('cut', ['by the host in a middleware', 'by the host in a handler',
+                                 'by the handler'])
+def test_an_asgi_host_is_sent_no_second_answer(cut, reports):
+    app, sent = BlackBull(asgi=True), []
+
+    @app.use
+    async def outer(conn, receive, send, call_next):
+        await (send(JSONResponse('long')) if cut == 'by the host in a middleware'
+               else call_next(conn, receive, send))
+
+    @app.route(path='/')
+    async def handler(conn, receive, send):
+        await send(_start(body=b'long', more_body=cut == 'by the handler'))
+        raise RuntimeError('boom')
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def send(event):
+        sent.append(event.get('status') or event['body'])
+        if cut != 'by the handler' and event['type'] == 'http.response.body':
+            raise RuntimeError('Response content longer than Content-Length')
+
+    async def main():
+        await app.to_asgi()({
+            'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'GET',
+            'scheme': 'http', 'path': '/', 'raw_path': b'/', 'query_string': b'',
+            'root_path': '', 'headers': [(b'host', b'a')], 'client': ('127.0.0.1', 1),
+            'server': ('127.0.0.1', 80), 'state': {}}, receive, send)
+
+    with (pytest.raises(RuntimeError, match='longer') if 'middleware' in cut
+          else contextlib.nullcontext()):
+        asyncio.run(main())
+    assert [type(part) for part in sent] == [int, bytes]        # one head, one body
+    [report] = reports()
+    assert ('boom' if cut == 'by the handler' else 'longer') in report
 
 
 @RAISED

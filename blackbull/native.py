@@ -476,30 +476,37 @@ def report_dict(event):
 
 class ASGISend:
     """An external ASGI host's HTTP ``send``: it takes native messages, and
-    tells how far the response has come.  A dict passes through and warns (BBD010)."""
+    tells how far the response has come.  A dict passes through and warns (BBD010).
+    A second final head is dropped with all that follows, as BlackBull's server does."""
 
-    __slots__ = ('_send', '_trailers', 'begun', 'answered')
+    __slots__ = ('_send', '_trailers', '_cut', 'begun', 'answered')
 
     def __init__(self, host_send) -> None:
         self._send = host_send
-        self._trailers = False
+        self._trailers = self._cut = False
         #: The final head was sent; the whole response was.
         self.begun = self.answered = False
 
     async def __call__(self, event):
         if isinstance(event, NativeResponse):
-            for message in event.to_asgi():
-                await self._send(message)
+            messages = event.to_asgi()
         else:
             report_dict(event)
-            message, event = event, _native_from_asgi(event)
-            await self._send(message)
+            messages, event = (event,), _native_from_asgi(event)
             if not isinstance(event, NativeResponse):
+                await self._send(event)
                 return
         extension = event._extension
-        if event._header is not None and event.status >= 200 and (
-                extension is None or type(extension) is str):       # no push
-            self.begun = True
+        head = event._header is not None and event.status >= 200 and (
+            extension is None or type(extension) is str)        # no push
+        if head and self.begun or self._cut:
+            self._cut = True
+            return
+        for message in messages:
+            await self._send(message)
+            if head:                    # the first message; the host may refuse the next
+                self.begun = True
+        if head:
             self._trailers = event.expects_trailers
         if event._trailers is not None:
             self.answered = not event.more_trailers

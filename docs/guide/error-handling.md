@@ -14,7 +14,8 @@ them with `@app.on_error(...)`.
 | Method not allowed | 405 + `Allow` header listing valid methods |
 | Unhandled exception in a handler, a middleware, or a `request_received` or `before_handler` interceptor | 500 |
 | Handler returned without sending a response | 500 |
-| Error handler raised, or answered nothing | the default response for the first error |
+| Error handler answered nothing | the default response for the error it was called for |
+| Error handler raised | the default response for what it raised: 500, or the status of an `HTTPException` |
 
 Any exception counts, `SystemExit` and the `CancelledError` of a task that the
 handler awaited included; only `KeyboardInterrupt` and the cancellation of the
