@@ -7508,12 +7508,9 @@ the actor wakes blocked senders on connection WINDOW_UPDATE.</p>
 
 
 
-        <p>The peer never granted the flow-control credit it was asked for.</p>
-<p>Distinct from a write failure: the socket is fine and the peer is
-answering — it simply declines to accept the response it requested,
-which is the "data dribble" shape of CVE-2019-9511.  Carried as its
-own type so the stream ends with <code>RST_STREAM(CANCEL)</code> (a stream we
-gave up on) rather than <code>INTERNAL_ERROR</code> (a server that broke).</p>
+        <p>A send stopped part-way: the peer never granted the flow-control credit
+it asked for (the "data dribble" shape of CVE-2019-9511), or the application
+cancelled it.  The stream was reset with <code>CANCEL</code>.</p>
 
 
 
