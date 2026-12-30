@@ -64,6 +64,15 @@ reported failure. If cleanup itself has several independent failures and no
 startup error is active, they are reported together as an `ExceptionGroup`;
 a single cleanup failure is raised unchanged.
 
+A worker that ends before it has ever served, such as one whose `on_startup`
+hook fails, stops the server with an error too. One that ends later is replaced
+within about a second. If its replacement cannot start, another is started after
+1, 2, 4 … up to 30 seconds, while the other workers go on.
+
+Several workers need at least one listener that all of them serve. With only an
+MQTT or raw protocol port, or only `workers='one'` listeners, run `workers=1`;
+the server refuses to start otherwise.
+
 On Linux each worker binds its own `SO_REUSEPORT` listening socket by
 default (`BB_SOCKET_REUSEPORT=auto`), and the kernel spreads connections
 evenly across them.  On a shared socket whichever worker accepts first takes
@@ -95,6 +104,19 @@ sticky-session reverse proxy.
 The built-in `Cache` middleware (and the `blackbull-session`
 extension package) explicitly state their per-worker limits — see
 [Middleware](../guide/middleware.md).
+
+### What does not cross the fork
+
+The application is imported once, in the master, and each worker is a fork of
+it (one worker under `--reload` as well). Of what the import made:
+
+- threads do not run in the workers;
+- a lock that a thread held at that moment is never released there;
+- `atexit` functions run in the master only;
+- standard input is empty in the workers, except with one worker under `--reload`.
+
+Start threads, clients and connection pools in `@app.on_startup`, and end them in
+`@app.on_shutdown`; both run in every worker.
 
 ### Which setting
 
@@ -185,9 +207,11 @@ async def warm(app):
 The hook must therefore warm and nothing else.  A DB pool or a
 socket opened here would be inherited by every worker as the *same*
 file descriptor, which is a bug, not a saving; per-worker resources
-belong in `@app.on_startup`.  Warm-up is best-effort — an
+belong in `@app.on_startup`.  Tasks that the hooks leave behind are
+cancelled before the fork.  Warm-up is best-effort — an
 exception is logged and the master degrades to a cold start — and
-the whole budget is capped by `BB_WARMUP_BUDGET_S` (default 60 s).
+the whole budget is capped by `BB_WARMUP_BUDGET_S` (default 60 s), except
+for a hook that blocks the event loop, as `time.sleep()` does.
 
 In single-worker mode there is no fork, and the one process is
 warmed before it binds.

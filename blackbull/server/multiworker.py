@@ -4,6 +4,7 @@ Workers inherit listeners, not a live event loop. Lifespan runs per worker;
 the master owns signals and supervision. Shared state is process-local.
 """
 import logging
+import mmap
 import multiprocessing
 import os
 import signal
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 _MONITOR_INTERVAL = 1.0   # seconds between worker health checks
 _SHUTDOWN_TIMEOUT = 10.0  # seconds to wait for graceful shutdown before SIGKILL
+_KILL_WAIT = 1.0          # seconds to wait for the end of a killed worker
+_RESPAWN_PAUSE_MAX = 30.0 # seconds between starts of a worker that keeps failing
 _RELOAD_TICK = 0.1        # finer poll when reload mode is active
 
 _STACK_NAMES = {'v4': 'IPv4', 'v6': 'IPv6'}
@@ -363,11 +366,23 @@ class MultiWorkerServer:
                 inherited = os.environ.pop(EXCLUSIVE_HTTP_ENV)
                 if (inherited == '1') != self._exclusive_http:
                     raise RuntimeError('reload cannot change stateful protocol ownership on the HTTP listener')
+            if reload and self._generation_channel is None:
+                for path in reload_paths or ():
+                    if not os.path.exists(path):
+                        raise RuntimeError(f'cannot watch {str(path)!r} for changes: '
+                                           f'it does not exist')
             self._reload_listeners = bound_listeners
             self._reload_pending = False
             self._stopped = False
             self._watcher = None
             self._processes: list = []
+            #: Shared with the workers: worker *i* sets byte *i* once it serves.
+            self._served = mmap.mmap(-1, workers)
+            #: Per worker, the starts in a row that ended before it served;
+            #: ``None`` while its first one runs.
+            self._failed_starts: list[int | None] = [None] * workers
+            #: When to replace a worker that has ended.
+            self._respawn_at: dict[int, float] = {}
             self._cleanup_deadline: float | None = None
             self._listening_sockets = [
                 s for _l, socks in self._shared for s in socks]
@@ -550,14 +565,14 @@ class MultiWorkerServer:
         mine = {id(sock) for _listener, socks in listeners for sock in socks}
         disowned = [sock for sock in self._all_listening_sockets()
                     if id(sock) not in mine]
-        stage = (() if not self._reload else
-                 ((self._worker_readiness, self._generation_channel),))
+        stage = (self._worker_readiness, self._generation_channel) if self._reload else None
+        self._served[worker_id] = 0
         p = self._mp_ctx.Process(
             target=run_worker,
             args=(self._app, listeners, self._ssl_context,
                   worker_id, self._max_connections,
                   self._stream_queue_depth, self._ws_queue_depth,
-                  disowned, *stage),
+                  disowned, stage, self._served, self._reload and self._num_workers == 1),
             daemon=False,  # workers must be reaped explicitly on shutdown
             name=f'bb-worker-{worker_id}',
         )
@@ -567,7 +582,7 @@ class MultiWorkerServer:
             logger.info('Spawned worker %d (PID %d)', worker_id, p.pid)
         except BaseException:
             unreclaimed, _ends, cleanup_error = self._reclaim_processes(
-                [p], self._cleanup_deadline_value(),
+                [p], time.monotonic() + self._shutdown_timeout,
                 terminate=True)
             if not unreclaimed:
                 self._remove_pending_process(p)
@@ -599,33 +614,49 @@ class MultiWorkerServer:
             raise
 
     def _reap_and_respawn(self) -> None:
+        """Replace the workers that have ended.
+
+        The first start of a worker must succeed.  A later one that fails is
+        tried again after a growing pause, and the other workers go on.
+        """
         for i, p in enumerate(self._processes):
-            if not p.is_alive():
-                logger.warning(
-                    'Worker %d (PID %d) exited with code %s — respawning',
-                    i, p.pid, p.exitcode,
-                )
-                try:
-                    replacement = self._spawn_worker(i)
-                except BaseException:
-                    _unreclaimed, _ends, cleanup_error = self._reclaim_processes(
-                        [p], self._cleanup_deadline_value(),
-                        terminate=False)
-                    if cleanup_error is not None:
-                        logger.error('Failed to close exited worker: %s',
-                                     cleanup_error)
-                    raise
-                self._processes[i] = replacement
-                self._remove_pending_process(replacement)
-                unreclaimed, _ends, cleanup_error = self._reclaim_processes(
-                    [p], time.monotonic() + self._shutdown_timeout,
-                    terminate=False)
-                self._pending_processes.extend(
-                    process for process in unreclaimed
-                    if all(process is not pending
-                           for pending in self._pending_processes))
-                if cleanup_error is not None:
-                    raise cleanup_error
+            if p.is_alive() or self._stopped:
+                continue
+            if i not in self._respawn_at:
+                ended = f'worker {i} (PID {p.pid}) exited with code {p.exitcode}'
+                if self._served[i]:
+                    self._failed_starts[i] = 0
+                elif self._failed_starts[i] is None:
+                    raise RuntimeError(f'{ended} before it served')
+                else:
+                    self._failed_starts[i] += 1
+                self._plan_respawn(i, ended)
+            if time.monotonic() < self._respawn_at[i]:
+                continue
+            try:
+                replacement = self._spawn_worker(i)
+            except OSError as exc:
+                self._failed_starts[i] += 1
+                self._plan_respawn(i, f'worker {i} could not be started: {exc}')
+                continue
+            del self._respawn_at[i]
+            self._processes[i] = replacement
+            self._remove_pending_process(replacement)
+            unreclaimed, _ends, cleanup_error = self._reclaim_processes(
+                [p], time.monotonic() + self._shutdown_timeout,
+                terminate=False)
+            self._pending_processes.extend(
+                process for process in unreclaimed
+                if all(process is not pending
+                       for pending in self._pending_processes))
+            if cleanup_error is not None:
+                raise cleanup_error
+
+    def _plan_respawn(self, worker_id: int, why: str) -> None:
+        failed = self._failed_starts[worker_id]
+        pause = min(2.0 ** (failed - 1), _RESPAWN_PAUSE_MAX) if failed else 0.0
+        self._respawn_at[worker_id] = time.monotonic() + pause
+        logger.warning('%s; starting another in %g s', why, pause)
 
     @staticmethod
     def _process_is_alive(process):
@@ -712,7 +743,7 @@ class MultiWorkerServer:
                 try:
                     logger.warning('Worker did not stop — sending SIGKILL')
                     p.kill()
-                    p.join(timeout=max(0.0, deadline - time.monotonic()))
+                    p.join(timeout=max(_KILL_WAIT, deadline - time.monotonic()))
                 except Exception as exc:
                     errors.append(exc)
                     logger.exception('Failed to kill or join worker')

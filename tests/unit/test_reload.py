@@ -207,6 +207,18 @@ def test_describe_changes_names_a_single_file_exactly():
     assert _describe_changes({(None, '/x/app.py')}) == '/x/app.py'
 
 
+def test_a_watcher_that_fails_later_says_so_on_the_terminal(tmp_path: Path, monkeypatch, capsys):
+    def watch(*_paths, **_options):
+        yield set()
+        raise OSError('the watched folder is gone')
+
+    monkeypatch.setattr('watchfiles.watch', watch)
+    watcher = FileChangeWatcher([tmp_path], lambda: None)
+    watcher.start()
+    watcher.stop()
+    assert 'the watched folder is gone' in capsys.readouterr().err
+
+
 def test_watcher_stop_is_idempotent(tmp_path: Path):
     watcher = FileChangeWatcher([str(tmp_path)], lambda: None)
     watcher.start()

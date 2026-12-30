@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -63,7 +64,8 @@ class FileChangeWatcher:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        """Start the watcher thread.  No-op if already running."""
+        """Start the watcher thread; ``RuntimeError`` if the paths cannot be
+        watched.  No-op if already running."""
         if self._thread is not None and self._thread.is_alive():
             return
 
@@ -76,8 +78,10 @@ class FileChangeWatcher:
             ) from exc
 
         ready = threading.Event()
+        failure: Exception | None = None
 
         def _loop() -> None:
+            nonlocal failure
             try:
                 # ``stop_event`` is the cooperative shutdown signal.
                 # ``watch_filter`` selects which files we care about
@@ -101,11 +105,15 @@ class FileChangeWatcher:
                         self._on_change()
                     except Exception:
                         logger.exception('reload on_change callback failed')
-            except Exception:
-                # If the watcher itself crashes we want to know, but not
-                # take the whole server down — the master's primary job
-                # is still to supervise workers.
-                logger.exception('file watcher crashed; auto-reload disabled')
+            except Exception as exc:
+                if ready.is_set():
+                    # The workers go on.  Printed: no handler shows the
+                    # master's records unless the application installs one.
+                    logger.exception('file watcher crashed; auto-reload disabled')
+                    print(f'blackbull: auto-reload has stopped until the next start: {exc}',
+                          file=sys.stderr, flush=True)
+                else:
+                    failure = exc
             finally:
                 ready.set()
 
@@ -115,6 +123,9 @@ class FileChangeWatcher:
         self._thread.start()
         if not ready.wait(timeout=30):
             raise TimeoutError('file watcher did not start before the deadline')
+        if failure is not None:
+            raise RuntimeError(f'auto-reload cannot watch {", ".join(self._paths)}: {failure}'
+                               ) from failure
         if not self._thread.is_alive():
             return
         logger.info('auto-reload: watching %s for *.py changes',

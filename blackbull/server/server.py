@@ -17,6 +17,7 @@ from functools import partial
 from pathlib import Path
 import time
 import warnings
+from collections.abc import Callable
 
 from .._cleanup import combine_cleanup_errors
 from ..protocol.rsock import (
@@ -813,6 +814,8 @@ class Server:
         #: ``[(Listener, [socket, ...]), ...]`` — what is actually bound.
         self.bound_listeners: list = []
         self._running_servers: list[_Listening] = []
+        #: Called once the server accepts connections.
+        self._on_serving: Callable[[], None] | None = None
         self._max_connections = max_connections
         logger.info('max_connections=%s (%s)', *_max_connections_report(max_connections))
         self._lifespan_cm: LifespanManager | None = None
@@ -865,6 +868,10 @@ class Server:
         self.raw_sockets: list = []
         self.port = None
         self.unix_path: str | None = None
+
+    def tls_contexts(self):
+        """Every context a listener of this server terminates TLS with."""
+        return [self.ssl_context, *(listener.tls for listener in self._listeners or ())]
 
     @property
     def ssl_context(self):
@@ -1270,6 +1277,8 @@ class Server:
                         if not self._stopping:
                             readiness.armed(worker_id)
                     startup_committed = True
+                    if self._on_serving is not None:
+                        self._on_serving()
                     if stage is not None and readiness.has_exclusive:
                         await readiness.wait_exclusive(self._stopped_event)
                         if not self._stopping:

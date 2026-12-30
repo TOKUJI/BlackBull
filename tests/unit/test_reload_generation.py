@@ -5,6 +5,7 @@ closed, so the supervisor cannot rely on it alone to see a dead candidate.
 """
 from __future__ import annotations
 
+import io
 import os
 import signal
 import socket
@@ -14,6 +15,7 @@ import time
 
 import pytest
 
+from blackbull.env import initial_environment
 from blackbull.server import reload_generation
 from blackbull.server.reload_generation import ReloadGeneration
 
@@ -71,3 +73,24 @@ def _alive(pid: int) -> bool:
             return stat.read().rsplit(')', 1)[1].split()[0] != 'Z'
     except FileNotFoundError:
         return False
+
+
+def test_the_initial_environment_is_the_one_the_program_was_started_with(monkeypatch):
+    monkeypatch.setenv('BB_SET_LATER', '1')
+    started_with = initial_environment()
+    assert 'BB_SET_LATER' not in started_with
+    assert started_with['PATH']
+
+
+@pytest.mark.parametrize('block', [None, b'', b'renamed: master process\0\0\0'])
+def test_without_a_record_of_the_kernel_the_environment_at_the_import_counts(monkeypatch, block):
+    def read(*_args):
+        if block is None:
+            raise FileNotFoundError
+        return io.BytesIO(block)
+
+    monkeypatch.setattr('blackbull.env.open', read, raising=False)
+    monkeypatch.setenv('BB_SET_LATER', '1')
+    started_with = initial_environment()
+    assert 'BB_SET_LATER' not in started_with
+    assert started_with['PATH']

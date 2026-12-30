@@ -925,7 +925,9 @@ def test_partial_spawn_uses_one_absolute_cleanup_deadline(monkeypatch):
             super().__init__(alive=True, stubborn=True)
 
         def join(self, timeout=None):
-            timeouts.append(timeout)
+            if self.calls[-1:] != ["kill"]:     # after it, the end is only confirmed
+                timeouts.append(timeout)
+            self.calls.append("join")
             clock[0] += timeout or 0.0
 
         def kill(self):
@@ -972,23 +974,6 @@ def test_started_process_is_tracked_if_post_start_logging_fails(monkeypatch):
     assert raised.value is primary
     assert "terminate" in child.calls
     assert "close" in child.calls
-
-
-def test_respawn_failure_preserves_primary_and_closes_dead_worker(monkeypatch):
-    monkeypatch.setattr("blackbull.server.multiworker.REUSEPORT_SUPPORTED", False)
-    server = MultiWorkerServer(BlackBull(), [], None, workers=1)
-    dead = _ProcessProbe(alive=False)
-    server._processes = [dead]
-    primary = RuntimeError("replacement failed")
-    monkeypatch.setattr(
-        server, "_spawn_worker", lambda _worker_id: (_ for _ in ()).throw(primary)
-    )
-
-    with pytest.raises(RuntimeError) as raised:
-        server._reap_and_respawn()
-
-    assert raised.value is primary
-    assert "close" in dead.calls
 
 
 def test_invalid_worker_count_rolls_back_transferred_listener(monkeypatch):

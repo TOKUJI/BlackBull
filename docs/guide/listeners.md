@@ -80,7 +80,7 @@ place that question is answered:
   what lets HTTP scale.
 - `'one'` — exactly one worker accepts on it. The default for anything else,
   because a protocol that keeps state between exchanges must answer them from
-  the same process.
+  the same process. With several workers at least one listener must be `'all'`.
 
 Workers that do not own a listener close its descriptor at startup, so a
 protocol with one owner cannot be answered elsewhere even by accident.

@@ -35,7 +35,9 @@ app.run(port=8000, reload=True, reload_paths=['src', 'templates'])
 ## How it works
 
 The master keeps the listeners open while a new Python interpreter runs the
-original invocation. The replacement workers finish lifespan startup before
+original invocation, in the environment the server was started with, so an edited
+`.env` or `--config` file takes effect (on systems other than Linux, a variable
+set before `import blackbull` keeps its first value). The replacement workers finish lifespan startup before
 they take new connections on shared listeners. The master then retires the
 previous workers. If replacement startup fails or times out, the master logs
 the failure and keeps the active workers. Save a corrected file to try again.
@@ -81,8 +83,20 @@ not act on it.
 If `--reload-path` is not passed, BlackBull watches the current
 working directory.
 
+A path that cannot be watched stops the start with an error: one that does not
+exist, or a folder with a symbolic link to one of its parents somewhere below it,
+as some package managers create in `node_modules`. Name the source folders with
+`--reload-path` then.
+
 ## Caveats
 
+- **`breakpoint()` and `input()` need one worker.**  With several, a
+  worker's standard input is empty.
+- **Workers are forked**, with one worker too: threads, held locks and
+  `atexit` functions of the import [do not reach
+  them](workers.md#what-does-not-cross-the-fork).
+- **The first start must succeed.**  A server whose first workers fail
+  to start exits; only a failing reload keeps the previous code.
 - **Development only.** Use `--reload` for the edit-save loop. Use the
   deployment supervisor to roll out code in production.
 - **First `*.py` change after start may be delayed.**  The

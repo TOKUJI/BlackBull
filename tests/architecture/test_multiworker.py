@@ -8,7 +8,6 @@ sockets are bound to ephemeral ports (port 0) so tests never collide.
 Test plan
 ---------
 T1  MultiWorkerServer spawns exactly *workers* processes on start.
-T2  A crashed worker is automatically respawned within the monitor interval.
 T3  Workers actually serve HTTP/1.1 requests (end-to-end smoke test).
 T4  BlackBull.serve() single-worker path calls asyncio.run (regression guard).
 T5  MultiWorkerServer.run() exits cleanly after SIGTERM to the master.
@@ -98,32 +97,6 @@ def test_spawn_count(plain_app, bound_sockets):
         assert len(mws._processes) == 3
         for p in mws._processes:
             assert p.is_alive(), 'Every worker must be alive right after spawn'
-    finally:
-        mws._shutdown_all()
-
-
-# ---------------------------------------------------------------------------
-# T2 — crashed worker is respawned
-# ---------------------------------------------------------------------------
-
-def test_crashed_worker_is_respawned(plain_app, bound_sockets):
-    """A worker that exits unexpectedly must be replaced within one monitor cycle."""
-    sockets, _ = bound_sockets
-    mws = MultiWorkerServer(plain_app, as_listeners(sockets), None, workers=2)
-
-    mws._spawn_all()
-    try:
-        victim = mws._processes[0]
-        original_pid = victim.pid
-        victim.kill()
-        victim.join(timeout=2)
-
-        # One monitor cycle
-        mws._reap_and_respawn()
-
-        new_proc = mws._processes[0]
-        assert new_proc.is_alive(), 'Replacement worker must be alive'
-        assert new_proc.pid != original_pid, 'Replacement must be a new process'
     finally:
         mws._shutdown_all()
 
