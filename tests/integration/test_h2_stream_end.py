@@ -17,7 +17,7 @@ from tests.integration.test_request_failures import HTTP2
 pytestmark = pytest.mark.integration
 
 PRIORITY = 2
-PROTOCOL_ERROR, FLOW_CONTROL_ERROR = 1, 3
+PROTOCOL_ERROR, FLOW_CONTROL_ERROR, STREAM_CLOSED, REFUSED_STREAM = 1, 3, 5, 7
 
 
 def _head(**fields):
@@ -115,8 +115,54 @@ def test_what_arrives_after_a_reset_of_ours_is_ignored(handler, fields, code, la
             else:
                 await client.reset(1)
             await _answered(client, 3)          # a second RST_STREAM or a GOAWAY fails it
-            if sent:
-                await client.read(lambda: client.credit >= sent)
+            await client.read(lambda: client.credit >= sent)
+            await _answered(client, 5)
+            assert client.credit == sent
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize('refused', ['malformed', 'past the limit'])
+def test_what_arrives_after_the_refusal_of_a_new_stream_is_ignored(refused, time_limit):  # noqa: F811
+    if refused == 'past the limit':
+        time_limit(1, 'BB_H2_MAX_CONCURRENT_STREAMS')
+    app, done = _app(), asyncio.Event()
+
+    @app.route(path='/')
+    async def handler():
+        await done.wait()
+        return b'done'
+
+    async def main():
+        async with served(app) as server:
+            wire = await server.wire(alpn=['h2'])
+            client = Client(wire)
+            await client.start('/')
+            await client.get(3, '/', end=False, method='POST',
+                             fields=[('connection', 'close')] if refused == 'malformed' else [])
+            await wire.send(frame(DATA, 1, 3, b'body'))
+            assert await client.finish(3) == (PROTOCOL_ERROR if refused == 'malformed' else REFUSED_STREAM)
+            done.set()
+            assert await client.finish(1) == 'end'
+            await _answered(client, 5)
+            assert client.credit == 4
+
+    asyncio.run(main())
+
+
+def test_data_behind_the_end_of_a_stream_is_refused_each_time():
+    async def main():
+        async with served(_app()) as server:
+            wire = await server.wire(alpn=['h2'])
+            client = Client(wire)
+            await client.start('/ok')
+            assert await client.finish(1) == 'end'
+            for _ in range(3):
+                del client.ends[1]
+                await wire.send(frame(DATA, 0, 1, b'late'))
+                assert await client.finish(1) == STREAM_CLOSED
+            await _answered(client, 3)
+            assert client.credit == 12
 
     asyncio.run(main())
 
