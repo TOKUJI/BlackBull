@@ -758,7 +758,7 @@ class BlackBull(EventHooks):
             try:
                 raise exc
             finally:
-                exc = None      # as in __call__
+                del exc         # as in __call__
 
     def _build_chain(self):
         chain = self._dispatch
@@ -862,7 +862,7 @@ class BlackBull(EventHooks):
                     completed=want_request_end, disconnected=gone)
                 if exc is None or getattr(send, 'answered', False):     # else it is raised
                     request.state.pop('error_exception', None)
-            exc = None      # its traceback holds this frame
+            del exc             # its traceback holds this frame
 
     def to_asgi(self):
         """Return the ASGI 3.0 callable to hand to an external host (uvicorn …).

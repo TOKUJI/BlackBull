@@ -39,7 +39,7 @@ from ..asgi import (
 from ..headers import (
     HeaderList, _CONNECTION_SPECIFIC, _MinimalResponseHeaders, _as_response_fields)
 from ..native import NativeResponse, NativeWSMessage, _native_from_asgi, report_dict
-from ..request import ClientDisconnected, client_gone
+from ..request import client_gone
 
 
 _LOST = 'client disconnected before the response completed'
@@ -1602,7 +1602,8 @@ class HTTP2Sender(BaseSender):
         # Control-plane: raw frame object (SETTINGS, PING ACK, WINDOW_UPDATE, …)
         if isinstance(body, FrameBase):
             if self._closed:
-                return self._refuse_send()
+                self._refuse_send()
+                return
             if _DEBUG:
                 logger.debug('HTTP2Sender raw frame: %r', body)
             wire = (body.save(max_frame_size=self.max_frame_size)
@@ -1616,7 +1617,8 @@ class HTTP2Sender(BaseSender):
             await self._next_turn()
         try:
             if self._closed:
-                return self._refuse_send()
+                self._refuse_send()
+                return
             if isinstance(body, dict):
                 if self._writer.warn_dicts:
                     report_dict(body)
