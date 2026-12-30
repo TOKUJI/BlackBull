@@ -216,14 +216,11 @@ def _stream_session(client: HTTP2Client, stream_id: int,
         if sender.transport_gone:  # the sender drops the write that found it
             raise ClientDisconnected
 
-    async def end_send(data: bytes) -> None:
-        await sender(NativeResponse(body=data, more_body=False))
-
     async def release() -> None:
         client.unregister_raw_stream(stream_id)
 
     return WebSocketSession._connected(reader, writer, write=write,
-                                       release=release, end_send=end_send)
+                                       release=release, end_send=writer.end)
 
 
 def __getattr__(name):

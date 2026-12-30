@@ -118,21 +118,29 @@ class HTTP2WSWriter(AbstractWriter):
     def __init__(self, stream_sender, reader: HTTP2StreamReader | None = None) -> None:
         self._sender = stream_sender
         self._reader = reader
+        self._ending = False
 
     async def write(self, data: bytes) -> None:
         # Framework-owned producer on BlackBull's own send path: native, like
         # StaticFiles and CORS.  The header arm went out with the RFC 8441
         # handshake, so these carry a body arm only; ``more_body`` keeps
         # END_STREAM withheld and the session open.
+        if self._ending:
+            return
         try:
             await self._sender(NativeResponse(body=data, more_body=True))
         except (ClientDisconnected, FlowControlStalled):
             self.peer_gone = True
 
+    async def end(self, data: bytes = b'') -> None:
+        """Send *data* with END_STREAM.  A write that comes later is dropped."""
+        self._ending = True
+        await self._sender(NativeResponse(body=data, more_body=False))
+
     async def close(self) -> None:
-        if not self._sender.answered:
+        if not self._sender.answered:       # an end that was cancelled is still owed
             # A gone peer needs no stream end, and part of a message gets none.
             with contextlib.suppress(ClientDisconnected, FlowControlStalled):
-                await self._sender(NativeResponse(body=b'', more_body=False))
+                await self.end()
         if self._reader is not None:
             self._reader.put_disconnect()
