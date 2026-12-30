@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -71,3 +72,18 @@ def test_invalid_release_date_never_contacts_tracker(tmp_path, date):
     )
     assert result.returncode != 0
     assert not called.exists()
+
+
+@pytest.mark.skipif(shutil.which('just') is None, reason='needs just')
+def test_a_recipe_hands_its_text_over_unchanged(tmp_path):
+    curl = tmp_path / 'curl'
+    curl.write_text(f'#!{sys.executable}\nimport sys\nopen({str(tmp_path / "sent")!r}, "w").write(sys.stdin.read())\nprint("{{}}")\n')
+    curl.chmod(0o755)
+    text = f'`touch {tmp_path / "ran"}` $(touch {tmp_path / "ran"}) $HOME "a" \'b\' \\n\n```\ncode\n```'
+    env = {**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+           'YOUTRACK_URL': 'https://example.test', 'YOUTRACK_TOKEN': 'test-token'}
+    result = subprocess.run(['just', 'yt-comment', 'BLA-1', text], cwd=Path(__file__).parents[2],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / 'sent').read_text())['text'] == text
+    assert not (tmp_path / 'ran').exists()

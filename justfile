@@ -18,7 +18,7 @@ audit-code:
 # bound fails its test instead of exhausting the machine.
 mutate pattern +tests:
     rm -rf mutants
-    ulimit -v 3500000 && BB_MUTATE_TESTS="{{tests}}" uv run --extra mutation mutmut run --max-children 2 "{{pattern}}"
+    ulimit -v 3500000 && BB_MUTATE_TESTS={{quote(tests)}} uv run --extra mutation mutmut run --max-children 2 {{quote(pattern)}}
     uv run --extra mutation mutmut results --all true
 
 # Type-check with beartype instrumentation
@@ -35,11 +35,11 @@ docs-build:
 
 # Move changelog.d/ into CHANGELOG.md as VERSION's section, for its release commit
 changelog version:
-    uvx towncrier@26.9.0 build --yes --version "{{version}}"
+    uvx towncrier@26.9.0 build --yes --version {{quote(version)}}
 
 # Run the pinned HTTP/1.1 probe in native, compatibility, or both lanes
 http11probe lane='both':
-    scripts/run-http11probe.sh --lane "{{lane}}"
+    scripts/run-http11probe.sh --lane {{quote(lane)}}
 
 # Run the repository-authoritative local peer comparison
 bench-compare:
@@ -145,7 +145,7 @@ vuln-target-down:
 
 # Run the BLA-526 robustness probe against running targets (both lanes)
 vuln-check base_url="http://127.0.0.1:8000" h2_url="https://127.0.0.1:8443" lane="all" tier="quick":
-    uv run python tools/security/probe.py --base-url "{{base_url}}" --h2-url "{{h2_url}}" --lane "{{lane}}" --tier "{{tier}}"
+    uv run python tools/security/probe.py --base-url {{quote(base_url)}} --h2-url {{quote(h2_url)}} --lane {{quote(lane)}} --tier {{quote(tier)}}
 
 # G2-1 gate: every check against a do-nothing peer must earn zero PASS
 vuln-stub-gate:
@@ -332,40 +332,40 @@ fuzz-all t="60": (fuzz-http1 t) (fuzz-http2 t)
 
 # YouTrack REST access. Credentials are read only by scripts/youtrack.sh.
 yt-search query='project: BLA #Unresolved':
-    scripts/youtrack.sh search "{{query}}"
+    scripts/youtrack.sh search {{quote(query)}}
 
 yt-show issue:
-    scripts/youtrack.sh show "{{issue}}"
+    scripts/youtrack.sh show {{quote(issue)}}
 
 yt-version name:
-    scripts/youtrack.sh version "{{name}}"
+    scripts/youtrack.sh version {{quote(name)}}
 
 yt-version-release name date:
-    scripts/youtrack.sh version-release "{{name}}" "{{date}}"
+    scripts/youtrack.sh version-release {{quote(name)}} {{quote(date)}}
 
 yt-create summary description:
-    scripts/youtrack.sh create "{{summary}}" "{{description}}"
+    scripts/youtrack.sh create {{quote(summary)}} {{quote(description)}}
 
 yt-comment issue text:
-    scripts/youtrack.sh comment "{{issue}}" "{{text}}"
+    scripts/youtrack.sh comment {{quote(issue)}} {{quote(text)}}
 
 yt-attach issue file:
-    scripts/youtrack.sh attach "{{issue}}" "{{file}}"
+    scripts/youtrack.sh attach {{quote(issue)}} {{quote(file)}}
 
 # Replace an issue's description with the contents of a file
 yt-update issue description_file:
-    scripts/youtrack.sh update "{{issue}}" "{{description_file}}"
+    scripts/youtrack.sh update {{quote(issue)}} {{quote(description_file)}}
 
 # Read a Knowledge Base article (BLA-A-<n>); no id lists them all
 yt-article article='':
-    scripts/youtrack.sh article {{article}}
+    scripts/youtrack.sh article {{ if article == '' { '' } else { quote(article) } }}
 
 # Replace a Knowledge Base article's body.  ASK THE USER FIRST — see AGENTS.md
 yt-article-update article content_file:
-    scripts/youtrack.sh article-update "{{article}}" "{{content_file}}"
+    scripts/youtrack.sh article-update {{quote(article)}} {{quote(content_file)}}
 
 yt-command issue command:
-    scripts/youtrack.sh command "{{issue}}" "{{command}}"
+    scripts/youtrack.sh command {{quote(issue)}} {{quote(command)}}
 
 yt-close issue:
-    scripts/youtrack.sh close "{{issue}}"
+    scripts/youtrack.sh close {{quote(issue)}}
