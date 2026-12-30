@@ -195,8 +195,9 @@ bypasses response middleware.
 ## Resource limits
 
 Byte, count and time limits answer different inputs. Meter empty/control
-frames and inbound resets before their work occurs, and emitted resets on
-the same budget; the client's deadline and queue refusals are not counted.
+frames and inbound resets before their work occurs, and the resets that the
+peer's own errors provoke on the same budget; those for a failure, a timeout or
+an early answer of this side are not counted.
 Probe idle connections with PING rather than closing responsive idle peers.
 
 Use [Environment variables](../reference/env-vars.md) for defaults and

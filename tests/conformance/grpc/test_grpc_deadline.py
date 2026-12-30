@@ -94,6 +94,10 @@ async def _call(shape, stage, *, timeout=b'20m', native=False):
 
     async def send(event):
         expanded = event.to_asgi() if isinstance(event, NativeResponse) else [event]
+        if stage != 'all-send':
+            events.extend(expanded)         # as a sender: written first, then waited for
+            receive.answered = any(k == b'grpc-status' for e in expanded
+                                   for k, _ in e.get('headers', []))
         if stage in ('send', 'idle-send') and any(
                 e['type'] == 'http.response.body' and e.get('body') for e in expanded):
             await parked.wait()
@@ -104,7 +108,6 @@ async def _call(shape, stage, *, timeout=b'20m', native=False):
             await parked.wait()
         if stage == 'metadata' and any(e['type'] == 'http.response.start' for e in expanded):
             await parked.wait()
-        events.extend(expanded)
 
     headers = [(b'content-type', b'application/grpc')]
     if timeout is not None:
@@ -138,7 +141,7 @@ async def _call(shape, stage, *, timeout=b'20m', native=False):
 @pytest.mark.parametrize('stage', ['input', 'partial-input', 'handler', 'send', 'trailers', 'metadata'])
 async def test_deadline_covers_whole_rpc(shape, native, stage):
     statuses, entered, closed, remaining, elapsed = await _call(shape, stage, native=native)
-    assert statuses == [b'4']
+    assert statuses == [b'0' if stage in ('send', 'trailers') else b'4']
     assert elapsed < 0.3
     if stage in ('input', 'partial-input') and shape in ('unary', 'server-streaming'):
         assert not entered

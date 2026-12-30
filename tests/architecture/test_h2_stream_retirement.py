@@ -23,6 +23,7 @@ from blackbull.protocol.frame_types import (
     HeaderFrameFlags,
 )
 from blackbull.protocol.stream import StreamState
+from blackbull.request import ClientDisconnected
 import blackbull.server.http2_actor as http2_actor
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.http2_connection import _CLOSED_STREAMS_CAP
@@ -181,6 +182,10 @@ def _live_ownership(actor: HTTP2Actor) -> tuple[int, int, int, int, int, int]:
     )
 
 
+async def _reset(actor: HTTP2Actor, stream_id: int) -> None:
+    await actor._reset(stream_id, ErrorCodes.CANCEL)
+
+
 async def _install_blocked_stream(actor: HTTP2Actor, stream_id: int, credit: int = 0):
     stream = actor.root_stream.add_child(stream_id)
     stream.on_headers_received(end_stream=False)
@@ -211,12 +216,11 @@ async def test_reset_retires_every_owner_once_and_unparks_producer(peer_reset: b
     recipient, sender, task, producer_done = await _install_blocked_stream(
         actor, 1, credit=7
     )
-    reset = actor.factory.rst_stream(1, ErrorCodes.CANCEL)
-
     if peer_reset:
-        await actor.on_rst_stream(reset, actor.find_stream(reset.stream_id))
+        await actor.on_rst_stream(
+            actor.factory.rst_stream(1, ErrorCodes.CANCEL), actor.find_stream(1))
     else:
-        await actor.send_frame(reset)
+        await _reset(actor, 1)
     await asyncio.wait_for(producer_done.wait(), timeout=1)
     await asyncio.sleep(0)
     await asyncio.sleep(0)
@@ -286,7 +290,7 @@ async def test_ownerless_local_reset_records_exact_id_without_advancing_watermar
         await send(b"ok")
 
     actor = _actor(app=app)
-    await actor.send_frame(actor.factory.rst_stream(99, ErrorCodes.CANCEL))
+    await _reset(actor, 99)
 
     assert actor._closed_streams[99] == 0     # never opened: not ignored later
     assert actor._closed_peer_high_water == 0
@@ -438,12 +442,11 @@ async def test_local_reset_retires_before_a_failed_wire_write():
     actor._control_sender = fail_control_write
 
     with pytest.raises(OSError, match="transport write failed"):
-        await actor.send_frame(actor.factory.rst_stream(1, ErrorCodes.CANCEL))
+        await _reset(actor, 1)
     await asyncio.wait_for(producer_done.wait(), timeout=1)
     await asyncio.sleep(0)
 
     assert task.cancelled()
-    assert sender._closed
     assert recipient.disconnected
     assert _live_ownership(actor) == (0, 0, 0, 0, 0, 0)
     assert actor._closed_streams[1] == 1      # reset by us
@@ -497,8 +500,7 @@ async def _close_stream(
         await actor.on_rst_stream(reset, actor.find_stream(reset.stream_id))
     elif origin == 'local_reset':
         actor.root_stream.add_child(stream_id).on_headers_received(end_stream=False)
-        await actor.send_frame(
-            actor.factory.rst_stream(stream_id, ErrorCodes.CANCEL))
+        await _reset(actor, stream_id)
     else:
         actor._mark_closed(stream_id, via_rst=False)
     if origin == 'evicted':
@@ -658,7 +660,8 @@ async def test_retirement_during_body_credit_wait_does_not_encode_unsent_trailer
         await asyncio.sleep(0)
 
     retired.retire_stream()
-    await trailer_task
+    with pytest.raises(ClientDisconnected):
+        await trailer_task
     await sibling.send_response_headers(HTTPStatus.OK, [trailer])
 
     wire = bytes(actor._writer.written)

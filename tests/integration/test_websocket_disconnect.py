@@ -845,6 +845,7 @@ def test_a_socket_used_after_its_handler_keeps_nothing(http2, listener, late, ca
 
     async def main():
         app, _ = _app(hand_over, listener=listener)
+        earlier = [o for o in gc.get_objects() if isinstance(o, WebSocketRecipient)]
         async with served(app) as server:
             for _ in range(5):
                 ws = await server.websocket(http2=http2)
@@ -853,7 +854,8 @@ def test_a_socket_used_after_its_handler_keeps_nothing(http2, listener, late, ca
                 await ws.leave('eof')
             await asyncio.sleep(0.6)
             gc.collect()
-            assert not [o for o in gc.get_objects() if isinstance(o, WebSocketRecipient)]
+            assert not [o for o in gc.get_objects() if isinstance(o, WebSocketRecipient)
+                        and not any(o is other for other in earlier)]
         assert results == [WebSocketDisconnect] * 5
 
     asyncio.run(main())
