@@ -114,15 +114,17 @@ class _HostBody(OneReader):
     the spec also sends one once the response is out, so it is not.
     """
 
-    def __init__(self, receive) -> None:
+    def __init__(self, receive, send: ASGISend) -> None:
         self._receive = receive
+        self._send = send
         self._done = False
         self._left = False
 
     @property
     def peer_gone(self) -> bool:
         # A relayed native channel (BB_FORCE_ASGI_SCOPE) knows more than its dicts say.
-        return self._left or getattr(self._receive, 'peer_gone', False) is True
+        return (self._left or self._send.peer_gone
+                or getattr(self._receive, 'peer_gone', False) is True)
 
     @property
     def has_body(self) -> bool | None:
@@ -740,10 +742,12 @@ class BlackBull(EventHooks):
             elif getattr(send, 'begun', False) and not is_server_error(status):
                 # An error handler that sent nothing leaves it to the default one,
                 # and of a 5xx the failure is reported already.
-                exc = RuntimeError(f'the error handler for {int(status)} left its answer unfinished')
+                exc = RuntimeError(f'the response was left unfinished after an error {int(status)}')
         elif told_by_client(conn, exc):
             return True
-        if exc is not None:
+        if raised and getattr(send, 'begun', True):     # its status cannot be sent
+            await report_failure(self._dispatcher, conn, exc, self._logger)
+        elif exc is not None:
             await self._report(conn, exc)
         if conn.type == 'http' and not getattr(send, 'begun', True) and not client_given_up(conn):
             answers = [_default_error_handler]
@@ -847,7 +851,7 @@ class BlackBull(EventHooks):
             request = conn.get(CONNECTION_STASH_KEY)
             if request is None:
                 if kind == 'http' and receive is not None:
-                    receive = _HostBody(receive)
+                    receive = _HostBody(receive, send)
                 try:
                     factory = _MountedConnection if conn.get('root_path') else Connection
                     request = factory.from_scope(conn, receive)

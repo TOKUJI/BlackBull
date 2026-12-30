@@ -479,13 +479,14 @@ class ASGISend:
     tells how far the response has come.  A dict passes through and warns (BBD010).
     A second final head is dropped with all that follows, as BlackBull's server does."""
 
-    __slots__ = ('_send', '_trailers', '_cut', 'begun', 'answered')
+    __slots__ = ('_send', '_trailers', '_cut', 'begun', 'answered', 'peer_gone')
 
     def __init__(self, host_send) -> None:
         self._send = host_send
         self._trailers = self._cut = False
-        #: The final head was sent; the whole response was.
-        self.begun = self.answered = False
+        #: The final head was sent; the whole response was; the host said that
+        #: the client has left.
+        self.begun = self.answered = self.peer_gone = False
 
     async def __call__(self, event):
         if isinstance(event, NativeResponse):
@@ -501,17 +502,24 @@ class ASGISend:
             return
         send = self._send
         extension = event._extension
-        if event._header is not None and event.status >= 200 and (
-                extension is None or type(extension) is str):       # a final head; no push
-            if self.begun:
-                self._cut = True
-                return
-            await send(messages[0])     # the host may refuse what follows
-            self.begun = True
-            self._trailers = event.expects_trailers
-            messages = messages[1:]
-        for message in messages:
-            await send(message)
+        try:
+            if event._header is not None and event.status >= 200 and (
+                    extension is None or type(extension) is str):       # a final head; no push
+                if self.begun:
+                    self._cut = True
+                    return
+                await send(messages[0])     # the host may refuse what follows
+                self.begun = True
+                self._trailers = event.expects_trailers
+                messages = messages[1:]
+            for message in messages:
+                await send(message)
+        except OSError as exc:
+            if type(extension) is str:      # of the file to send
+                raise
+            from .request import client_gone  # noqa: PLC0415 — it imports this module
+            self.peer_gone = True
+            raise client_gone('the ASGI host says that the client has left') from exc
         if event._trailers is not None:
             self.answered = not event.more_trailers
         elif event._body is not None or type(extension) is str:

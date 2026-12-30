@@ -210,6 +210,35 @@ def test_a_failure_in_the_middle_of_the_response_cuts_it(run, http2, raised, pla
     assert [type(d['exception']).__name__ for name, d in events if name == 'error'] == [raised.__name__]
 
 
+@HTTP2
+@pytest.mark.parametrize('place', ['handler', 'global middleware'])
+def test_a_client_error_raised_too_late_to_be_answered_is_one_failure(http2, place, reports):
+    app, events = _app()
+
+    async def begin_and_fail(send):
+        await send(NativeResponse(status=200, header=[], body=b'part', more_body=True))
+        raise HTTPException(404)
+
+    @app.route(path='/')
+    async def handler(conn, receive, send):
+        await begin_and_fail(send)
+
+    if place == 'global middleware':
+        @app.use
+        async def middleware(conn, receive, send, call_next):
+            await (call_next(conn, receive, send) if conn.path == '/ok' else begin_and_fail(send))
+
+    async def main():
+        async with served(app) as server:
+            (status, _, ended), after = await _ask(server, http2)
+            assert (status, ended, after) == (200, False, _behind_a_cut(http2))
+
+    asyncio.run(main())
+    [report] = reports()
+    assert '404' in report
+    assert [name for name, _ in events] == ['error', 'request_completed']
+
+
 @LOOPS
 @HTTP2
 @RAISED
@@ -823,6 +852,19 @@ def test_an_asgi_host_gets_the_answer_of_a_global_middleware(answers, reports):
     assert len(reports()) == (not answers)
 
 
+def _on_a_host(app, send):
+    """Drive *app* as an ASGI host does."""
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    asyncio.run(app.to_asgi()({
+        'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'GET',
+        'scheme': 'http', 'path': '/', 'raw_path': b'/', 'query_string': b'',
+        'root_path': '', 'headers': [(b'host', b'a')], 'client': ('127.0.0.1', 1),
+        'server': ('127.0.0.1', 80), 'state': {}, 'extensions': {'http.response.pathsend': {}}},
+        receive, send))
+
+
 @pytest.mark.parametrize('cut', ['by the host in a middleware', 'by the host in a handler',
                                  'by the handler'])
 def test_an_asgi_host_is_sent_no_second_answer(cut, reports):
@@ -838,27 +880,60 @@ def test_an_asgi_host_is_sent_no_second_answer(cut, reports):
         await send(_start(body=b'long', more_body=cut == 'by the handler'))
         raise RuntimeError('boom')
 
-    async def receive():
-        return {'type': 'http.request', 'body': b'', 'more_body': False}
-
     async def send(event):
         sent.append(event.get('status') or event['body'])
         if cut != 'by the handler' and event['type'] == 'http.response.body':
             raise RuntimeError('Response content longer than Content-Length')
 
-    async def main():
-        await app.to_asgi()({
-            'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'GET',
-            'scheme': 'http', 'path': '/', 'raw_path': b'/', 'query_string': b'',
-            'root_path': '', 'headers': [(b'host', b'a')], 'client': ('127.0.0.1', 1),
-            'server': ('127.0.0.1', 80), 'state': {}}, receive, send)
-
     with (pytest.raises(RuntimeError, match='longer') if 'middleware' in cut
           else contextlib.nullcontext()):
-        asyncio.run(main())
+        _on_a_host(app, send)
     assert [type(part) for part in sent] == [int, bytes]        # one head, one body
     [report] = reports()
     assert ('boom' if cut == 'by the handler' else 'longer') in report
+
+
+@pytest.mark.parametrize('told', ['http.response.start', 'http.response.body'])
+@pytest.mark.parametrize('raised', [ConnectionResetError, type('HostSaysGone', (OSError,), {})])
+def test_an_asgi_host_that_says_the_client_left_ends_the_request_quietly(told, raised, reports):
+    app, sent, seen, events = BlackBull(asgi=True), [], [], []
+
+    for name in ('request_completed', 'request_disconnected', 'error'):
+        @app.on(name, blocking=True)
+        async def record(event, name=name):
+            events.append(name)
+
+    @app.route(path='/')
+    async def handler(conn, receive, send):
+        try:
+            await send(_start(body=b'ok'))
+        except ClientDisconnected:
+            seen.append(conn.disconnected)
+            raise
+
+    async def send(event):
+        sent.append(event['type'])
+        if event['type'] == told:
+            raise raised()
+
+    _on_a_host(app, send)
+    assert sent[-1] == told and sent.count('http.response.start') == 1
+    assert (seen, reports(), events) == ([True], [], ['request_disconnected'])
+
+
+def test_an_asgi_host_that_cannot_read_a_file_does_not_say_the_client_left(reports):
+    app = BlackBull(asgi=True)
+
+    @app.route(path='/')
+    async def handler(conn, receive, send):
+        await send(NativeResponse(status=200, header=[], file_path='/gone'))
+
+    async def send(event):
+        if event['type'] == 'http.response.pathsend':
+            raise FileNotFoundError(event['path'])
+
+    _on_a_host(app, send)
+    assert 'FileNotFoundError' in reports()[0]
 
 
 @RAISED
