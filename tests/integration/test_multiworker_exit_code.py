@@ -1,7 +1,6 @@
 """The master's exit code reflects how its workers ended (BLA-452)."""
 from __future__ import annotations
 
-import http.client
 import signal
 import subprocess
 import sys
@@ -10,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.harness import free_port
+from tests.harness import free_port, get
 
 _APP = '''
 import os
@@ -43,17 +42,6 @@ async def _flush():
 _CLI_ENTRY = 'from blackbull.cli import main; raise SystemExit(main())'
 
 
-def _get(port: int, path: str) -> bytes | None:
-    try:
-        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
-        conn.request('GET', path)
-        body = conn.getresponse().read()
-        conn.close()
-        return body
-    except OSError:
-        return None
-
-
 def _spawn_master(tmp_path: Path, body: str, port: int, child_env, *,
                   reload: bool = False):
     (tmp_path / 'app.py').write_text(_APP.format(body=body))
@@ -71,7 +59,7 @@ def _spawn_master(tmp_path: Path, body: str, port: int, child_env, *,
     log_fh.close()
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if _get(port, '/ready') == b'ready':
+        if get(port, '/ready') == (200, b'ready'):
             return proc, log_path
         if proc.poll() is not None:
             raise AssertionError(
@@ -113,12 +101,12 @@ def test_a_failed_worker_cleanup_fails_the_master(tmp_path, child_env):
 def test_a_respawned_worker_does_not_fail_the_master(tmp_path, child_env):
     port = free_port()
     proc, log_path = _spawn_master(tmp_path, 'return', port, child_env)
-    before = {_get(port, '/pid') for _ in range(20)}
-    _get(port, '/crash')  # the worker taking it dies; the master respawns
+    before = {get(port, '/pid') for _ in range(20)}
+    get(port, '/crash')  # the worker taking it dies; the master respawns
     deadline = time.monotonic() + 20
     respawned = False
     while time.monotonic() < deadline and not respawned:
-        respawned = _get(port, '/pid') not in before
+        respawned = get(port, '/pid') not in {None, *before}
         time.sleep(0.1)
     assert respawned, log_path.read_text()[-2000:]
     _stop(proc, log_path)

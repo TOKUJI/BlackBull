@@ -107,6 +107,24 @@ def resolve_max_connections(raw: str | None) -> int:
     return value
 
 
+#: Kept for [`initial_environment`][]: before the command line's ``--config``
+#: and the application's own changes.
+_AT_IMPORT = dict(os.environ)
+
+
+def initial_environment() -> dict[str, str]:
+    """The environment this program was started with.  Only Linux keeps it;
+    elsewhere this is the one at the import of ``blackbull``."""
+    try:
+        with open('/proc/self/environ', 'rb') as block:
+            entries = [os.fsdecode(entry) for entry in block.read().split(b'\0') if entry]
+    except OSError:
+        return dict(_AT_IMPORT)
+    if not entries or not all('=' in entry for entry in entries):   # overwritten by a program's new name
+        return dict(_AT_IMPORT)
+    return dict(entry.split('=', 1) for entry in entries)
+
+
 def _environment(raw: str | None) -> 'Environment':
     return Environment((raw or Environment.PRODUCTION).lower())
 
@@ -169,7 +187,7 @@ class Settings:
     _section = 'Warm-up'
     warmup_budget_s: float = setting(
         'BB_WARMUP_BUDGET_S', 60.0, minimum=0, section=_section,
-        doc='Hard wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind — warm-up is best-effort and never blocks boot indefinitely.')
+        doc='Wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind.  A hook that blocks the event loop, as `time.sleep()` does, cannot be stopped.')
     warmup_tls_n: int = setting(
         'BB_WARMUP_TLS_N', 64, minimum=0, section=_section,
         doc="Number of in-memory (`ssl.MemoryBIO`) TLS handshakes the framework performs to prime the OpenSSL/RSA/ALPN path, when the listener terminates TLS.  Runs automatically after the app's own warm-up hooks; `0` disables it.")

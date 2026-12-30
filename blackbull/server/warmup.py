@@ -6,28 +6,42 @@ Failures log and fall back to cold startup; the wall-clock budget must bound boo
 import asyncio
 import gc
 import logging
+import ssl
 import time
+
+from .._cleanup import CleanupBudget, cancel_tasks
 from ..env import get_settings
 from ..errors import ends_the_task
 
 logger = logging.getLogger(__name__)
 
+#: For the clean-up of what is cancelled at the end of the budget or the loop.
+_GRACE_S = 0.5
+
+
 def _name(fn) -> str:
     return getattr(fn, '__name__', repr(fn))
 
 
-def run_warmup(app, ssl_context=None) -> None:
-    """Run best-effort warmup hooks before fork in a temporary, closed event loop.
-
-    Single-worker startup runs hooks on the serving loop instead.
+def run_warmup(app, ssl_contexts=()) -> None:
+    """Warm up before the fork, in a temporary event loop of which nothing is
+    left; a single worker warms up on its serving loop instead.
     """
-    hooks = getattr(app, '_warmup_hooks', None)
-    if not hooks:
+    hooks, contexts = _work(app, ssl_contexts)
+    if not (hooks or contexts):
         return
     loop = asyncio.new_event_loop()
     try:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(warmup_inline(app, ssl_context))
+        try:
+            loop.run_until_complete(warmup_inline(app, ssl_contexts))
+        finally:
+            tasks = asyncio.all_tasks(loop)
+            if tasks:
+                loop.run_until_complete(cancel_tasks(tasks, CleanupBudget(_GRACE_S)))
+            dispatcher = getattr(app, '_dispatcher', None)
+            if dispatcher is not None:
+                dispatcher.forget_pending()     # a task that ignored its cancellation
     finally:
         try:
             loop.close()
@@ -35,28 +49,38 @@ def run_warmup(app, ssl_context=None) -> None:
             asyncio.set_event_loop(None)
 
 
-async def warmup_inline(app, ssl_context=None) -> None:
-    """Run best-effort hooks on the serving loop; log hook failures without preventing startup.
+async def warmup_inline(app, ssl_contexts=()) -> None:
+    """Run the hooks, then TLS handshakes with each of *ssl_contexts*, on the
+    running loop within ``BB_WARMUP_BUDGET_S``; no failure prevents the start.
     """
-    hooks = getattr(app, '_warmup_hooks', None)
-    if not hooks:
-        return
+    hooks, contexts = _work(app, ssl_contexts)
     budget = get_settings().warmup_budget_s
-    if budget <= 0:
+    if budget <= 0 or not (hooks or contexts):
         return
     t0 = time.monotonic()
+    warming = asyncio.ensure_future(_warm(app, hooks, contexts))
     try:
-        await asyncio.wait_for(_run_hooks(app, ssl_context, hooks), budget)
-    except (asyncio.TimeoutError, TimeoutError):
+        # A cancelled hook is not waited for beyond _GRACE_S.
+        done, _ = await asyncio.wait({warming}, timeout=budget)
+    except asyncio.CancelledError:
+        warming.cancel()
+        raise
+    if not done:
         logger.warning('warm-up hit the %.0fs budget; proceeding to bind', budget)
-    except Exception as exc:  # pragma: no cover - defensive; hooks catch their own
-        logger.warning('warm-up failed (continuing cold): %r', exc)
+        await cancel_tasks([warming], CleanupBudget(_GRACE_S))
     _freeze()
     logger.info('warm-up complete (%d hook(s), %.2fs)',
                 len(hooks), time.monotonic() - t0)
 
 
-async def _run_hooks(app, ssl_context, hooks) -> None:
+def _work(app, ssl_contexts):
+    """The hooks of *app*, and the contexts a client without a certificate can use."""
+    return (getattr(app, '_warmup_hooks', None) or (),
+            [context for context in dict.fromkeys(ssl_contexts)
+             if context is not None and context.verify_mode != ssl.CERT_REQUIRED])
+
+
+async def _warm(app, hooks, contexts) -> None:
     for hook in hooks:
         try:
             await hook(app)
@@ -65,12 +89,9 @@ async def _run_hooks(app, ssl_context, hooks) -> None:
                 raise
             logger.warning('warm-up hook %s failed (skipping)', _name(hook),
                            exc_info=True)
-    # Built-in transport warm-up: prime the TLS handshake path.  Protocol-
-    # agnostic (it warms OpenSSL/RSA/ALPN, not any application protocol) and
-    # only runs when the listener will terminate TLS.
-    if ssl_context is not None:
+    for context in contexts:
         try:
-            await warm_tls(ssl_context, n=get_settings().warmup_tls_n)
+            await warm_tls(context, n=get_settings().warmup_tls_n)
         except Exception:  # pragma: no cover - defensive
             logger.warning('TLS warm-up failed (skipping)', exc_info=True)
 
@@ -92,7 +113,6 @@ async def warm_tls(ssl_context, *, n: int | None = None) -> int:
         n = get_settings().warmup_tls_n
     if ssl_context is None or n <= 0:
         return 0
-    import ssl  # noqa: PLC0415
     client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     client_ctx.check_hostname = False
     client_ctx.verify_mode = ssl.CERT_NONE
@@ -105,15 +125,13 @@ async def warm_tls(ssl_context, *, n: int | None = None) -> int:
     for _ in range(n):
         if not _handshake_once(ssl_context, client_ctx):
             completed -= 1
-        # Yield so the wall-clock budget (asyncio.wait_for) can pre-empt a long
-        # run of handshakes instead of blocking the loop.
+        # Let the wall-clock budget end a long run of handshakes.
         await asyncio.sleep(0)
     return completed
 
 
 def _handshake_once(server_ctx, client_ctx) -> bool:
     """Complete one client<->server TLS handshake entirely in memory."""
-    import ssl  # noqa: PLC0415
     c2s = ssl.MemoryBIO()  # client -> server bytes
     s2c = ssl.MemoryBIO()  # server -> client bytes
     # wrap_bio(incoming, outgoing): client reads from s2c, writes to c2s; the

@@ -30,6 +30,7 @@ from blackbull import BlackBull
 from blackbull.server.server import ASGIServer, Server
 from blackbull.server.listener import Listener, Tcp
 from blackbull.server.multiworker import MultiWorkerServer
+from tests.harness import get
 
 
 def as_listeners(socks, speaks='http', workers=None):
@@ -108,11 +109,14 @@ def test_spawn_count(plain_app, bound_sockets):
 
 def test_crashed_worker_is_respawned(plain_app, bound_sockets):
     """A worker that exits unexpectedly must be replaced within one monitor cycle."""
-    sockets, _ = bound_sockets
-    mws = MultiWorkerServer(plain_app, as_listeners(sockets), None, workers=2)
+    sockets, port = bound_sockets
+    mws = MultiWorkerServer(plain_app, as_listeners(sockets), None, workers=1)
 
     mws._spawn_all()
     try:
+        deadline = time.monotonic() + 10
+        while get(port, '/ping') is None:       # before that, its end is a failed start
+            assert time.monotonic() < deadline
         victim = mws._processes[0]
         original_pid = victim.pid
         victim.kill()
@@ -124,6 +128,8 @@ def test_crashed_worker_is_respawned(plain_app, bound_sockets):
         new_proc = mws._processes[0]
         assert new_proc.is_alive(), 'Replacement worker must be alive'
         assert new_proc.pid != original_pid, 'Replacement must be a new process'
+        while get(port, '/ping') != (200, b'pong'):
+            assert time.monotonic() < deadline + 10
     finally:
         mws._shutdown_all()
 

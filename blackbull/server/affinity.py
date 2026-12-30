@@ -112,7 +112,8 @@ def apply_worker_affinity(worker_id: int, spec: str) -> frozenset[int] | None:
 def make_offload_executor(allowed: frozenset[int],
                           max_workers: int | None = None,
                           ) -> concurrent.futures.ThreadPoolExecutor:
-    """A thread pool whose threads run on *allowed*, not on the loop's pin.
+    """A thread pool whose threads run on *allowed*, not on the loop's pin, and
+    by default are as many as Python gives a process on *allowed*.
 
     A thread that cannot set the mask still runs its work: losing the spread
     costs throughput, refusing to start the thread costs the request.
@@ -124,7 +125,7 @@ def make_offload_executor(allowed: frozenset[int],
             logger.debug('offload thread kept the inherited CPU mask: %s', exc)
 
     return concurrent.futures.ThreadPoolExecutor(
-        max_workers=max_workers,
+        max_workers=max_workers or min(32, len(allowed) + 4),
         thread_name_prefix='bb-offload',
         initializer=_unpin,
     )

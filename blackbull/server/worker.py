@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 
 from .affinity import apply_worker_affinity, make_offload_executor
 from .listener import HTTP
@@ -19,7 +20,7 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
                max_connections: int,
                stream_queue_depth: int = 64,
                ws_queue_depth: int = _WS_READ_INLINE,
-               disowned=(), reload_stage=None) -> None:
+               disowned=(), reload_stage=None, served=None, owns_stdin=False) -> None:
     """Entry point executed in each worker process.
 
     Parameters
@@ -41,6 +42,11 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
         Zero-based index used only for logging.
     max_connections:
         Per-worker connection limit; passed to ASGIServer.
+    served:
+        Shared bytes; this worker sets its own once it accepts connections.
+    owns_stdin:
+        Read the program's standard input, which ``multiprocessing`` has
+        replaced with an empty one, as ``breakpoint()`` and ``input()`` do.
     """
     # Let go of what this worker does not serve, before anything can use it.
     # A stateful protocol's second exchange has to reach the process that
@@ -50,6 +56,12 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
         try:
             sock.close()
         except OSError:  # pragma: no cover - already closed
+            pass
+
+    if owns_stdin:
+        try:
+            sys.stdin = open(0, closefd=False)
+        except OSError:     # the program was started without one
             pass
 
     # Workers should not respond to Ctrl+C directly — the master handles the
@@ -82,6 +94,11 @@ def run_worker(app, bound_listeners, ssl_context, worker_id: int,
             channel.close()
         if readiness is not None:
             server._reload_stage = readiness, worker_id
+    if served is not None:
+        def tell() -> None:
+            served[worker_id] = 1
+
+        server._on_serving = tell
     # Inject the inherited listeners so ASGIServer.run() skips its own bind
     # step.  Whether this worker owns a broker is already decided — it is in
     # the list or it is not.

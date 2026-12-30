@@ -172,6 +172,11 @@ class EventDispatcher:
                 return False
             await asyncio.wait(pending, timeout=remaining)
 
+    def forget_pending(self) -> None:
+        """Drop the observers of an event loop that has ended."""
+        self._pending_tasks.clear()
+        self._cancelling.clear()
+
     async def aclose(self) -> None:
         """Wait up to shutdown_timeout for quiescence; warn and cancel remaining observers.
         """

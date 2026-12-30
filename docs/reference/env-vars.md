@@ -44,12 +44,12 @@ variable, then a `.env` entry, then `AppConfig`.
 
 ## Warm-up
 
-Warm-up runs any hooks registered with `@app.on_warmup` **once, in the master, before the listening socket is created and before workers fork**, so every worker inherits the warmed heap (specialized bytecode, primed codecs/TLS) via copy-on-write.  These knobs only matter when the app registers at least one warm-up hook; with none, warm-up is a no-op.
+Warm-up runs any hooks registered with `@app.on_warmup` **once, in the master, before the listening socket is created and before workers fork**, so every worker inherits the warmed heap (specialized bytecode, primed codecs/TLS) via copy-on-write.  A listener that terminates TLS is warmed up with or without a hook, unless it requires a client certificate.
 
 <!-- generated: Warm-up -->
 | Variable | Default | Controls |
 |---|---|---|
-| `BB_WARMUP_BUDGET_S` | `60.0` | Hard wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind — warm-up is best-effort and never blocks boot indefinitely. |
+| `BB_WARMUP_BUDGET_S` | `60.0` | Wall-clock cap (seconds) on total warm-up.  A hook that overruns is cancelled and the master proceeds to bind.  A hook that blocks the event loop, as `time.sleep()` does, cannot be stopped. |
 | `BB_WARMUP_TLS_N` | `64` | Number of in-memory (`ssl.MemoryBIO`) TLS handshakes the framework performs to prime the OpenSSL/RSA/ALPN path, when the listener terminates TLS.  Runs automatically after the app's own warm-up hooks; `0` disables it. |
 <!-- /generated -->
 
