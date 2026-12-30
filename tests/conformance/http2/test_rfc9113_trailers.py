@@ -27,7 +27,6 @@ writer — the same pattern as ``test_server_response.py`` — so no
 live sockets are needed.
 """
 
-import contextlib
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -79,7 +78,7 @@ def _decode_h2_headers(payload: bytes, factory: FrameFactory) -> list[tuple[str,
             for k, v in factory.decoder.decode(payload)]
 
 
-def _make_sender(*, head_sent: bool = True) -> tuple[HTTP2Sender, bytearray, FrameFactory]:
+def _make_sender() -> tuple[HTTP2Sender, bytearray, FrameFactory]:
     """Create an ``HTTP2Sender`` with a bytes-capturing fake writer.
 
     Returns ``(sender, written_buffer, factory)``.
@@ -90,10 +89,14 @@ def _make_sender(*, head_sent: bool = True) -> tuple[HTTP2Sender, bytearray, Fra
     mock_writer.drain = AsyncMock()
     factory = FrameFactory()
     sender = HTTP2Sender(AsyncioWriter(mock_writer), factory, stream_id=1)
-    if head_sent:
-        with contextlib.suppress(StopIteration):        # the writer never suspends
-            sender.send_response_headers(200, []).send(None)
-        written.clear()
+    return sender, written, factory
+
+
+async def _begun_sender() -> tuple[HTTP2Sender, bytearray, FrameFactory]:
+    """[`_make_sender`][] behind the response head, which is not in the buffer."""
+    sender, written, factory = _make_sender()
+    await sender.send_response_headers(200, [])
+    written.clear()
     return sender, written, factory
 
 
@@ -109,7 +112,7 @@ class TestH2TrailersFrameShape:
     async def test_trailers_event_emits_headers_frame(self):
         """``http.response.trailers`` with one trailer field must produce exactly
         one HEADERS frame on the wire."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [(b'x-checksum', b'abc123')],
@@ -130,7 +133,7 @@ class TestH2TrailersFrameShape:
         """The trailers HEADERS frame MUST carry END_STREAM (trailers are the
         final event in the response) and END_HEADERS (the header block is
         complete in a single frame, no CONTINUATION)."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [field],
@@ -143,7 +146,7 @@ class TestH2TrailersFrameShape:
     async def test_trailers_frame_has_stream_id_1(self):
         """The frame must be sent on the correct stream — stream_id=1
         in our single-stream sender fixture."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [(b'x-stream', b'verify')],
@@ -170,7 +173,7 @@ class TestH2TrailersNoPseudoHeaders:
         This is the key RFC 9113 §8.1 constraint that distinguishes
         response-triggering HEADERS from trailer HEADERS.
         """
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [(b'x-checksum', b'abc123')],
@@ -184,7 +187,7 @@ class TestH2TrailersNoPseudoHeaders:
 
     async def test_trailers_with_multiple_fields_no_pseudo(self):
         """Multiple trailer fields, none of them pseudo-headers."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [
@@ -215,7 +218,7 @@ class TestH2TrailersEmpty:
 
     async def test_empty_trailers_headers_list(self):
         """``headers: []`` must produce a valid (empty) HEADERS+END_STREAM frame."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [],
@@ -234,7 +237,7 @@ class TestH2TrailersEmpty:
     async def test_trailers_event_without_headers_key(self):
         """An event dict lacking a ``headers`` key should be treated as
         having an empty header list — graceful degradation."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             # no 'headers' key
@@ -264,7 +267,7 @@ class TestH2TrailersAfterBody:
     async def test_body_then_trailers_produces_data_then_headers(self):
         """Full three-event sequence must produce DATA (no END_STREAM)
         followed by HEADERS (END_STREAM)."""
-        sender, written, factory = _make_sender(head_sent=False)
+        sender, written, factory = _make_sender()
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -281,7 +284,7 @@ class TestH2TrailersAfterBody:
         """When ``more_body: True`` is passed on the body event, the
         preceding DATA frame must NOT carry END_STREAM — otherwise the
         peer would close the stream before reading trailers."""
-        sender, written, factory = _make_sender(head_sent=False)
+        sender, written, factory = _make_sender()
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -297,7 +300,7 @@ class TestH2TrailersAfterBody:
     async def test_trailers_after_data_frames_end_stream(self):
         """The trailers HEADERS frame must be the LAST frame in the
         sequence and carry END_STREAM."""
-        sender, written, factory = _make_sender(head_sent=False)
+        sender, written, factory = _make_sender()
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'hello', 'more_body': True})
@@ -330,7 +333,7 @@ class TestH2TrailersFieldEncoding:
         """Trailer names and values must survive the round-trip through HPACK
         encoding → decoding without corruption — the sender must not alter
         the case the app provides."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [field],
@@ -343,7 +346,7 @@ class TestH2TrailersFieldEncoding:
 
     async def test_multiple_trailer_fields_independent(self):
         """Each trailer field is a distinct HPACK entry."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
             'headers': [
@@ -375,7 +378,7 @@ class TestH2TrailersOnlyResponse:
         """``http.response.start`` → ``http.response.trailers`` without
         an intervening body event must emit HEADERS (start) + HEADERS
         (trailers, END_STREAM)."""
-        sender, written, factory = _make_sender(head_sent=False)
+        sender, written, factory = _make_sender()
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
@@ -406,7 +409,7 @@ class TestH2TrailersSenderContract:
     async def test_body_without_trailers_closes_stream_normally(self):
         """``more_body: False`` on the last DATA frame must set END_STREAM
         — the normal (non-trailers) path still works."""
-        sender, written, factory = _make_sender(head_sent=False)
+        sender, written, factory = _make_sender()
 
         await sender({'type': ASGIEvent.HTTP_RESPONSE_START, 'status': 200, 'headers': []})
         await sender({'type': ASGIEvent.HTTP_RESPONSE_BODY, 'body': b'done', 'more_body': False})
@@ -432,7 +435,7 @@ class TestH2TrailersCrossProtocolSymmetry:
     async def test_trailers_with_same_headers_shape_as_h1(self):
         """The header list shape ``[(b'name', b'value'), ...]`` is the
         same across both H1 and H2 paths — verify H2 accepts it."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         # Same shape the H1 sender receives in its trailers case:
         headers = [(b'x-checksum', b'sha256-abc'), (b'x-count', b'3')]
         await sender({'type': ASGIEvent.HTTP_RESPONSE_TRAILERS, 'headers': headers})
@@ -470,7 +473,7 @@ class TestH2TrailersNoLongerUnhandled:
         logger.setLevel(logging.WARNING)
 
         try:
-            sender, written, factory = _make_sender()
+            sender, written, factory = await _begun_sender()
             await sender({
                 'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
                 'headers': [(b'x-test', b'1')],
@@ -485,7 +488,7 @@ class TestH2TrailersNoLongerUnhandled:
 
     async def test_trailers_event_is_not_an_error(self):
         """The trailers event must complete without raising an exception."""
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         # Must not raise
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,
@@ -511,7 +514,7 @@ class TestH2EndStreamGuardBytesPath:
         import logging
         from io import StringIO
 
-        sender, written, factory = _make_sender()
+        sender, written, factory = await _begun_sender()
         # First, end the stream via the dict path (trailers).
         await sender({
             'type': ASGIEvent.HTTP_RESPONSE_TRAILERS,

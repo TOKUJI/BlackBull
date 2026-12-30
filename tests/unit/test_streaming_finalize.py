@@ -1,13 +1,15 @@
 """A streamed response whose send fails, or whose peer goes, closes its
 generator (BLA-641, BLA-630)."""
 import asyncio
-import contextlib
 import logging
 
 import pytest
 
 from blackbull import BlackBull
+from blackbull.grpc import GrpcServiceRegistry, encode_message
 from blackbull.response import EventSourceResponse, StreamingResponse
+from tests.harness import served
+from tests.integration.test_h2_send_order import Client
 
 
 def _tracked():
@@ -207,46 +209,30 @@ async def test_h2_connection_abort_finalizes_the_stream():
 
 @pytest.mark.asyncio
 async def test_grpc_stream_to_a_gone_peer_ends_quietly(caplog):
-    from blackbull.connection import Connection, mark_disconnected
-    from blackbull.grpc import GrpcServiceRegistry, encode_message
-    from blackbull.request import ClientDisconnected
-
-    state = {'finalized': 0}
+    finalized = []
     registry = GrpcServiceRegistry()
 
     @registry.method('/s.S/Stream')
     async def stream(request, context):
         try:
-            for _ in range(100):
+            while True:
                 yield b'm'
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.001)
         finally:
-            state['finalized'] += 1
-
-    sends = 0
-
-    async def send(event):
-        nonlocal sends
-        sends += 1
-        if sends > 2:
-            mark_disconnected(conn)
-            raise ClientDisconnected()
-
-    sent = False
-
-    async def receive():
-        nonlocal sent
-        body, sent = (b'' if sent else encode_message(b'')), True
-        return {'type': 'http.request', 'body': body, 'more_body': False}
+            finalized.append(True)
 
     app = BlackBull()
     app.enable_grpc(registry)
-    conn = Connection.from_scope({'type': 'http', 'method': 'POST', 'path': '/s.S/Stream',
-                                  'scheme': 'http', 'http_version': '2',
-                                  'headers': [(b'content-type', b'application/grpc')]})
-    with contextlib.suppress(ClientDisconnected):   # the server absorbs it
-        await app(conn, receive, send)
-    assert state['finalized'] == 1
+    async with served(app) as server:
+        wire = await server.wire()
+        client = Client(wire)
+        await client.start()
+        await client.post(1, '/s.S/Stream', encode_message(b''),
+                          fields=[('content-type', 'application/grpc')])
+        await client.read(lambda: len(client.body.get(1, b'')) > 20)
+        wire.reset()
+        await asyncio.sleep(0.2)
+    assert finalized == [True]
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
@@ -257,13 +243,15 @@ async def test_grpc_stream_to_a_gone_peer_ends_quietly(caplog):
 async def test_an_error_answer_to_a_gone_peer_is_an_ordinary_close(path, reported):
     """An error answer that finds the peer gone ends the scope quietly and
     still reports what went wrong, not the lost connection."""
-    from blackbull.connection import Connection, mark_disconnected
-    from blackbull.grpc import GrpcServiceRegistry
-    from blackbull.request import ClientDisconnected
-
     app = BlackBull()
     app.enable_grpc(GrpcServiceRegistry())   # /grpc: UNIMPLEMENTED
     seen = []
+
+    @app.use
+    async def once_the_client_has_left(conn, receive, send, call_next):
+        while (await receive())['type'] != 'http.disconnect':
+            pass
+        await call_next(conn, receive, send)
 
     @app.route(path='/boom')
     async def boom(conn):
@@ -273,13 +261,11 @@ async def test_an_error_answer_to_a_gone_peer_is_an_ordinary_close(path, reporte
     async def ended(event):
         seen.append(event.detail['exception'])
 
-    async def send(*args, **kwargs):
-        mark_disconnected(conn)
-        raise ClientDisconnected()
-
-    headers = [(b'content-type', b'application/grpc')] if path == '/grpc' else []
-    conn = Connection.from_scope({'type': 'http', 'method': 'POST' if path == '/grpc' else 'GET',
-                                  'path': path, 'scheme': 'http', 'http_version': '2',
-                                  'headers': headers})
-    await app(conn, None, send)
+    async with served(app) as server:
+        wire = await server.wire()
+        await wire.send(b'GET %s HTTP/1.1\r\nhost: a\r\n%s\r\n' % (
+            path.encode(), b'content-type: application/grpc\r\n' if path == '/grpc' else b''))
+        await asyncio.sleep(0.05)
+        wire.reset()
+        await asyncio.sleep(0.2)
     assert [type(e) for e in seen] == [reported]

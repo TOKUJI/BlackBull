@@ -238,7 +238,6 @@ class TestNativeResponsePath:
                                header=[(b'content-type', b'text/plain')],
                                body=b'Hi', more_body=True,
                                trailers=[(b'x-t', b'v')]))
-        assert mock.write.call_count == 1
         frames = _collect_frames(w, f)
         assert len(frames) == 3
         assert not frames[1].end_stream

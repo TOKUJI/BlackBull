@@ -456,7 +456,7 @@ class BaseSender(ABC):
     shared size gate selects joining versus vectored transport writes.
     """
 
-    __slots__ = ('_writer', '_closed', '_ended', '_peer_lost')
+    __slots__ = ('_writer', '_closed', '_ended', '_peer_lost', '_on_answered')
     #: Whether a write to a gone peer raises ClientDisconnected (response
     #: senders) or is dropped (the connection's own frames, WebSocket).
     _raise_when_gone = False
@@ -467,6 +467,11 @@ class BaseSender(ABC):
         self._ended = False
         #: One of this sender's writes found the peer gone.
         self._peer_lost = False
+        self._on_answered: Callable[[], None] | None = None
+
+    def when_answered(self, callback: Callable[[], None] | None) -> None:
+        """Call *callback* once the whole response has been sent; ``None`` stops."""
+        self._on_answered = callback
 
     @property
     def transport_gone(self) -> bool:
@@ -582,7 +587,7 @@ class HTTP1Sender(BaseSender):
         '_completed', '_trailers_started', '_content_length',
         '_body_bytes', '_suppress_body', '_informational',
         '_poisoned', 'request_body', 'close_announced',
-        '_drain', '_on_answered',
+        '_drain',
     )
     _raise_when_gone = True
 
@@ -623,11 +628,6 @@ class HTTP1Sender(BaseSender):
         #: The final head last written said ``connection: close``; the
         #: connection then ends with that response, so no later request sees it.
         self.close_announced = False
-        self._on_answered: Callable[[], None] | None = None
-
-    def when_answered(self, callback: Callable[[], None] | None) -> None:
-        """Call *callback* once the whole response has been sent; ``None`` stops."""
-        self._on_answered = callback
 
     @property
     def begun(self) -> bool:
@@ -1046,12 +1046,10 @@ class ConnectionWindow:
     the actor wakes blocked senders on connection WINDOW_UPDATE.
     """
 
-    __slots__ = ('size', 'ended', 'on_answered')
+    __slots__ = ('size', 'ended')
 
     def __init__(self, size: int = DEFAULT_INITIAL_WINDOW_SIZE) -> None:
         self.size = size
-        #: By stream, what waits for the end of its response.
-        self.on_answered: dict[int, Callable[[], None]] = {}
         #: No WINDOW_UPDATE comes any more: only a write that needs one ends.
         self.ended = False
 
@@ -1204,13 +1202,6 @@ class HTTP2Sender(BaseSender):
             self.retire_stream()
         raise ValueError(f'response body {problem} Content-Length')
 
-    def when_answered(self, callback: Callable[[], None] | None) -> None:
-        """As [`HTTP1Sender.when_answered`][]; ``None`` stops."""
-        if callback is None:
-            self._conn_window.on_answered.pop(self._stream_id, None)
-        else:
-            self._conn_window.on_answered[self._stream_id] = callback
-
     @property
     def begun(self) -> bool:
         """The final head has been sent."""
@@ -1321,9 +1312,8 @@ class HTTP2Sender(BaseSender):
 
     def _end_stream(self) -> None:
         self._end_stream_sent = True
-        waiting = self._conn_window.on_answered
-        if waiting and (callback := waiting.pop(self._stream_id, None)) is not None:
-            callback()
+        if self._on_answered is not None:
+            self._on_answered()
 
     async def _send_interim(self, status: int,
                             headers: list[tuple[bytes, bytes]],

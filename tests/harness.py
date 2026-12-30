@@ -26,6 +26,7 @@ class Response:
     headers: list[tuple[bytes, bytes]]
     body: bytes = b''
     trailers: list[tuple[bytes, bytes]] = field(default_factory=list)
+    whole: bool = True
 
     def header(self, name: bytes) -> bytes | None:
         """The first value of *name* (lowercase), or None."""
@@ -102,29 +103,41 @@ class Wire:
         except ConnectionError:
             return True
 
-    async def response(self, *, head: bool = False) -> Response:
-        """Read one HTTP/1.1 response; interim 1xx responses are skipped."""
-        while True:
+    async def response(self, *, head: bool = False, cut: bool = False) -> Response:
+        """Read one HTTP/1.1 response; interim 1xx responses are skipped.  With *cut*,
+        one that the server ended early is returned as far as it came, not ``whole``."""
+        resp = Response(0, [])
+        try:
+            await self._read(resp, head)
+        except asyncio.IncompleteReadError:
+            if not cut:
+                raise
+            resp.whole = False
+        return resp
+
+    async def _read(self, resp: Response, head: bool) -> None:
+        while resp.status < 200 and resp.status != 101:
             status_line, _, block = (await self.recv_until()).partition(b'\r\n')
-            status = int(status_line.split(b' ', 2)[1])
-            resp = Response(status, _fields(block))
-            if status >= 200 or status == 101:
-                break
-        if head or status in (101, 204, 304):
-            return resp
+            resp.status, resp.headers = int(status_line.split(b' ', 2)[1]), _fields(block)
+        if head or resp.status in (101, 204, 304):
+            return
         if resp.header(b'transfer-encoding') == b'chunked':
-            body = bytearray()
             while size := int((await self.recv_until(b'\r\n')).split(b';')[0], 16):
-                body += (await self.recv_exactly(size + 2))[:-2]
+                resp.body += (await self.recv_exactly(size + 2))[:-2]
             trailer = bytearray()
             while (line := await self.recv_until(b'\r\n')) != b'\r\n':
                 trailer += line
-            resp.body, resp.trailers = bytes(body), _fields(bytes(trailer))
+            resp.trailers = _fields(bytes(trailer))
         elif (length := resp.header(b'content-length')) is not None:
             resp.body = await self.recv_exactly(int(length))
         else:
             resp.body = await self.recv_all()
-        return resp
+
+    def reset(self) -> None:
+        """Leave with a RST."""
+        self.writer.get_extra_info('socket').setsockopt(
+            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        self.writer.transport.abort()
 
     async def aclose(self) -> None:
         self.writer.close()
@@ -230,14 +243,13 @@ class WebSocketWire:
     async def leave(self, how: str) -> None:
         """``close`` sends CLOSE 1000, ``eof`` closes the socket, ``reset`` resets
         it, and ``rst_stream`` resets the stream."""
-        sock = self.wire.writer.get_extra_info('socket')
         if how == 'close':
             await self.send(8, (1000).to_bytes(2, 'big'))
         elif how == 'rst_stream':
             await self.wire.send(self.h2_frame(3, 0, 1, (8).to_bytes(4, 'big')))
         else:
             if how == 'reset':
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                self.wire.reset()
             await self.wire.aclose()
 
 

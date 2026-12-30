@@ -772,6 +772,7 @@ class BlackBull(EventHooks):
                 if send.begun:
                     break
         if raised and not getattr(send, 'answered', False):
+            state['error_exception'] = exc      # the one that goes on is reported already
             return False
         self._forget_failure(conn)
         return True

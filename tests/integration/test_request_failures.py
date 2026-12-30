@@ -2,8 +2,6 @@
 import asyncio
 import contextlib
 import logging
-import socket
-import struct
 import traceback
 
 import httpx
@@ -11,16 +9,13 @@ import pytest
 
 from blackbull import ASGIApp, BlackBull, HTTPException, JSONResponse, Response, StreamingResponse
 from blackbull.asgi_app import SendAfterDisconnect
-from blackbull.client import HTTP2Client
 from blackbull.env import reset_settings_cache
 from blackbull.grpc import GrpcServiceRegistry, encode_message
 from blackbull.native import NativeResponse
 from blackbull.request import ClientDisconnected
-from blackbull.server import Server
-from blackbull.server.listener import Listener, Tcp
 from blackbull.server.warmup import run_warmup
 from blackbull.utils import Scheme
-from tests.harness import WebSocketWire, Wire, served
+from tests.harness import WebSocketWire, served
 from tests.integration.test_connection_close import LOOPS
 from tests.integration.test_h2_send_order import WINDOW, Client
 
@@ -91,30 +86,12 @@ async def _ask(server, http2, path='/'):
     wire = await server.wire()
     await wire.send(b'GET %s HTTP/1.1\r\nhost: a\r\n\r\nGET /ok HTTP/1.1\r\nhost: a\r\n'
                     b'connection: close\r\n\r\n' % path.encode())
-    sent, got = await wire.recv_all(), []
-    for _ in range(2):
-        rest = asyncio.StreamReader()
-        rest.feed_data(sent)
-        rest.feed_eof()
-        try:
-            answer = await Wire(rest, wire.writer).response()
-            got.append((answer.status, answer.body, True))
-            sent = await rest.read()
-        except asyncio.IncompleteReadError:
-            head, _, body = sent.partition(b'\r\n\r\n')
-            got.append((int(head[9:12] or 0), body, False))
-            sent = b''
-    return got
+    answers = [await wire.response(cut=True) for _ in range(2)]
+    return [(answer.status, answer.body, answer.whole) for answer in answers]
 
 
 OK = (200, b'ok', True)
 NOTHING = (0, b'', False)
-
-
-def _reset(wire):
-    wire.writer.get_extra_info('socket').setsockopt(
-        socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-    wire.writer.transport.abort()
 
 
 def _behind_a_cut(http2):
@@ -208,6 +185,31 @@ def test_a_failure_in_the_middle_of_the_response_cuts_it(run, http2, raised, pla
     [report] = reports()
     assert raised.__name__ in report and 'Traceback' in report
     assert [type(d['exception']).__name__ for name, d in events if name == 'error'] == [raised.__name__]
+
+
+@HTTP2
+def test_two_failures_are_reported_twice(http2, reports):
+    app, events = _app()
+
+    @app.use
+    async def failing(conn, receive, send, call_next):
+        if conn.path == '/ok':
+            return await call_next(conn, receive, send)
+        raise RuntimeError('first')
+
+    @app.on_error(500)
+    async def answer(conn, receive, send):
+        await send(NativeResponse(status=500, header=[], body=b'part', more_body=True))
+        raise ValueError('second')
+
+    async def main():
+        async with served(app) as server:
+            assert await _ask(server, http2) == [(500, b'part', False), _behind_a_cut(http2)]
+
+    asyncio.run(main())
+    first, second = reports()
+    assert 'first' in first and 'second' in second
+    assert [name for name, _ in events] == ['error', 'error', 'request_completed']
 
 
 @HTTP2
@@ -935,7 +937,7 @@ def test_a_raw_handler_fails_unless_it_only_tells_that_its_client_left(raised, f
             wire = await server.wire(port=server.server.protocol_ports['raw'])
             await wire.send(b'x')
             if from_the_client:
-                _reset(wire)
+                wire.reset()
                 await asyncio.sleep(0.5)
             else:
                 assert await wire.closed()
@@ -960,10 +962,13 @@ def test_a_failing_grpc_method_is_answered_and_reported_once(raised, reports):
     app.enable_grpc(registry)
 
     async def main():
-        async with served(app) as server, HTTP2Client('127.0.0.1', server.server.port) as client:
-            answer = await client.request('POST', '/s.S/M', body=encode_message(b''),
-                                          headers=[('content-type', 'application/grpc')])
-            assert (answer.trailers.get(b'grpc-status') or answer.headers.get(b'grpc-status')) == b'13'
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start()
+            await client.post(1, '/s.S/M', encode_message(b''),
+                              fields=[('content-type', 'application/grpc')])
+            assert await client.finish(1) == 'end'
+            assert (client.trailers.get(1) or client.heads[1])['grpc-status'] == '13'
 
     asyncio.run(main())
     [report] = reports()
@@ -1012,7 +1017,7 @@ def test_receive_after_the_body_waits_for_the_client_or_the_answer(run, http2, b
                 await wire.send(b'POST / HTTP/1.1\r\nhost: a\r\ncontent-length: %d\r\n\r\n' % len(body) + body)
             if then == 'the client leaves':
                 await asyncio.sleep(0.3)
-                _reset(wire)
+                wire.reset()
             else:
                 if then == 'a half-close':
                     wire.half_close()
@@ -1116,12 +1121,8 @@ def test_a_lifespan_hook_that_awaits_a_cancelled_task_fails_it(phase):
         await app.to_asgi()({'type': 'lifespan', 'asgi': {}}, receive, send)
 
     async def native():
-        server = Server(app, listeners=[Listener(Tcp(0, '127.0.0.1'))])
-        server.open_socket()
-        running = asyncio.create_task(server.run())
-        await asyncio.wait([running], timeout=0.3)
-        await server.stop()
-        await running
+        async with served(app):
+            await asyncio.sleep(0.3)
 
     asyncio.run(host())
     assert answers[-1] == f'lifespan.{phase}.failed'

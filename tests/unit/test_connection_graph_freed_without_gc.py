@@ -5,8 +5,6 @@ would otherwise keep the objects under test alive.
 """
 import asyncio
 import itertools
-import socket
-import struct
 import subprocess
 import sys
 import textwrap
@@ -19,7 +17,7 @@ from tests.conformance.http2._harness import h2_connect, h2_section
 from tests.harness import read_h2_frame, served
 
 _PROBE = textwrap.dedent('''
-    import asyncio, gc, logging, socket, struct, sys
+    import asyncio, gc, logging, socket, sys
     from blackbull import ASGIApp, BlackBull, Response
     from blackbull.grpc import GrpcServiceRegistry
     from blackbull.native import NativeResponse
@@ -106,8 +104,7 @@ _PROBE = textwrap.dedent('''
         if when != 'during':
             await asyncio.sleep(0.05)
         if close == 'rst':
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-            wire.writer.transport.abort()
+            wire.reset()
         else:
             wire.writer.close()
         await asyncio.sleep(0.3)
@@ -181,8 +178,6 @@ async def test_a_reset_is_no_error_event(protocol):
             while not ((frame := await read_h2_frame(wire.reader))[2] == 1
                        and frame[0] in (0, 1) and frame[1] & 1):
                 pass
-        wire.writer.get_extra_info('socket').setsockopt(
-            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-        wire.writer.transport.abort()
+        wire.reset()
         await asyncio.sleep(0.3)
     assert not seen
