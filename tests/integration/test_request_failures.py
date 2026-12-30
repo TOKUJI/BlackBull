@@ -921,7 +921,8 @@ def test_an_asgi_host_that_says_the_client_left_ends_the_request_quietly(told, r
     assert (seen, reports(), events) == ([True], [], ['request_disconnected'])
 
 
-def test_an_asgi_host_that_cannot_read_a_file_does_not_say_the_client_left(reports):
+@pytest.mark.parametrize('at,failures', [('http.response.start', 0), ('http.response.pathsend', 1)])
+def test_an_asgi_host_that_cannot_read_a_file_does_not_say_the_client_left(at, failures, reports):
     app = BlackBull(asgi=True)
 
     @app.route(path='/')
@@ -929,11 +930,11 @@ def test_an_asgi_host_that_cannot_read_a_file_does_not_say_the_client_left(repor
         await send(NativeResponse(status=200, header=[], file_path='/gone'))
 
     async def send(event):
-        if event['type'] == 'http.response.pathsend':
-            raise FileNotFoundError(event['path'])
+        if event['type'] == at:
+            raise FileNotFoundError('/gone')
 
     _on_a_host(app, send)
-    assert 'FileNotFoundError' in reports()[0]
+    assert len(reports()) == failures
 
 
 @RAISED

@@ -515,7 +515,7 @@ class ASGISend:
             for message in messages:
                 await send(message)
         except OSError as exc:
-            if type(extension) is str:      # of the file to send
+            if self.begun and type(extension) is str:       # of the file to send
                 raise
             from .request import client_gone  # noqa: PLC0415 — it imports this module
             self.peer_gone = True
