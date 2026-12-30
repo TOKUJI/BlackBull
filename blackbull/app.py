@@ -22,7 +22,7 @@ from .event_aggregator import (client_given_up, cut_of, emit_error, emit_scope_e
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
 from .validation import ValidationError
-from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError, _RequestBodyError
+from .router import HEAD_OR_GET, Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError, _RequestBodyError
 from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
@@ -621,6 +621,8 @@ class BlackBull(EventHooks):
 
         # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
         method = _METHOD_BY_VALUE.get(conn.method, conn.method)
+        if self._router.answers_head and '_original_method' in conn.state and method is HTTPMethod.GET:
+            method = HEAD_OR_GET
 
         path = conn.path
         if _DEBUG:

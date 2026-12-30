@@ -1459,6 +1459,30 @@ class TestUrlPathFor:
 
         assert router.url_path_for('nested', x='foo', y='bar') == '/a/foo/b/bar'
 
+    @pytest.mark.parametrize('template,value,path', [
+        ('/i/{v}', 'a b', '/i/a%20b'),
+        ('/i/{v}', '?x#y%', '/i/%3Fx%23y%25'),
+        ('/i/{v}', 'é+@:', '/i/%C3%A9+@:'),
+        ('/i/{v:path}', 'a/b c', '/i/a/b%20c'),
+        ('/é {v:int}/x', -3, '/%C3%A9%20-3/x'),
+        ('/u/{v:uuid}', uuid.UUID(int=1), f'/u/{uuid.UUID(int=1)}'),
+    ])
+    def test_the_path_is_ready_for_a_url(self, template, value, path):
+        router = Router()
+        router.route(path=template, name='r', functions=[lambda v: v])
+        assert router.url_path_for('r', v=value) == path
+
+    @pytest.mark.parametrize('template,value', [
+        ('/i/{v}', ''), ('/i/{v}', 'a/b'), ('/i/{v}', '.'), ('/i/{v}', '..'), ('/i/{v}', '\ud800'),
+        ('/i/{v:path}', ''), ('/i/{v:path}', 'a/../b'), ('/{v:path}', '/other.example/x'),
+        ('/i/{v:int}', 'abc'), ('/i/{v:int}', True), ('/i/{v:uuid}', 'abc'),
+    ])
+    def test_a_value_that_would_not_come_back_is_refused(self, template, value):
+        router = Router()
+        router.route(path=template, name='r', functions=[lambda v: v])
+        with pytest.raises(ValueError):
+            router.url_path_for('r', v=value)
+
     def test_unknown_name_raises_keyerror(self):
         router = Router()
         with pytest.raises(KeyError, match="nope"):

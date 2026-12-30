@@ -48,6 +48,7 @@ aggregate, count and time limits are independent; one cannot replace another.
 | HTTP/1.1 request body | `BB_BODY_CHUNK_MAX` 512 KiB | `BB_MAX_BODY_SIZE` 30 MiB | `BB_BODY_TIMEOUT` 30 s + `BB_MIN_BODY_RATE` 240 B/s |
 | HTTP/2 header block | `SETTINGS_MAX_FRAME_SIZE` | `BB_HEADER_MAX_TOTAL` 64 KiB | `BB_HEADER_TIMEOUT` 10 s |
 | HTTP/2 request body | `SETTINGS_MAX_FRAME_SIZE` | `BB_MAX_BODY_SIZE` 30 MiB | `BB_MIN_BODY_RATE` 240 B/s |
+| Route lookup cache | 256 characters of path and method | `cache_max` 2048 entries per worker | — |
 | HTTP/2 connection | — | stream and window budgets | `BB_H2_IDLE_TIMEOUT` 300 s + `BB_H2_PING_TIMEOUT` 30 s |
 | HTTP/2 response write | `SETTINGS_MAX_FRAME_SIZE` | — | `BB_WRITE_TIMEOUT` 30 s |
 | Control frames (HTTP/2 + WebSocket) | — | `BB_FRAME_RATE_LIMIT` 20 per type | `BB_FRAME_RATE_WINDOW` 1 s |

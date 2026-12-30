@@ -16,7 +16,7 @@ import json
 import re
 import inspect
 import types
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote_plus
 import uuid as _uuid
 
 from .di import Depends, _replacement, _resolve_depends
@@ -75,6 +75,12 @@ _REGEX_METACHARS = frozenset('^$*+?()[]|\\')
 # Shared empty allowed-methods set returned on trie-lookup hits — hits never
 # read it, so one immutable instance avoids a per-hit set() allocation.
 _NO_METHODS: frozenset = frozenset()
+
+#: The lookup key of a HEAD request that a GET route may answer.
+HEAD_OR_GET = 'HEAD or GET'
+
+#: What a path segment may hold unescaped (RFC 3986 §3.3), and ``/``.
+_PATH_SAFE = "/:@!$&'()*+,;="
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +173,10 @@ class _RouteTrie:
         """
         # A probe hit whose entries don't match (method/scheme) still falls
         # through: a param branch may serve the same path with another method.
+        match_entries = self._match_entries if method is not HEAD_OR_GET else self._match_head
         node = self._static_full.get(path)
         if node is not None:
-            hit = self._match_entries(node.entries, (), method, scheme)
+            hit = match_entries(node.entries, (), method, scheme)
             if hit is not None:
                 return (hit[0], hit[1], _NO_METHODS)
 
@@ -188,7 +195,6 @@ class _RouteTrie:
         idx = start
         caps: tuple = ()
         stack = None
-        match_entries = self._match_entries
         while True:
             if idx == n:
                 hit = match_entries(node.entries, caps, method, scheme)
@@ -255,6 +261,11 @@ class _RouteTrie:
                 continue
             return (handler, params)
         return None
+
+    @classmethod
+    def _match_head(cls, entries: list, caps: tuple, method: Any, scheme: Any):
+        return (cls._match_entries(entries, caps, HTTPMethod.HEAD, scheme)
+                or cls._match_entries(entries, caps, HTTPMethod.GET, scheme))
 
     def _lookup(self, node: _TrieNode, segments: list, idx: int,
                 raw_caps: list, method: Any, scheme: Any) -> tuple:
@@ -1185,6 +1196,8 @@ class Router:
     _param_pattern = re.compile(r'\{([a-zA-Z_]\w*?)(?::([a-zA-Z_]\w*?))?\}', flags=re.ASCII)
 
     _DEFAULT_CACHE_MAX: int = 2048
+    #: Characters of path and method: the client chooses both.
+    _CACHED_KEY_MAX: int = 256
 
     #: The ``conn.type`` values whose registrations hand ``receive`` to user
     #: code, which makes the app wrap it (BBD011).
@@ -1197,6 +1210,7 @@ class Router:
         self._trie = _RouteTrie()
         self._string_paths: set[str] = set()  # answers __contains__ / __repr__
         self._raw_regex: dict = {}
+        self._regex_heads: dict = {}    # (pattern, scheme) → its first HEAD handler
         # (path, method, scheme) → resolved handler, cleared on registration.
         self._cache: _LookupCache = _LookupCache(cache_max)
         # Empty by default (falsy) so the common return paths never consult it,
@@ -1204,7 +1218,10 @@ class Router:
         # registered after a route is still honoured.
         self._converters: dict[type, Callable] = {}
         self._dependency_overrides: dict[Callable, Callable] = {}
-        self._methods: set[str] = set(HTTPMethod)
+        self._methods: set[str] = {*HTTPMethod, HEAD_OR_GET}
+        self._mounts: set[Callable] = set()
+        #: Whether any route names HEAD itself.
+        self.answers_head: bool = False
 
     def recognizes(self, method: str) -> bool:
         """*method* is a standard method or one a route registers (RFC 9110 §9.1)."""
@@ -1260,8 +1277,11 @@ class Router:
         for m in methods:
             if isinstance(m, str):
                 _validate_method_token(m)
-        if not isinstance(methods, _AllMethods):
+        if isinstance(methods, _AllMethods):
+            self._mounts.add(value)
+        else:
             self._methods.update(methods)
+            self.answers_head |= 'HEAD' in methods
         scheme_key = _schemes(scheme)
 
         logger.debug("setitem key=%r", key)
@@ -1292,6 +1312,8 @@ class Router:
 
         elif isinstance(path, re.Pattern):
             self._raw_regex[(path, methods, scheme_key)] = value
+            if 'HEAD' in methods:
+                self._regex_heads.setdefault((path, scheme_key), value)
 
         else:
             logger.error(f"Unexpected type for path: {key!r}")
@@ -1313,7 +1335,8 @@ class Router:
             return result
 
         result = self._resolve(key)
-        self._cache_set(key, result)
+        if len(key[0]) + len(key[1]) <= self._CACHED_KEY_MAX:
+            self._cache_set(key, result)
         return result
 
     def _cache_get(self, key: Tuple[str, str | HTTPMethod, Scheme]):
@@ -1332,7 +1355,8 @@ class Router:
         key_path, key_method, key_scheme = key
 
         h, params, trie_allowed = self._trie.lookup(key_path, key_method, key_scheme)
-        if h is not None:
+        # A regex route comes before a mount, as every other route does.
+        if h is not None and not (self._raw_regex and h in self._mounts):
             return _with_path_params(h, params) if params else h
 
         # With no re.Pattern routes registered — the common case — a trie miss
@@ -1343,6 +1367,7 @@ class Router:
             raise PathNotRegistered(key_path)
 
         allowed_methods: set = set(trie_allowed)
+        head = key_method is HEAD_OR_GET
         for (pattern, ms, ss), fn in self._raw_regex.items():
             m = pattern.match(key_path)
             if not m:
@@ -1350,11 +1375,15 @@ class Router:
             if not _route_scheme_matches(key_scheme, ss):
                 continue
             allowed_methods.update(ms)
-            if self._method_matches(key_method, ms):
+            if self._method_matches(key_method, ms) or head and ('GET' in ms or 'HEAD' in ms):
+                if head:
+                    fn = self._regex_heads.get((pattern, ss), fn)
                 logger.debug("raw-regex hit: pattern=%r fn=%r", pattern, fn)
                 if gdict := m.groupdict():
                     return _with_path_params(fn, gdict)
                 return fn
+        if h is not None:
+            return h
 
         logger.debug("No match: key=%r allowed=%r", key, allowed_methods)
         if allowed_methods:
@@ -1544,10 +1573,10 @@ class Router:
         self._route_info.append(info)
 
     def url_path_for(self, name: str, /, **params) -> str:
-        """Return the path for the named route with *params* substituted.
+        """Return the percent-encoded path of the named route with *params* in it.
 
-        Raises KeyError for unknown names and ValueError for regex routes
-        or missing parameters.
+        Raises KeyError for unknown names and ValueError for regex routes,
+        missing parameters, and values that would not reach the route again.
         """
         if name not in self._named_routes:
             raise KeyError(f"No route named {name!r}")
@@ -1557,7 +1586,18 @@ class Router:
         missing = info.param_specs.keys() - params.keys()
         if missing:
             raise ValueError(f"url_path_for({name!r}): missing params {sorted(missing)}")
-        return self._param_pattern.sub(lambda m: str(params[m.group(1)]), info.template)
+        literal, *rest = self._param_pattern.split(info.template)
+        path = literal
+        for param, spec, literal in zip(*[iter(rest)] * 3):
+            text = str(params[param])
+            _CONVERTERS[spec or 'str'][1](text)
+            # A client resolves dot segments before it sends the path.
+            if not text or '/' in text and spec != 'path' or not {'.', '..'}.isdisjoint(text.split('/')):
+                raise ValueError(f"url_path_for({name!r}): {param}={text!r} does not fit the route")
+            path += text + literal
+        if path.startswith('//'):
+            raise ValueError(f"url_path_for({name!r}): {path!r} would name another host")
+        return quote(path, safe=_PATH_SAFE)
 
     def get_routes(self) -> list[RouteInfo]:
         """Return a snapshot of all registered routes as [`RouteInfo`][].

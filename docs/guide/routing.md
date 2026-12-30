@@ -40,8 +40,9 @@ async def healthz(conn, receive, send):
 On BlackBull's own server, over HTTP/1.1 and HTTP/2 alike, a `HEAD`
 request is dispatched as `GET` (handlers see `conn.method == 'GET'`) and
 its response body is dropped, so a `GET` route answers `HEAD` without
-listing it in the route declaration. A 405 response advertises both
-`GET` and `HEAD` in `Allow`.
+listing it in the route declaration. A handler registered for `HEAD` on
+the same path answers instead. A 405 response advertises both `GET` and
+`HEAD` in `Allow`.
 
 Any valid method token is accepted, as a string or an `HTTPMethod`
 member — extension methods (`PROPFIND`, vendor tokens) route the same
@@ -212,8 +213,11 @@ async def get_item(id: int):
 app.url_path_for('item-detail', id=42)   # → '/items/42'
 ```
 
-`url_path_for` raises `KeyError` for unknown names and `ValueError`
-when required parameters are missing.
+The path is percent-encoded: do not encode it, or the values, again.
+`url_path_for` raises `KeyError` for unknown names, and `ValueError`
+when a parameter is missing or its value could not reach the route: an
+empty one, one the converter refuses, a `.` or `..` segment, or a `/`
+outside `{name:path}`.
 
 ### Startup validation
 
@@ -346,7 +350,8 @@ The default is `2048` entries.  Raising it helps when the application
 serves a very large number of distinct paths (the cache is a hit only
 when the exact `(path, method, scheme)` recurs); `0` disables caching so
 every request re-resolves through the trie.  Most applications never need
-to touch this.
+to touch this.  A target whose path and method exceed 256 characters
+together is never cached, whatever the bound.
 
 ## Next
 
