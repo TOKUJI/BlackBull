@@ -10,6 +10,7 @@ import pytest
 from blackbull.server.sender import HTTP1Sender, AbstractWriter
 from blackbull.native import NativeResponse
 from blackbull.asgi import ASGIEvent
+from tests.harness import exchange
 
 pytestmark = pytest.mark.asyncio
 
@@ -202,14 +203,14 @@ class TestNativeResponsePath:
         assert w2.data.endswith(
             b'2\r\nHi\r\n0\r\nx-first: 1\r\nx-second: 2\r\n\r\n')
 
-    async def test_single_object_terminal_body_keeps_its_trailers(self):
-        s, w = _sender()
-        await s(NativeResponse(status=200,
-                               header=[(b'content-type', b'text/plain')],
-                               body=b'Hi',
-                               trailers=[(b'x-t', b'v')]))
-        assert w.data.endswith(b'\r\n\r\n2\r\nHi\r\n0\r\nx-t: v\r\n\r\n')
-        assert s._completed is True
+    @pytest.mark.parametrize('more_body', [False, True])
+    async def test_trailers_beside_their_head_and_body_are_sent(self, more_body):
+        async def app(conn, receive, send):
+            await send(NativeResponse(status=200, header=[], body=b'Hi', more_body=more_body,
+                                      trailers=[(b'x-t', b'v')]))
+
+        [response] = await exchange(app, b'GET / HTTP/1.1\r\nhost: a\r\nte: trailers\r\n\r\n')
+        assert (response.status, response.body, response.trailers) == (200, b'Hi', [(b'x-t', b'v')])
 
     async def test_single_object_declared_terminal_body_trailers(self):
         s, w = _sender()

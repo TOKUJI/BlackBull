@@ -352,8 +352,9 @@ class Served:
     async def wire(self, *, alpn: list[str] | None = None,
                    host: str = '127.0.0.1',
                    local_path: str | bytes | None = None,
-                   listener: int = 0, tls: bool | None = None) -> Wire:
-        """*listener* indexes ``raw_sockets``; *tls* overrides the ``served`` default for it."""
+                   listener: int = 0, port: int | None = None, tls: bool | None = None) -> Wire:
+        """*listener* indexes ``raw_sockets``, or *port* names another; *tls* overrides
+        the ``served`` default for it."""
         ctx = self._client_tls(alpn, tls)
         sock = self.server.raw_sockets[listener]
         if sock.family == socket.AF_UNIX:
@@ -372,7 +373,7 @@ class Served:
             else:
                 streams = await asyncio.open_unix_connection(address, ssl=ctx)
         else:
-            streams = await asyncio.open_connection(host, sock.getsockname()[1], ssl=ctx)
+            streams = await asyncio.open_connection(host, port or sock.getsockname()[1], ssl=ctx)
         w = Wire(*streams)
         self.wires.append(w)
         return w

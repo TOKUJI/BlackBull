@@ -8,7 +8,7 @@ from hpack import Encoder
 from websockets.asyncio.client import connect
 
 from blackbull import BlackBull, Response, StreamingResponse
-from blackbull.client import ConnectionError as Closed, HTTP1Client, HTTP2Client, StreamReset
+from blackbull.client import HTTP1Client, HTTP2Client
 from blackbull.connection import Connection
 from blackbull.event import Event
 from blackbull.middleware import Compression

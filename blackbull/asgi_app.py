@@ -471,7 +471,12 @@ class ASGIApp(EventHooks, _ASGIAppAdapter):
             await self._ended(conn, called, exc)
             raise
         else:
-            await self._ended(conn, called, None)
+            try:
+                if called and dispatcher.has_listeners('after_handler'):
+                    await dispatcher.emit(handler_event('after_handler', conn, app, None))
+            finally:
+                await emit_scope_end(dispatcher, conn, None, completed=True,
+                                     disconnected=disconnected(conn))
         conn.state.pop('error_exception', None)
 
     async def _ended(self, conn, called: bool, exc: BaseException | None) -> None:

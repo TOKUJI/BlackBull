@@ -22,7 +22,7 @@ from blackbull.server.warmup import run_warmup
 from blackbull.utils import Scheme
 from tests.harness import WebSocketWire, Wire, served
 from tests.integration.test_connection_close import LOOPS
-from tests.integration.test_h2_send_order import INTERNAL_ERROR, WINDOW, Client
+from tests.integration.test_h2_send_order import WINDOW, Client
 
 pytestmark = pytest.mark.integration
 HTTP2 = pytest.mark.parametrize('http2', [False, True], ids=['http1', 'http2'])
@@ -512,29 +512,6 @@ def test_a_failing_error_handler_is_answered_for_its_own_error(
 
 
 @HTTP2
-def test_trailers_beside_their_head_are_sent(http2):
-    app, _ = _app()
-
-    @app.route(path='/')
-    async def handler(conn, receive, send):
-        await send(_start(body=b'hi', trailers=[(b'x-end', b'1')]))
-
-    async def main():
-        async with served(app) as server:
-            if http2:
-                client = Client(await server.wire(alpn=['h2']))
-                await client.start('/')
-                assert await client.finish(1) == 'end'
-                assert client.trailers[1] == {'x-end': '1'}
-            else:
-                wire = await server.wire()
-                await wire.send(b'GET / HTTP/1.1\r\nhost: a\r\nte: trailers\r\n\r\n')
-                assert (await wire.response()).trailers == [(b'x-end', b'1')]
-
-    asyncio.run(main())
-
-
-@HTTP2
 @pytest.mark.parametrize('kind', ['Response', 'JSONResponse'])
 def test_a_global_middleware_can_answer_with_a_response(http2, kind):
     app, _ = _app()
@@ -955,8 +932,7 @@ def test_a_raw_handler_fails_unless_it_only_tells_that_its_client_left(raised, f
 
     async def main():
         async with served(app) as server:
-            wire = Wire(*await asyncio.open_connection(
-                '127.0.0.1', server.server.protocol_ports['raw']))
+            wire = await server.wire(port=server.server.protocol_ports['raw'])
             await wire.send(b'x')
             if from_the_client:
                 _reset(wire)

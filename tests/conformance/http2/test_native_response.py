@@ -6,17 +6,22 @@ the ASGI-dict path, and the unified object's presence semantics (``is not
 None``) drive the sender with no per-protocol consumer detection.  Also pins
 the H2-specific END_STREAM rules: trailers after a terminal body are dropped
 (the same post-terminal drop the dict lane's entry guard performs), and a
-single object may legitimately carry header + non-terminal body + trailers
+single object may legitimately carry header + body + trailers
 (HEADERS + DATA + trailing HEADERS coalesce into one write).
 """
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+from hpack import Decoder, Encoder
+
+from blackbull import BlackBull
 from blackbull.native import NativeResponse
 from blackbull.protocol.frame import FrameFactory
 from blackbull.protocol.frame_types import FrameTypes
 from blackbull.server.sender import HTTP2Sender, AsyncioWriter
 from blackbull.asgi import ASGIEvent
+from tests.conformance.http2._harness import h2_connect, h2_section, h2_terminal
+from tests.harness import served
 
 pytestmark = pytest.mark.asyncio
 
@@ -240,15 +245,21 @@ class TestNativeResponsePath:
         assert frames[2].end_stream
         assert s._end_stream_sent is True
 
-    async def test_single_object_terminal_body_keeps_its_trailers(self):
-        s, w, f, _ = _make_sender()
-        await s(NativeResponse(status=200,
-                               header=[(b'content-type', b'text/plain')],
-                               body=b'Hi',
-                               trailers=[(b'x-t', b'v')]))
-        frames = _collect_frames(w, f)
-        assert [frame.end_stream for frame in frames] == [False, False, True]
-        assert s._end_stream_sent is True
+    @pytest.mark.parametrize('more_body', [False, True])
+    async def test_trailers_beside_their_head_and_body_are_sent(self, more_body):
+        app = BlackBull()
+
+        @app.route(path='/')
+        async def handler(conn, receive, send):
+            await send(NativeResponse(status=200, header=[], body=b'Hi', more_body=more_body,
+                                      trailers=[(b'x-t', b'v')]))
+
+        async with served(app) as server:
+            wire = await h2_connect(server)
+            await wire.send(h2_section(Encoder().encode([
+                (':method', 'GET'), (':scheme', 'http'), (':path', '/'), (':authority', 'a')])))
+            fields, body = await h2_terminal(wire, 1, Decoder())
+        assert (fields[0], fields[-1], body) == ((b':status', b'200'), (b'x-t', b'v'), b'Hi')
 
     async def test_completed_drops_later_sends(self):
         s, w, f, _ = _make_sender()
