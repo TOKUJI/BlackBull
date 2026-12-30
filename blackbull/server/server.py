@@ -19,7 +19,7 @@ import time
 import warnings
 from collections.abc import Callable
 
-from .._cleanup import (_CLEANUP_TIMEOUT, _AsyncCleanupBudget, _cancel_tasks,
+from .._cleanup import (CLEANUP_TIMEOUT, CleanupBudget, cancel_tasks,
                         combine_cleanup_errors)
 from ..protocol.rsock import (
     create_configured_sockets, create_unix_socket,
@@ -592,13 +592,13 @@ class LifespanManager:
     through ``__wrapped__``) has no lifespan.
     """
 
-    def __init__(self, app, cleanup_budget=None, *, cleanup_timeout=_CLEANUP_TIMEOUT,
+    def __init__(self, app, cleanup_budget=None, *, cleanup_timeout=CLEANUP_TIMEOUT,
                  abandon_on: asyncio.Event | None = None):
         self._owner = _lifespan_owner(app)
         self._abandon_on = abandon_on
         self._started = False
         self._cleanup_budget = (cleanup_budget
-                                or _AsyncCleanupBudget(cleanup_timeout))
+                                or CleanupBudget(cleanup_timeout))
 
     async def __aenter__(self):
         if self._owner is None:
@@ -625,7 +625,7 @@ class LifespanManager:
                 'stop requested before the application answered lifespan.startup')
         except BaseException as exc:
             if not startup.done():
-                cleanup_error = await _cancel_tasks([startup], self._cleanup_budget)
+                cleanup_error = await cancel_tasks([startup], self._cleanup_budget)
                 if cleanup_error is not None:
                     logger.error('Lifespan startup rollback failed: %s', cleanup_error)
             # Startup may have succeeded just as the caller cancelled entry.
@@ -660,7 +660,7 @@ class LifespanManager:
         else:
             error = combine_cleanup_errors(
                 TimeoutError('lifespan shutdown did not finish before the deadline'),
-                await _cancel_tasks([shutdown], self._cleanup_budget))
+                await cancel_tasks([shutdown], self._cleanup_budget))
         if error is not None:
             if exc_type is None:
                 raise error
@@ -1186,7 +1186,7 @@ class Server:
         """Run an asyncio socket server with the setting in this object."""
         from .reload_generation import CONTROL_ENV  # noqa: PLC0415
 
-        budget = _AsyncCleanupBudget()
+        budget = CleanupBudget()
         self._cleanup_budget = budget
         startup_committed = False
         primary = None
@@ -1270,7 +1270,7 @@ class Server:
             raise
         finally:
             try:
-                accept_error = await _cancel_tasks(self._admission.close(), budget)
+                accept_error = await cancel_tasks(self._admission.close(), budget)
             finally:
                 socket_error = self._close_socket()
             cleanup_error = combine_cleanup_errors(
@@ -1336,7 +1336,7 @@ class Server:
         self._drain_timeout = drain_timeout
         budget = getattr(self, '_cleanup_budget', None)
         if budget is None:
-            budget = self._cleanup_budget = _AsyncCleanupBudget(drain_timeout)
+            budget = self._cleanup_budget = CleanupBudget(drain_timeout)
         budget.start(drain_timeout)
 
         # Close every listener first, so the drain is over a set that only
@@ -1349,7 +1349,7 @@ class Server:
         try:
             # A connection still in its TLS handshake has no request to
             # finish; the drain is for the ones being served.
-            errors.append(await _cancel_tasks(connecting, budget))
+            errors.append(await cancel_tasks(connecting, budget))
             await self._drain(drain_timeout)
         except asyncio.CancelledError:
             # Listener-close failures were already logged by _close_servers.
@@ -1395,7 +1395,7 @@ class Server:
             '%d connection(s) did not finish within %.1fs — aborting',
             admission.held, drain_timeout)
         admission.abort()
-        errors = [await _cancel_tasks(still, budget)]
+        errors = [await cancel_tasks(still, budget)]
         if not await admission.released(budget.remaining()):
             errors.append(TimeoutError(
                 'aborted connections did not close before the deadline'))
@@ -1404,7 +1404,7 @@ class Server:
             raise cleanup_error
 
     async def _cancel_connection_tasks(self, budget) -> Exception | None:
-        return await _cancel_tasks(
+        return await cancel_tasks(
             [task for task in self._connection_tasks if not task.done()], budget)
 
     def wait_for_port(self, timeout: float = 10.0, poll_interval: float = 0.1):

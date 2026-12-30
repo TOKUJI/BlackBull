@@ -4,7 +4,7 @@ from typing import TypeVar
 
 _T = TypeVar('_T')
 
-_CLEANUP_TIMEOUT = 8.0
+CLEANUP_TIMEOUT = 8.0
 
 
 async def wait_for_cleanup(completion: asyncio.Future[_T]) -> _T:
@@ -61,10 +61,10 @@ def combine_cleanup_errors(*errors):
     return BaseExceptionGroup('cleanup failed', unique)
 
 
-class _AsyncCleanupBudget:
+class CleanupBudget:
     """One lazy absolute deadline shared by every async cleanup owner."""
 
-    def __init__(self, timeout: float = _CLEANUP_TIMEOUT):
+    def __init__(self, timeout: float = CLEANUP_TIMEOUT):
         self._timeout = timeout
         self._deadline: float | None = None
 
@@ -78,7 +78,7 @@ class _AsyncCleanupBudget:
         return max(0.0, self._deadline - asyncio.get_running_loop().time())
 
 
-async def _cancel_tasks(tasks, budget: _AsyncCleanupBudget) -> Exception | None:
+async def cancel_tasks(tasks, budget: CleanupBudget) -> Exception | None:
     tasks = [task for task in tasks if task is not None]
     pending = [task for task in tasks if not task.done()]
     for task in pending:

@@ -128,6 +128,8 @@ def test_crashed_worker_is_respawned(plain_app, bound_sockets):
         new_proc = mws._processes[0]
         assert new_proc.is_alive(), 'Replacement worker must be alive'
         assert new_proc.pid != original_pid, 'Replacement must be a new process'
+        while get(port, '/ping') != (200, b'pong'):
+            assert time.monotonic() < deadline + 10
     finally:
         mws._shutdown_all()
 

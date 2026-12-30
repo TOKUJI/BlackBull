@@ -9,7 +9,7 @@ import logging
 import ssl
 import time
 
-from .._cleanup import _AsyncCleanupBudget, _cancel_tasks
+from .._cleanup import CleanupBudget, cancel_tasks
 from ..env import get_settings
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def run_warmup(app, ssl_contexts=()) -> None:
         finally:
             tasks = asyncio.all_tasks(loop)
             if tasks:
-                loop.run_until_complete(_cancel_tasks(tasks, _AsyncCleanupBudget(_GRACE_S)))
+                loop.run_until_complete(cancel_tasks(tasks, CleanupBudget(_GRACE_S)))
             dispatcher = getattr(app, '_dispatcher', None)
             if dispatcher is not None:
                 dispatcher.forget_pending()     # a task that ignored its cancellation
@@ -66,7 +66,7 @@ async def warmup_inline(app, ssl_contexts=()) -> None:
         raise
     if not done:
         logger.warning('warm-up hit the %.0fs budget; proceeding to bind', budget)
-        await _cancel_tasks([warming], _AsyncCleanupBudget(_GRACE_S))
+        await cancel_tasks([warming], CleanupBudget(_GRACE_S))
     _freeze()
     logger.info('warm-up complete (%d hook(s), %.2fs)',
                 len(hooks), time.monotonic() - t0)

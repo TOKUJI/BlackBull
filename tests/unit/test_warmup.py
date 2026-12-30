@@ -268,15 +268,21 @@ async def test_warmup_inline_calls_warm_tls_when_context_present():
 
 
 @pytest.mark.asyncio
-async def test_warmup_inline_skips_warm_tls_without_context(caplog):
+async def test_warmup_inline_skips_warm_tls_without_context(monkeypatch):
     app = BlackBull()
 
     @app.on_warmup
     async def warm(_app):
         pass
 
+    handshakes = []
+    wrap_bio = ssl.SSLContext.wrap_bio
+    monkeypatch.setattr(ssl.SSLContext, 'wrap_bio',
+                        lambda *args, **kw: handshakes.append(args) or wrap_bio(*args, **kw))
     await warmup_inline(app, [None])
-    assert not [r for r in caplog.records if r.levelname == 'WARNING']
+    assert not handshakes
+    await warmup_inline(app, [_server_ssl_context()])
+    assert handshakes
 
 
 @pytest.mark.asyncio
