@@ -287,18 +287,6 @@ class TestIdleLiveness:
             await asyncio.wait_for(
                 sender._write_data(b'x' * 100, end_stream=True), timeout=2.0)
 
-    async def test_a_stream_that_ends_as_its_wait_expires_is_not_reset(self):
-        from blackbull.server.sender import ConnectionWindow, HTTP2Sender
-        told = []
-        sender = HTTP2Sender(AsyncioWriter(_Wire([])), FrameFactory(), 1,
-                             conn_window=ConnectionWindow(0), initial_window=0,
-                             flow_control_timeout=0.05, on_broken=told.append)
-        sending = asyncio.create_task(sender(b'x' * 100))
-        loop = asyncio.get_running_loop()
-        loop.call_at(loop.time() + 0.05, sender.retire_stream)
-        await asyncio.wait_for(sending, timeout=2.0)
-        assert not told
-
     async def test_credit_arriving_in_time_is_not_a_stall(self, monkeypatch):
         from blackbull.env import reset_settings_cache
         from blackbull.server.sender import ConnectionWindow, HTTP2Sender

@@ -1,6 +1,8 @@
 """What one HTTP/2 stream sends arrives whole and in order, or the stream is reset."""
 import asyncio
 import sys
+import time
+from unittest.mock import patch
 
 import pytest
 from hpack import Decoder, Encoder
@@ -9,7 +11,7 @@ from blackbull import BlackBull, WebSocketDisconnect
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse
 from blackbull.utils import Scheme
-from blackbull.server.sender import FlowControlStalled
+from blackbull.server.sender import AsyncioWriter, FlowControlStalled
 from tests.harness import WebSocketWire, read_h2_frame, served
 from tests.integration.test_connection_close import LOOPS
 
@@ -389,16 +391,48 @@ def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run, time_limit):
     run(main())
 
 
+def test_a_reset_that_comes_as_the_wait_expires_is_not_answered(time_limit):
+    time_limit(0.3)
+
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            # The reset cancels the handler, not a task of the application's own.
+            await asyncio.wait([asyncio.create_task(send(bytes(100_000)))])
+
+        @app.route(path='/hold')
+        async def hold():
+            await client.reset(1)
+            time.sleep(0.5)         # the loop finds the reset and the timeout together
+            return b'held'
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/')
+            await client.read(lambda: len(client.body.get(1, b'')) == WINDOW)
+            await client.allow(0, WINDOW)
+            for stream in (3, 5):
+                await client.get(stream, '/hold' if stream == 3 else '/none')
+                assert await client.finish(stream) == 'end'
+            assert 1 not in client.ends
+
+    asyncio.run(main())             # asyncio reads the socket before it runs the timers
+
+
 # -- frames and writes --------------------------------------------------------
 
 @LOOPS
 def test_a_body_that_waited_keeps_to_the_frame_size_the_client_allows_now(run):
+    body = bytes(range(250)) * 240
+
     async def main():
         app, _ = _app()
 
         @app.route(path='/')
         async def answer():
-            return bytes(100_000)
+            return body
 
         async with served(app) as server:
             client = Client(await server.wire(alpn=['h2']))
@@ -407,9 +441,36 @@ def test_a_body_that_waited_keeps_to_the_frame_size_the_client_allows_now(run):
             await client.get(1, '/')
             await client.read(lambda: 1 in client.heads)
             await client.set(MAX_FRAME_SIZE, 16_384)
-            await client.allow(1, 60_000)
-            await client.read(lambda: len(client.body.get(1, b'')) == 60_000)
+            await client.allow(1, len(body))
+            assert await client.finish(1) == 'end'
+            assert client.body[1] == body
             assert client.largest == 16_384
+
+    run(main())
+
+
+@LOOPS
+def test_a_body_and_its_trailers_are_one_write_after_an_interim_head(run):
+    async def main():
+        app, _ = _app()
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            await send(NativeResponse(status=103, header=[]))
+            await send(NativeResponse.with_trailers(200, [], b'Hi', [(b'x-end', b'1')]))
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            with patch.object(AsyncioWriter, 'write', autospec=True,
+                              side_effect=AsyncioWriter.write) as write:
+                await client.start('/')
+                assert await client.finish(1) == 'end'
+            assert (client.body[1], client.trailers[1]) == (b'Hi', {'x-end': '1'})
+            last, kinds = write.call_args.args[1], []
+            while last:
+                kinds.append(last[3])
+                last = last[9 + int.from_bytes(last[:3], 'big'):]
+            assert kinds == [HEADERS, DATA, HEADERS]
 
     run(main())
 

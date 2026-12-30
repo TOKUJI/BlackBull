@@ -209,12 +209,6 @@ class TestNativeResponsePath:
         assert frames[1].end_stream
         assert s._end_stream_sent is True
 
-    async def test_body_and_trailers_are_one_write_after_an_interim_head(self):
-        s, w, f, mock = _make_sender()
-        await s(NativeResponse(status=103, header=[]))
-        await s(NativeResponse.with_trailers(200, [], b'Hi', [(b'x-t', b'v')]))
-        assert mock.write.call_count == 2, 'the interim head, then all of the final response'
-
     async def test_single_object_nonterminal_body_trailers(self):
         # One object with header + non-terminal body + trailers and
         # ``expects_trailers=True``: HEADERS + DATA + trailing HEADERS

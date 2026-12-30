@@ -1356,9 +1356,10 @@ class HTTP2Sender(BaseSender):
                 max_frame_size = self._factory.peer_max_frame_size
                 while offset < end:
                     chunk = body[offset:min(offset + max_frame_size, end)]
-                    offset += len(chunk)
+                    length = len(chunk)
+                    offset += length
                     last = end_stream and offset == total
-                    parts += (len(chunk).to_bytes(3, 'big')
+                    parts += (length.to_bytes(3, 'big')
                               + (_DATA_END if last else _DATA) + sid_bytes, chunk)
                 await self._write_flow_controlled(parts, size)
         except asyncio.CancelledError:

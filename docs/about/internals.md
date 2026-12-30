@@ -228,7 +228,8 @@ See `tests/architecture/test_writer_backing_contract.py`.
 
 An HTTP/2 send may wait for flow-control credit part-way. `HTTP2Sender` runs a
 stream's sends one at a time in the order they were made, and resets the stream
-behind one that stopped part-way.
+behind one that stopped part-way. Each DATA batch uses the peer's current
+frame size limit, which can change while the send waits.
 
 On TLS the server's writer is `TLSWriter`. The TLS layer passes a whole
 write's ciphertext to TCP before TCP can pause it, so `TLSWriter` hands the
