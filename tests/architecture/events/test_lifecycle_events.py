@@ -141,6 +141,26 @@ async def test_a_failing_middleware_is_answered_and_an_error_event(client_type, 
     assert _conn(d).path == '/hello' and isinstance(d['exception'], raised)
 
 
+@pytest.mark.parametrize('client_type', [HTTP1Client, HTTP2Client], ids=['h1', 'h2'])
+async def test_an_error_interceptor_that_fails_changes_no_answer(client_type, caplog):
+    app, _ = _app()
+
+    @app.intercept('error')
+    async def failing(event: Event):
+        raise RuntimeError('interceptor')
+
+    @app.route(path='/boom')
+    async def boom():
+        raise ValueError('handler')
+
+    async with served(app) as s, client_type('127.0.0.1', s.server.port) as client:
+        assert (await client.request('GET', '/boom')).status == 500
+        assert (await client.request('GET', '/hello')).status == 200
+    assert [(r.getMessage(), str(r.exc_info[1])) for r in caplog.records if r.levelname == 'ERROR'] == [
+        ('GET /boom failed', 'handler'),
+        ('Error interceptor failed while reporting ValueError', 'interceptor')]
+
+
 async def test_an_unrouted_request_completes_with_404():
     app, seen = _app()
     await _http(app, _get(b'/nowhere'))
