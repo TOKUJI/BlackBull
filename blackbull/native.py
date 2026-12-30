@@ -492,8 +492,8 @@ class ASGISend:
                 await self._send(message)
         else:
             report_dict(event)
-            await self._send(event)
-            event = _native_from_asgi(event)
+            message, event = event, _native_from_asgi(event)
+            await self._send(message)
             if not isinstance(event, NativeResponse):
                 return
         extension = event._extension

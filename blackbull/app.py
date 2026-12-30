@@ -17,7 +17,7 @@ import traceback
 import logging
 from .event import Event, EventDispatcher, EventHooks
 from .errors import ends_the_task
-from .event_aggregator import (client_given_up, emit_error, emit_scope_end, handler_event, report_failure,
+from .event_aggregator import (client_given_up, cut_of, emit_error, emit_scope_end, handler_event, report_failure,
                                request_received_event, told_by_client)
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
@@ -693,11 +693,15 @@ class BlackBull(EventHooks):
                 await dispatcher.emit(handler_event('after_handler', conn, function, None))
             return
 
+        cut = cut_of(conn)
         try:
             await answer(conn, receive, send)
         except _RequestBodyError:
             # It read the body that had failed: the default answer goes out.
             await _default_error_handler(conn, receive, send)
+        except Exception as failure:
+            if failure is not cut:      # else it only found the response cut before
+                raise
         self._forget_failure(conn)
 
     def _forget_failure(self, conn) -> None:
@@ -730,7 +734,7 @@ class BlackBull(EventHooks):
         if exc is None:
             if client_given_up(conn):
                 return
-            if 'error_status' not in state:     # else its handler failed, and that is reported
+            if not is_server_error(state.get('error_status', 0)):       # else that is reported
                 exc = RuntimeError('the handler returned without completing the response')
         elif told_by_client(conn, exc):
             return
@@ -741,13 +745,14 @@ class BlackBull(EventHooks):
             if 'error_status' not in state:
                 answers.insert(0, self._error_handler(conn, exc))
             send_native = _wrap_send_native(send, conn)
+            cut = cut_of(conn)
             for answer in answers:
                 try:
                     await answer(conn, receive, send_native)
                 except BaseException as failure:
                     if ends_the_task(failure):
                         raise
-                    if told_by_client(conn, failure):
+                    if failure is cut or told_by_client(conn, failure):
                         return
                     await self._report(conn, failure)
                 if send.begun:

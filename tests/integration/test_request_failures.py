@@ -373,6 +373,44 @@ def test_a_response_the_application_cut_itself_is_its_failure(http2, then, repor
 
 
 @HTTP2
+@pytest.mark.parametrize('status', [404, 500])
+@pytest.mark.parametrize('then', ['sends again', 'returns'])
+def test_an_error_handler_that_cuts_its_answer_has_failed(http2, status, then, reports):
+    app, events = _app()
+
+    @app.route(path='/')
+    async def handler():
+        raise HTTPException(status)
+
+    @app.on_error(status)
+    async def answer(conn, receive, send):
+        await send(NativeResponse(status=status, header=[], body=b'part', more_body=True))
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(send(NativeResponse(body=bytes(20_000_000), more_body=True)), 0.05)
+        if then == 'sends again':
+            await send(NativeResponse(body=b'more', more_body=True))
+            raise RuntimeError('boom')
+
+    async def main():
+        async with served(app) as server:
+            wire = await server.lazy_wire(rcvbuf=65_536)
+            if http2:
+                client = Client(wire)
+                await client.start('/')
+                assert await client.finish(1) != 'end'
+            else:
+                await wire.send(b'GET / HTTP/1.1\r\nhost: a\r\n\r\n')
+                await asyncio.sleep(0.3)
+                assert not (await wire.recv_all()).endswith(b'0\r\n\r\n')
+
+    asyncio.run(main())
+    # Of a 500 the first failure is known already; an answer left open adds nothing to it.
+    failures = (status == 500) + (then == 'sends again' or status == 404)
+    assert len(reports()) == failures
+    assert [name for name, _ in events] == ['error'] * failures + ['request_completed']
+
+
+@HTTP2
 def test_a_second_answer_is_a_failure_of_the_handler(http2, reports):
     app, events = _app()
 

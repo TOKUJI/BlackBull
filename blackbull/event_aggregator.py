@@ -17,13 +17,16 @@ def client_given_up(conn) -> bool:
     return conn.disconnected or getattr(conn._receive, 'given_up', False) is True
 
 
+def cut_of(conn) -> BaseException | None:
+    """What every send of *conn* raises once one of them stopped part-way."""
+    return getattr(conn._receive, 'broken', None)
+
+
 def told_by_client(conn, exc: BaseException) -> bool:
-    """Whether *exc* only says that the client of *conn* was given up, or that
-    an answer for an earlier failure found its response cut.
+    """Whether *exc* only says that the client of *conn* was given up.
     The same types also come from another connection, such as an upstream."""
-    if exc is getattr(conn._receive, 'broken', None):
-        return 'error_status' in conn.state or client_given_up(conn)
-    return isinstance(exc, (ClientDisconnected, ConnectionError)) and client_given_up(conn)
+    return ((isinstance(exc, (ClientDisconnected, ConnectionError)) or exc is cut_of(conn))
+            and client_given_up(conn))
 
 
 async def report_failure(dispatcher: EventDispatcher | None, conn, exc: BaseException,
