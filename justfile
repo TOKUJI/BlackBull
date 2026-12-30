@@ -186,7 +186,7 @@ vuln-container:
 # G2-4 detector verification: a tiny --memory must be detected as an OOM
 # (24m already serves the fixture at rest; 12m makes the kernel OOM-kill it)
 vuln-container-oom mem="12m":
-    uv run python tools/security/container_run.py --expect-oom --memory {{mem}}
+    uv run python tools/security/container_run.py --expect-oom --memory {{quote(mem)}}
 
 # G7: quick tier across the configuration matrix (uvloop on/off x 1/2 workers)
 # plus the explicit-caps operational config; verdicts must agree (G7-1/G7-2).
@@ -265,7 +265,7 @@ vuln-reachability tier="quick" workers="1":
     # .coverage.* file before combine
     (setsid env PYTHONPATH=$PWD/tools/security/covproc \
         COVERAGE_PROCESS_START=$PWD/.coveragerc-reach \
-        BB_WORKERS={{workers}} \
+        BB_WORKERS={{quote(workers)}} \
         uv run python tools/security/fixture_app.py --port 8123 \
         --tls-port 8444 > /tmp/bla526-research/reach-fixture.log 2>&1 &)
     for _ in $(seq 1 40); do
@@ -274,7 +274,7 @@ vuln-reachability tier="quick" workers="1":
     done
     echo "fixture processes: $(pgrep -fc 'fixture_app.py --port 8123')"
     uv run python tools/security/probe.py --base-url http://127.0.0.1:8123 \
-        --h2-url https://127.0.0.1:8444 --tier {{tier}} \
+        --h2-url https://127.0.0.1:8444 --tier {{quote(tier)}} \
         > bench/results/security/reachability-probe.txt 2>&1 || true
     pgrep -f "fixture_app.py --port 8123" | xargs -r kill -INT
     # wait for every interpreter to write its data file
@@ -307,26 +307,30 @@ fuzz-seed:
 fuzz-http1 t="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    t={{quote(t)}}
+    [[ $t =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $t" >&2; exit 2; }
     export UV_CACHE_DIR=$PWD/.uv-cache XDG_RUNTIME_DIR=/tmp/xdg-runtime
     if ! uv run python -c 'import atheris' 2>/dev/null; then
         echo "atheris is not installed: uv pip install atheris (docs/security/probe.md, G6)"
         exit 3
     fi
     mkdir -p /tmp/bla526-fuzz-http1
-    timeout -k 5 $(( {{t}} + 30 )) uv run python tools/security/fuzz_run.py http1 \
-        -max_total_time={{t}} -artifact_prefix=/tmp/bla526-fuzz-http1/ corpus/ || [ $? -eq 124 ]
+    timeout -k 5 $(( t + 30 )) uv run python tools/security/fuzz_run.py http1 \
+        -max_total_time="$t" -artifact_prefix=/tmp/bla526-fuzz-http1/ corpus/ || [ $? -eq 124 ]
 
 fuzz-http2 t="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    t={{quote(t)}}
+    [[ $t =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $t" >&2; exit 2; }
     export UV_CACHE_DIR=$PWD/.uv-cache XDG_RUNTIME_DIR=/tmp/xdg-runtime
     if ! uv run python -c 'import atheris' 2>/dev/null; then
         echo "atheris is not installed: uv pip install atheris (docs/security/probe.md, G6)"
         exit 3
     fi
     mkdir -p /tmp/bla526-fuzz-http2
-    timeout -k 5 $(( {{t}} + 30 )) uv run python tools/security/fuzz_run.py http2 \
-        -max_total_time={{t}} -artifact_prefix=/tmp/bla526-fuzz-http2/ corpus/ || [ $? -eq 124 ]
+    timeout -k 5 $(( t + 30 )) uv run python tools/security/fuzz_run.py http2 \
+        -max_total_time="$t" -artifact_prefix=/tmp/bla526-fuzz-http2/ corpus/ || [ $? -eq 124 ]
 
 fuzz-all t="60": (fuzz-http1 t) (fuzz-http2 t)
 
