@@ -922,9 +922,6 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         return (self.peer_gone or self._refused or broken is not None and broken.by_client
                 or self._sender is not None and self._sender.transport_gone)
 
-    def drop_rest(self) -> None:
-        self.rest_unwanted = True
-
     @property
     def answered(self) -> bool:
         """The whole response has been sent."""

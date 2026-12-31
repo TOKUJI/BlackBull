@@ -856,13 +856,16 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
     Report handler and protocol failures as gRPC status.
     """
     receive = raw_receive(receive)
-    if (drop_rest := getattr(receive, 'drop_rest', None)) is not None:
-        drop_rest()
+    try:
+        receive.rest_unwanted = True
+    except AttributeError:
+        pass        # another server's channel
+    field = conn.headers.get
     path = conn.path
     context = GrpcContext(conn)
     # Echo the request's content-type subtype (application/grpc+proto, +json, …)
     # back on the response, defaulting to bare application/grpc.
-    content_type = context.metadata(b'content-type')
+    content_type = field(b'content-type', b'')
     if not _is_grpc_content_type(content_type):
         content_type = _GRPC_CONTENT_TYPE
 
@@ -873,13 +876,13 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
         return
 
     # RFC: enforce the client's deadline (grpc-timeout) if it sent one.
-    duration = _parse_grpc_timeout(context.metadata(b'grpc-timeout'))
+    duration = _parse_grpc_timeout(field(b'grpc-timeout', b''))
     deadline = asyncio.get_running_loop().time() + duration if duration is not None else None
 
     # Compression negotiation.  The request's ``grpc-encoding`` names the coding
     # of its compressed messages; the client's ``grpc-accept-encoding`` says
     # what it can decode, so we may gzip responses only when it lists gzip.
-    request_encoding = context.metadata(b'grpc-encoding').lower()
+    request_encoding = field(b'grpc-encoding', b'').lower()
     response_encoding = (
         b'gzip' if b'gzip' in list_members(
             context.conn.headers.get_combined(b'grpc-accept-encoding') or b'')

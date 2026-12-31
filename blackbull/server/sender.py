@@ -1586,7 +1586,8 @@ class HTTP2Sender(_Turns, BaseSender):
         if status is not None:
             fields = self._buffered_headers
             if one_section and not held:
-                fields = [*fields, *headers]
+                fields = fields.copy()
+                fields.extend(headers)
                 self._head_mode = True      # the head ends the stream
             self._buffered_status = self._buffered_headers = None
             head = await self._take_head(status, fields)
