@@ -39,9 +39,6 @@ from .websocket import WebSocketDisconnect
 logger = logging.getLogger(__name__)
 _DEBUG = debug_gate(logger)
 
-#: Value-to-member lookups without ``Enum.__call__``'s two Python frames; see
-#: ``_PSEUDO_BY_BYTES`` in ``blackbull/protocol/frame_types.py``.
-_METHOD_BY_VALUE: dict[str, HTTPMethod] = {m.value: m for m in HTTPMethod}
 _IMPLICIT_HEAD = (HTTPMethod.HEAD,)
 
 #: The events that end a request, and those plus the one that ends any scope.
@@ -619,9 +616,8 @@ class BlackBull(EventHooks):
                 await self._handle(conn, receive, send, handler, False)
                 return
 
-        # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
-        method = _METHOD_BY_VALUE.get(conn.method, conn.method)
-        if self._router.answers_head and '_original_method' in conn.state and method is HTTPMethod.GET:
+        method = conn.method        # case-sensitive (RFC 9110 §9.1)
+        if self._router.answers_head and '_original_method' in conn.state and method == 'GET':
             method = HEAD_OR_GET
 
         path = conn.path

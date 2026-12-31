@@ -87,6 +87,10 @@ _PATH_SAFE = "/:@!$&'()*+,;="
 # Module-level route-matching helpers (reused by Router and _RouteTrie)
 # ---------------------------------------------------------------------------
 
+def _single_slashes(path: str) -> str:
+    return re.sub('/{2,}', '/', path)
+
+
 def _route_scheme_matches(key_scheme: 'Scheme', registered_scheme) -> bool:
     if isinstance(registered_scheme, _AnyScheme):
         return True
@@ -122,7 +126,9 @@ class _RouteTrie:
 
     def insert(self, path: str, methods: tuple, scheme_key: Any, handler: Any,
                *, capture_path: bool = True) -> None:
-        segments = [s for s in path.split('/') if s]
+        segments = path.removeprefix('/').split('/')
+        if not segments[-1]:
+            segments.pop()
         node = self.root
         param_specs: list[tuple] = []
 
@@ -159,7 +165,7 @@ class _RouteTrie:
                 node = node.children[seg]
 
         node.entries.append((methods, scheme_key, handler, tuple(param_specs)))
-        if not param_specs:
+        if not param_specs and '//' not in path:
             path = '/' + '/'.join(segments)
             self._static_full[path] = node
             if segments:
@@ -1303,8 +1309,10 @@ class Router:
                     f"placeholders). Pass a compiled re.Pattern for custom "
                     f"regex routes.")
 
-            self._trie.insert(path, methods, scheme_key, value,
-                              capture_path=capture_path)
+            # '//x', as joined prefixes make it, answers as written and as '/x'.
+            for spelling in {path, _single_slashes(path)}:
+                self._trie.insert(spelling, methods, scheme_key, value,
+                                  capture_path=capture_path)
             self._string_paths.add(path)
 
         elif isinstance(path, re.Pattern):
@@ -1546,7 +1554,7 @@ class Router:
         if isinstance(path, re.Pattern):
             template, param_specs, explicit_param_specs = path.pattern, {}, frozenset()
         else:
-            template = path = re.sub('/{2,}', '/', path)       # as the trie reads it
+            template = path = _single_slashes(path)
             matches = list(self._param_pattern.finditer(path))
             param_specs = {m.group(1): (m.group(2) or 'str') for m in matches}
             explicit_param_specs = frozenset(m.group(1) for m in matches if m.group(2))

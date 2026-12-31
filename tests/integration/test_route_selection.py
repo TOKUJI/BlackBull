@@ -140,10 +140,10 @@ async def test_a_path_with_a_slash_too_many_reaches_no_route(transport):  # noqa
     got = await _asked(
         app, transport, 'GET /admin/users', 'GET //admin/users', 'GET ///admin//users/', 'GET //',
         'GET /item//x', 'GET /item/1//x', 'GET /item/1/x//', 'GET /last//',
-        'GET //joined//twice', 'GET /joined/twice', 'GET /joined/twice/', 'GET /', 'GET /item/1/x',
+        'GET //joined/twice', 'GET //joined//twice', 'GET /joined/twice', 'GET /joined/twice/', 'GET /', 'GET /item/1/x',
         'GET /item/1/x/', 'GET /last/1/')
     assert [(status, name) for status, name, _ in got] == [
-        (401, None), *8 * [(404, None)], (200, b'joined'), (200, b'joined'), (200, b'root'),
+        (401, None), *8 * [(404, None)], *3 * [(200, b'joined')], (200, b'root'),
         (200, b'item'), (200, b'item'), (200, b'last')]
 
 
