@@ -44,7 +44,8 @@ class Query:
 @dataclass(frozen=True, slots=True)
 class Form:
     """The form body, bound to the annotated dataclass.  The limits apply to a
-    multipart form: past one the request is answered ``413``."""
+    multipart form: past one the request is answered ``413``, as an urlencoded
+    form is past ``BB_FORM_MAX_FIELDS``."""
     max_parts: int = 1000
     max_field_size: int = 1 << 20
     max_file_size: int | None = None

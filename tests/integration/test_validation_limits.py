@@ -11,6 +11,8 @@ from tests.harness import served
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
+JSON = [(b'content-type', b'application/json')]
+
 
 @dataclass
 class Labels:
@@ -44,7 +46,7 @@ async def test_valid_items_do_not_copy_the_parent_key(client):
         samples = []
         for _ in range(3):
             start = time.perf_counter()
-            reply = await client.request('POST', '/labels', body=payload)
+            reply = await client.request('POST', '/labels', headers=JSON, body=payload)
             samples.append(time.perf_counter() - start)
             assert (reply.status, reply.body) == (200, b'16001')
         return min(samples)
@@ -57,7 +59,7 @@ async def test_valid_items_do_not_copy_the_parent_key(client):
 
 async def test_validation_limits(client):
     async def post(key, items):
-        return await client.request('POST', '/labels', body=json.dumps(
+        return await client.request('POST', '/labels', headers=JSON, body=json.dumps(
             {'labels': {key: items}}).encode())
 
     exact = await post('a', [1] * 100)
@@ -65,7 +67,7 @@ async def test_validation_limits(client):
     assert json.loads(exact.body)['errors'] == {
         f'labels.a.{i}': 'must be a string' for i in range(100)}
 
-    unknown = await client.request('POST', '/labels', body=json.dumps(
+    unknown = await client.request('POST', '/labels', headers=JSON, body=json.dumps(
         {'labels': {}, '😀' * 6000: 1}).encode())
     assert unknown.status == 422
     assert json.loads(unknown.body)['errors'] == {'': 'additional errors omitted'}
@@ -78,5 +80,5 @@ async def test_validation_limits(client):
 
 
 async def test_rejected_union_branch_does_not_consume_the_error_budget(client):
-    reply = await client.request('POST', '/choice', body=json.dumps({'items': [1] * 200}).encode())
+    reply = await client.request('POST', '/choice', headers=JSON, body=json.dumps({'items': [1] * 200}).encode())
     assert (reply.status, reply.body) == (200, b'200')

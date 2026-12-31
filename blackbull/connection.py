@@ -5,9 +5,12 @@ in _CONNECTION_FIELDS; state and extensions remain shared after conversion.
 """
 import builtins
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any, AsyncIterator, Callable, NamedTuple, TypeVar, overload
 from urllib.parse import parse_qsl
 
+from .env import get_settings
+from .errors import HTTPException
 from .headers import Headers
 from .validation import _bind_model
 from .native import NativeResponse, NativeWSMessage, raw_receive
@@ -526,7 +529,8 @@ class Connection(_Hosted):
         Reads the body through [`body`][], so a later [`json`][] /
         [`text`][] call reuses the cached bytes.  On a non-form
         ``Content-Type`` (or no body) it returns ``{}`` rather than raising,
-        and does not touch the body.  For multipart uploads declare a
+        and does not touch the body.  A form of more than ``BB_FORM_MAX_FIELDS``
+        fields is answered ``413``.  For multipart uploads declare a
         ``Form()`` dataclass with [`UploadFile`][blackbull.UploadFile] fields.
         """
         if self._form is None:
@@ -540,5 +544,9 @@ class Connection(_Hosted):
 
     async def _urlencoded_form(self) -> dict[str, str]:
         if self._form is None:
-            self._form = dict(_parse_qsl(await self.body()))
+            body = await self.body()
+            limit = get_settings().form_max_fields
+            if limit and body.count(b'&') >= limit:
+                raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f'more than {limit} form fields')
+            self._form = dict(_parse_qsl(body))
         return self._form

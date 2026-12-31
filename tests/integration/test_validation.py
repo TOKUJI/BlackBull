@@ -212,6 +212,9 @@ def make_app():
     return app
 
 
+JSON = {"content-type": "application/json"}
+
+
 @pytest_asyncio.fixture(params=[False, True], ids=["h1", "h2"])
 async def client(request):
     async with served(make_app(), tls=True) as server, httpx.AsyncClient(
@@ -228,20 +231,20 @@ async def errors(response):
 
 @pytest.mark.asyncio
 async def test_json_too_deep_to_decode_is_malformed(client, too_deep_json):
-    assert (await client.post("/orders", content=too_deep_json)).status_code == 400
-    r = await client.post("/json", content=too_deep_json)
+    assert (await client.post("/orders", content=too_deep_json, headers=JSON)).status_code == 400
+    r = await client.post("/json", content=too_deep_json, headers=JSON)
     assert r.status_code == 200 and r.json() == {"invalid": True}
 
 
 @pytest.mark.asyncio
 async def test_a_self_nesting_model_binds_up_to_128_levels(client):
-    r = await client.post("/nodes", content=_chain(128))
+    r = await client.post("/nodes", content=_chain(128), headers=JSON)
     assert r.status_code == 200 and r.json() == {"depth": 128}
     # 600 levels decode on every supported Python but overflow unchecked binding.
     for levels in (129, 600):
-        assert await errors(await client.post("/nodes", content=_chain(levels))) == {
+        assert await errors(await client.post("/nodes", content=_chain(levels), headers=JSON)) == {
             "": "nested more than 128 levels"}
-    assert await errors(await client.post("/trees", content=b'{"root": ' + _chain(600) + b"}")) == {
+    assert await errors(await client.post("/trees", content=b'{"root": ' + _chain(600) + b"}", headers=JSON)) == {
         "": "nested more than 128 levels"}
 
 
@@ -251,8 +254,8 @@ async def test_the_nesting_limit_is_configurable(client, monkeypatch, limit):
     monkeypatch.setenv("BB_JSON_MAX_NESTING", str(limit))
     reset_settings_cache()
     try:
-        assert (await client.post("/nodes", content=_chain(limit))).json() == {"depth": limit}
-        assert await errors(await client.post("/nodes", content=_chain(limit + 1))) == {
+        assert (await client.post("/nodes", content=_chain(limit), headers=JSON)).json() == {"depth": limit}
+        assert await errors(await client.post("/nodes", content=_chain(limit + 1), headers=JSON)) == {
             "": f"nested more than {limit} levels"}
     finally:
         monkeypatch.delenv("BB_JSON_MAX_NESTING")
@@ -265,7 +268,7 @@ async def test_nesting_counts_containers_not_brackets_in_strings(client):
     assert await errors(await client.post("/nodes", json=shallow)) == {"label": "unknown field"}
     deep = '{"value":' + '[' * 128 + '0' + ']' * 128 + '}'
     for encoding in ("utf-8", "utf-16", "utf-32"):
-        assert await errors(await client.post("/nodes", content=deep.encode(encoding))) == {
+        assert await errors(await client.post("/nodes", content=deep.encode(encoding), headers=JSON)) == {
             "": "nested more than 128 levels"}
 
 
@@ -274,13 +277,13 @@ async def test_nesting_counts_containers_not_brackets_in_strings(client):
 async def test_a_union_of_self_nesting_models_binds_in_time_linear_in_the_body(client):
     kinds = ["P", "Q"] * 50
     valid = "".join(f'{{"{k.lower()}": 1, "c": ' for k in kinds) + "null" + "}" * len(kinds)
-    assert (await client.post("/branches", content=valid)).json() == {"kinds": kinds}
+    assert (await client.post("/branches", content=valid, headers=JSON)).json() == {"kinds": kinds}
     # Every level fits both branches until the last, which fits neither; without
     # reuse, each level would bind the rest of the body once per branch.
     invalid = '{"p": 1, "c": ' * 100 + '{"r": 1}' + "}" * 100
-    assert await errors(await client.post("/branches", content=invalid)) == {"c": "matches no allowed type"}
+    assert await errors(await client.post("/branches", content=invalid, headers=JSON)) == {"c": "matches no allowed type"}
     invalid = '{"c": {"back": ' * 60 + '{"r": 1}' + "}}" * 60
-    assert await errors(await client.post("/unresolved", content=invalid)) == {"c": "matches no allowed type"}
+    assert await errors(await client.post("/unresolved", content=invalid, headers=JSON)) == {"c": "matches no allowed type"}
 
 
 @pytest.mark.asyncio
@@ -295,7 +298,7 @@ async def test_a_self_nesting_model_resolved_after_registration_is_limited(monke
     async with served(app, tls=True) as server, httpx.AsyncClient(
             base_url=f"https://127.0.0.1:{server.server.port}", verify=False) as c:
         inner = b'{"child": ' * 600 + b"null" + b"}" * 600
-        assert await errors(await c.post("/holders", content=b'{"inner": ' + inner + b"}")) == {
+        assert await errors(await c.post("/holders", content=b'{"inner": ' + inner + b"}", headers=JSON)) == {
             "": "nested more than 128 levels"}
 
 
@@ -379,7 +382,7 @@ async def test_malformed_json_stays_400(client):
     r = await client.post("/signup", content=b"{not json", headers={"content-type": "application/json"})
     assert r.status_code == 400
     huge = b'{"name": "a", "age": ' + b"1" * 5000 + b"}"
-    assert (await client.post("/signup", content=huge)).status_code == 400
+    assert (await client.post("/signup", content=huge, headers=JSON)).status_code == 400
 
 
 @pytest.mark.asyncio
