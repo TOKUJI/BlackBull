@@ -10,13 +10,11 @@ from unittest.mock import call
 import pytest
 
 from tests.harness import fed, feed
-from tests.unit.client.test_websocket_errors import _session
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from blackbull.server.sender import WebSocketSender, AsyncioWriter
 from blackbull.server.recipient import WebSocketRecipient, ProtocolError
-from blackbull.websocket import WebSocketDisconnect
 from blackbull.server.ws_codec import (
     encode_frame, encode_frame_header, read_extended_length, read_frame, read_payload,
     FramePayloadTooLarge, InvalidFrameLength, WSOpcode)
@@ -1376,17 +1374,3 @@ class TestReceivePastTerminalConsistency:
                 seq.append(await asyncio.wait_for(wrapper.receive(), timeout=2.0))
             sequences.append(seq)
         assert sequences[0] == sequences[1]
-
-
-class TestWebSocketRecipientUnsupportedOpcode:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize('transport', ['h1', 'h2'])
-    async def test_unknown_opcode_sends_close_and_disconnects(self, transport):
-        """RFC 6455 §5.2: unknown opcode must send CLOSE(1002) and return disconnect."""
-        replies = bytearray()
-        async with _session(transport, b'\x83\x02ab', replies) as session:
-            with pytest.raises(WebSocketDisconnect) as end:
-                await session.receive()
-            assert end.value.code == 1002
-        assert replies[:2] == b'\x88\x82' and len(replies) == 8       # one, masked (§5.1)
-        assert bytes(a ^ b for a, b in zip(replies[6:], replies[2:4])) == (1002).to_bytes(2, 'big')

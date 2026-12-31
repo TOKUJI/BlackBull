@@ -412,8 +412,7 @@ async def test_a_refused_close_code_leaves_the_session_to_be_closed(transport):
     async with _session(transport, b'', replies) as session:
         with pytest.raises(ValueError):
             await session.close(code=65536)
-    assert replies[:2] == b'\x88\x82' and len(replies) == 8       # one masked CLOSE
-    assert bytes(a ^ b for a, b in zip(replies[6:], replies[2:4])) == b'\x03\xe8'
+    assert _control_replies(replies) == [(8, b'\x03\xe8')]
 
 
 @pytest.mark.asyncio
@@ -589,3 +588,15 @@ async def test_send_only_session_answers_ping_and_stops_on_close(transport):
         with pytest.raises(RuntimeError, match='closed'):
             await session.send_text('late')
     assert _control_replies(replies) == [(10, b'p'), (8, b'\x03\xe8')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transport', ['h1', 'h2'])
+async def test_unknown_opcode_sends_close_and_disconnects(transport):
+    """RFC 6455 §5.2: unknown opcode must send CLOSE(1002) and return disconnect."""
+    replies = bytearray()
+    async with _session(transport, b'\x83\x02ab', replies) as session:
+        with pytest.raises(WebSocketDisconnect) as end:
+            await session.receive()
+        assert end.value.code == 1002
+    assert _control_replies(replies) == [(8, b'\x03\xea')]
