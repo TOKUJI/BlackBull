@@ -1503,10 +1503,13 @@ class WebSocketRecipient(OneReader, BaseRecipient):
     async def _finish(self, item, answer: int | None = None) -> None:
         """The read side is done, and *item* is the last the app gets: at once,
         for the CLOSE *answer* may wait behind what the peer does not take."""
-        if self._ending is None:
-            self._ending = create_eager_task(self._end_connection(answer))
+        ending = self._ending
+        if ending is None:
+            ending = self._ending = create_eager_task(self._end_connection(answer))
         await self._emit_disconnected(self.terminal_code)
         await self._emit(item)
+        if not ending.done():
+            await asyncio.sleep(0)      # it has not begun yet where tasks are not eager
 
     async def _end_connection(self, answer: int | None = None) -> None:
         if answer is not None:
