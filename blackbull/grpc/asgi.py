@@ -166,10 +166,10 @@ class GrpcContext:
     def metadata(self, name: bytes, default: bytes = b'') -> bytes:
         """Return the first request field named *name* (any case), or *default*;
         the octets of a ``-bin`` one, as [`invocation_metadata`][] does."""
-        value = self.conn.headers.get(name, None)
-        if value is None:
-            return default
-        return _decode_binary(value)[0] if name[-4:].lower() == b'-bin' else value
+        if name[-4:].lower() != b'-bin':
+            return self.conn.headers.get(name, default)
+        sent = self.conn.headers.getlist(name)
+        return _decode_binary(sent[0][1])[0] if sent else default
 
     def invocation_metadata(self) -> list[tuple[bytes, bytes]]:
         """Return the request fields as ``(name, value)`` pairs with lowercase

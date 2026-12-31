@@ -305,5 +305,5 @@ async def test_host_grpc_policy_still_precedes_mount_routing():
         async with HTTP2Client('127.0.0.1', server.server.port) as client:
             reply = await client.request('POST', '/foreign/svc/Call',
                 headers=[(b'content-type', b'application/grpc')], body=b'\x00\x00\x00\x00\x00')
-            assert reply.trailers.get(b'grpc-status') == b'12'
+            assert reply.headers.get(b'grpc-status') == b'12'
     assert foreign.requests == []

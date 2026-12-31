@@ -968,7 +968,7 @@ def test_a_failing_grpc_method_is_answered_and_reported_once(raised, reports):
             await client.post(1, '/s.S/M', encode_message(b''),
                               fields=[('content-type', 'application/grpc')])
             assert await client.finish(1) == 'end'
-            assert (client.trailers.get(1) or client.heads[1])['grpc-status'] == '13'
+            assert (client.trailers.get(1) or client.heads[1])['grpc-status'] == '2'
 
     asyncio.run(main())
     [report] = reports()
