@@ -913,9 +913,10 @@ def _body_reader(entry, fn_name):
         return read_multipart
     if kind is _DATACLASS or _is_body_dataclass_annotation(model):
         async def read_json(conn):
-            sent = media_type(conn.headers.get(b'content-type', b''))
             # A page of another site can send any other type unasked, with cookies.
-            if sent != b'application/json' and not sent.endswith(b'+json'):
+            sent = conn.headers.get(b'content-type', b'')
+            if (sent != b'application/json' and (sent := media_type(sent)) != b'application/json'
+                    and not sent.endswith(b'+json')):
                 raise HTTPException(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, 'expected an application/json body')
             return _decode_json_body(model, await conn.body(), fn_name)
         return read_json
