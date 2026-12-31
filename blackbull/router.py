@@ -215,7 +215,7 @@ class _RouteTrie:
                         if stack is None:
                             stack = []
                         stack.append((wc, n, caps + ('/'.join(segments[idx:]),)))
-                    if pc is not None:
+                    if pc is not None and seg:
                         if stack is None:
                             stack = []
                         stack.append((pc, idx + 1, caps + (seg,)))
@@ -1213,7 +1213,7 @@ class Router:
         self._trie = _RouteTrie()
         self._string_paths: set[str] = set()  # answers __contains__ / __repr__
         self._raw_regex: dict = {}
-        self._regex_heads: dict = {}    # (pattern, scheme) → its first HEAD handler
+        self._regex_heads: dict = {}    # (pattern, scheme) → its first key with HEAD
         # (path, method, scheme) → resolved handler, cleared on registration.
         self._cache: _LookupCache = _LookupCache(cache_max)
         # Empty by default (falsy) so the common return paths never consult it,
@@ -1318,7 +1318,7 @@ class Router:
         elif isinstance(path, re.Pattern):
             self._raw_regex[(path, methods, scheme_key)] = value
             if 'HEAD' in methods:
-                self._regex_heads.setdefault((path, scheme_key), value)
+                self._regex_heads.setdefault((path, scheme_key), (path, methods, scheme_key))
 
         else:
             logger.error(f"Unexpected type for path: {key!r}")
@@ -1382,7 +1382,7 @@ class Router:
             allowed_methods.update(ms)
             if self._method_matches(key_method, ms) or head and ('GET' in ms or 'HEAD' in ms):
                 if head:
-                    fn = self._regex_heads.get((pattern, ss), fn)
+                    fn = self._raw_regex.get(self._regex_heads.get((pattern, ss)), fn)
                 logger.debug("raw-regex hit: pattern=%r fn=%r", pattern, fn)
                 if gdict := m.groupdict():
                     return _with_path_params(fn, gdict)
@@ -1599,7 +1599,9 @@ class Router:
             # A client resolves dot segments before it sends the path.
             if not text or '/' in text and spec != 'path' or not {'.', '..'}.isdisjoint(text.split('/')):
                 raise ValueError(f"url_path_for({name!r}): {param}={text!r} does not fit the route")
-            path += text + literal
+            path += text
+            if spec != 'path':      # the wildcard would take a slash behind it, too
+                path += literal
         if path.startswith('//'):
             raise ValueError(f"url_path_for({name!r}): {path!r} would name another host")
         return quote(path, safe=_PATH_SAFE)

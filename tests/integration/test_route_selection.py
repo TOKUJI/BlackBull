@@ -66,6 +66,13 @@ async def test_head_reaches_the_handler_registered_for_it(transport, lane):  # n
         (405, b'HEAD'), (405, b'POST')]
 
 
+async def test_a_regex_route_registered_again_is_replaced_for_head_too(transport):  # noqa: F811
+    app = BlackBull()
+    for name in ('old', 'new'):
+        _named(app, name, re.compile('^/re$'), 'GET', 'HEAD')
+    assert [a[:2] for a in await _asked(app, transport, 'GET /re', 'HEAD /re')] == 2 * [(200, b'new')]
+
+
 async def test_head_does_not_leave_a_get_route_for_a_wider_one(transport, lane, tmp_path):  # noqa: F811
     app = BlackBull()
     app.static('/', tmp_path)
@@ -137,13 +144,14 @@ async def test_a_path_with_a_slash_too_many_reaches_no_route(transport):  # noqa
     _named(app, 'item', '/item/{id}/x', 'GET')
     _named(app, 'last', '/last/{id}', 'GET')
     _named(app, 'joined', '//joined//twice/', 'GET')
+    _named(app, 'under', '/{x}/under', 'GET')
     got = await _asked(
         app, transport, 'GET /admin/users', 'GET //admin/users', 'GET ///admin//users/', 'GET //',
-        'GET /item//x', 'GET /item/1//x', 'GET /item/1/x//', 'GET /last//',
+        'GET /item//x', 'GET /item/1//x', 'GET /item/1/x//', 'GET /last//', 'GET //under',
         'GET //joined/twice', 'GET //joined//twice', 'GET /joined/twice', 'GET /joined/twice/', 'GET /', 'GET /item/1/x',
         'GET /item/1/x/', 'GET /last/1/')
     assert [(status, name) for status, name, _ in got] == [
-        (401, None), *8 * [(404, None)], *3 * [(200, b'joined')], (200, b'root'),
+        (401, None), *9 * [(404, None)], *3 * [(200, b'joined')], (200, b'root'),
         (200, b'item'), (200, b'item'), (200, b'last')]
 
 
@@ -171,8 +179,12 @@ async def test_url_path_for_leads_back_to_the_route_with_the_same_value(transpor
     async def rest(v):
         return 'all ' + repr(v)
 
+    @app.route(path='/slash/{v:path}/', name='slash')
+    async def slash(v):
+        return 'slash ' + repr(v)
+
     values = [('one', v) for v in ('a b', '?x#y%2F', "é+@:;='&", '😀')]
-    values += [('all', v) for v in ('a/b c', '/a//b/', 'a?b/#')]
+    values += [(name, v) for name in ('all', 'slash') for v in ('a/b c', '/a//b/', 'a?b/#')]
     got = await _asked(app, transport, *('GET ' + app.url_path_for(name, v=v) for name, v in values))
     assert [(status, body.decode()) for status, _, body in got] == [
         (200, f'{name} {v!r}') for name, v in values]
