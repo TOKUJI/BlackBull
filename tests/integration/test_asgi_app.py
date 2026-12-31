@@ -1,5 +1,6 @@
 """A foreign ASGI 3.0 application on BlackBull's server, through ASGIApp (BLA-673)."""
 import asyncio
+import gc
 import logging
 import ssl
 from http import HTTPStatus
@@ -574,3 +575,61 @@ async def test_lifespan_false_never_runs_the_foreign_lifespan():
 async def test_an_asgi_host_cannot_drive_the_adapter():
     with pytest.raises(TypeError, match='native'):
         await ASGIApp(_ok)({'type': 'http'}, None, None)
+
+
+@pytest.mark.parametrize('http2', [False, True])
+async def test_the_scope_claims_the_asgi_version_whose_behaviour_it_has(monkeypatch, http2):
+    monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    reset_settings_cache()
+    seen = {}
+
+    async def app(scope, receive, send):
+        if scope['type'] == 'lifespan':
+            return
+        seen[scope['type']] = scope['asgi']
+        await receive()
+        if scope['type'] == 'websocket':
+            return await send({'type': 'websocket.accept'})
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b''})
+
+    async with served(ASGIApp(app)) as server:
+        await server.websocket(http2=http2)
+        wire = await server.wire()
+        await wire.send(b'GET / HTTP/1.1\r\nhost: a\r\n\r\n')
+        assert (await wire.response()).status == 200
+    reset_settings_cache()
+    assert seen == {'http': {'version': '3.0', 'spec_version': '2.4'},
+                    'websocket': {'version': '3.0', 'spec_version': '2.2'}}
+
+
+async def test_a_stream_that_only_sends_is_finalized_once_the_client_left():
+    """As frameworks write one for ASGI 2.4: with no ``receive`` beside it."""
+    finalized = asyncio.Event()
+
+    async def body():
+        try:
+            while True:
+                yield b'tick'
+                await asyncio.sleep(0.02)
+        finally:
+            finalized.set()
+
+    async def app(scope, receive, send):
+        if scope['type'] == 'lifespan':
+            return
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        async for chunk in body():
+            await send({'type': 'http.response.body', 'body': chunk, 'more_body': True})
+
+    gc.disable()
+    try:
+        async with served(ASGIApp(app)) as server:
+            wire = await server.wire()
+            await wire.send(b'GET / HTTP/1.1\r\nhost: a\r\n\r\n')
+            await wire.recv_until(b'tick')
+            await wire.aclose()
+            async with asyncio.timeout(2):
+                await finalized.wait()
+    finally:
+        gc.enable()

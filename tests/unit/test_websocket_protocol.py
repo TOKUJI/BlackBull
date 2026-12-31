@@ -6,15 +6,15 @@ byte buffers — no sockets, no actor loop.
 """
 import asyncio
 import struct
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import call
 import pytest
 
 from tests.harness import fed, feed
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from blackbull.server.sender import WebSocketSender, AsyncioWriter, AbstractWriter
-from blackbull.server.recipient import (WebSocketRecipient, AbstractReader, ProtocolError)
+from blackbull.server.sender import WebSocketSender, AsyncioWriter
+from blackbull.server.recipient import WebSocketRecipient, ProtocolError
 from blackbull.server.ws_codec import (
     encode_frame, encode_frame_header, read_extended_length, read_frame, read_payload,
     FramePayloadTooLarge, InvalidFrameLength, WSOpcode)
@@ -430,7 +430,7 @@ class TestPingPong:
         """
         ping_payload = b'\x01\x02\x03\x04'
         frames = (_make_client_frame(ping_payload, opcode=0x9)
-                  + _make_client_frame(b'', opcode=0x8))  # close to end loop
+                  + _make_client_frame(b'\x03\xe8', opcode=0x8))  # close to end loop
         handler = self._make_handler(frames)
         await handler.receive()       # connect
         await handler.receive()       # ping → pong, then close → disconnect
@@ -1345,7 +1345,7 @@ class TestReceivePastTerminalConsistency:
     async def test_post_terminal_receive_answers_disconnect(self, depth):
         """One message + a clean CLOSE; the receive after the terminal returns
         a disconnect with the same code — it must never block."""
-        raw = _make_client_frame(b'hello') + _make_client_frame(b'', opcode=0x8)
+        raw = _make_client_frame(b'hello') + _make_client_frame(b'\x03\xe8', opcode=0x8)
         wrapper = _RecipientWrapper(raw, ws_queue_depth=depth)
 
         seq = []
@@ -1365,7 +1365,7 @@ class TestReceivePastTerminalConsistency:
     async def test_both_modes_identical_sequence_past_terminal(self):
         """The two modes must produce identical event sequences including the
         post-terminal receive — consistency between modes is the contract."""
-        raw = _make_client_frame(b'hello') + _make_client_frame(b'', opcode=0x8)
+        raw = _make_client_frame(b'hello') + _make_client_frame(b'\x03\xe8', opcode=0x8)
         sequences = []
         for depth in (0, 8):
             wrapper = _RecipientWrapper(raw, ws_queue_depth=depth)
@@ -1374,40 +1374,3 @@ class TestReceivePastTerminalConsistency:
                 seq.append(await asyncio.wait_for(wrapper.receive(), timeout=2.0))
             sequences.append(seq)
         assert sequences[0] == sequences[1]
-
-
-class TestWebSocketRecipientUnsupportedOpcode:
-    @pytest.mark.asyncio
-    async def test_unknown_opcode_sends_close_and_disconnects(self):
-        """RFC 6455 §5.2: unknown opcode must send CLOSE(1002) and return disconnect."""
-        from blackbull.server.recipient import WebSocketRecipient
-        from blackbull.server.ws_codec import WSFrameHeader
-
-        fake_header = WSFrameHeader(fin=True, rsv1=False, rsv2=False, rsv3=False,
-                                    opcode=0x03, masked=False, length=2)
-
-        writer = MagicMock(spec_set=AbstractWriter)
-        writer.write = AsyncMock()
-
-        r = WebSocketRecipient(MagicMock(spec=AbstractReader), writer, require_masked=False)
-        r._connect_sent = True
-
-        eof = asyncio.IncompleteReadError(b'', 2)
-        with patch('blackbull.server.recipient.read_frame_header',
-                   AsyncMock(side_effect=[fake_header, eof])):
-            with patch('blackbull.server.recipient.read_payload',
-                       AsyncMock(return_value=b'\x00\x00')):
-                event = await r()
-
-        assert event['type'] == 'websocket.disconnect'
-        assert event['code'] == 1002
-        # RFC 6455 §5.1 — this is the client end of the connection
-        # (require_masked=False says only the *peer* may skip masking), so its
-        # CLOSE frame must carry a mask.
-        writer.write.assert_called_once()
-        frame = writer.write.call_args.args[0]
-        assert frame[0] == 0x88                     # FIN | CLOSE
-        assert frame[1] & 0x80, 'a client MUST mask every frame it sends'
-        key, payload = frame[2:6], frame[6:]
-        assert bytes(b ^ key[i % 4] for i, b in enumerate(payload)) == \
-            (1002).to_bytes(2, 'big')

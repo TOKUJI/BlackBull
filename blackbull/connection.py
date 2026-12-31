@@ -42,7 +42,10 @@ def mark_disconnected(target) -> None:
 # Compatibility scope key for reusing the actor-owned Connection.
 CONNECTION_STASH_KEY = '_connection'
 
-_ASGI_INFO = {'version': '3.0', 'spec_version': '2.2'}
+#: By scope type.  From 2.4 on, an HTTP app may rely on ``send`` to raise once
+#: the client has left, and not listen for ``http.disconnect``.
+_ASGI_INFO = {'http': {'version': '3.0', 'spec_version': '2.4'},
+              'websocket': {'version': '3.0', 'spec_version': '2.2'}}
 
 
 # Field registry shared by native/ASGI conversions.
@@ -188,8 +191,15 @@ def bind_receive_channel(target, receive) -> None:
 # The Connection object
 # ---------------------------------------------------------------------------
 
+class _Hosted:
+    """The ``asgi`` of an external server, whose promises replace BlackBull's own.
+    Unset, at no cost, on a request of BlackBull's server."""
+
+    __slots__ = ('_asgi',)
+
+
 @dataclass(slots=True)
-class Connection:
+class Connection(_Hosted):
     """One HTTP (or WebSocket) request — the single internal representation.
 
     Its creator builds it to the request contract: header names are lowercase
@@ -309,7 +319,7 @@ class Connection:
         that ``state`` and ``extensions`` are shared by reference so a
         buffering middleware's writes reach the handler.
         """
-        scope: dict = {'asgi': _ASGI_INFO.copy()}
+        scope: dict = {'asgi': self._asgi_info()}
         for spec in _SCOPE_FIELDS:
             scope[spec.scope_key] = spec.to_scope(getattr(self, spec.attr))
         return scope
@@ -345,7 +355,11 @@ class Connection:
             kwargs['raw_path'] = kwargs.get('path', '').encode('utf-8')
         conn = cls(**kwargs)
         conn._receive = raw_receive(receive)
+        conn._asgi = scope.get('asgi')
         return conn
+
+    def _asgi_info(self) -> dict:
+        return (getattr(self, '_asgi', None) or _ASGI_INFO[self.type]).copy()
 
     def to_asgi_scope(self, *, force_asgi: bool = False) -> dict:
         """Build the compatibility scope with its native Connection stashed.
@@ -381,7 +395,7 @@ class Connection:
         client = self.client
         server = self.server
         scope = {
-            'asgi': _ASGI_INFO.copy(),
+            'asgi': self._asgi_info(),
             'type': self.type,
             'http_version': self.http_version,
             'method': self.method,

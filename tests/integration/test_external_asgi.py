@@ -58,3 +58,19 @@ async def test_nested_mount_preserves_host_path(root):
     async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
         response = await client.get('/api/child/item')
     assert response.text == '/api/child /api/child/item'
+
+
+async def test_a_mounted_app_sees_what_the_server_outside_promises():
+    seen = []
+
+    async def child(scope, receive, send):
+        seen.append(scope['asgi'])
+        await send({'type': 'http.response.start', 'status': 200})
+        await send({'type': 'http.response.body'})
+
+    app = BlackBull(asgi=True)
+    app.mount('/child', ASGIApp(child, mounted=True))
+    for host in (child, app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url='http://test') as client:
+            assert (await client.get('/child')).status_code == 200
+    assert seen[0] == seen[1] and seen[0].get('spec_version') != '2.4'

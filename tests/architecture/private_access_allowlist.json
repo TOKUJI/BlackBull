@@ -40,7 +40,7 @@
  "conformance/http2/test_native_response.py": 14,
  "conformance/http2/test_outbound_field_blocks.py": 4,
  "conformance/http2/test_request_target_routing.py": 1,
- "conformance/http2/test_rfc8441.py": 7,
+ "conformance/http2/test_rfc8441.py": 2,
  "conformance/http2/test_rfc9113_authority.py": 3,
  "conformance/http2/test_rfc9113_gaps.py": 4,
  "conformance/http2/test_server_response.py": 10,
@@ -180,7 +180,7 @@
  "unit/test_websocket_actor_lifecycle.py": 11,
  "unit/test_websocket_injection.py": 3,
  "unit/test_websocket_object.py": 6,
- "unit/test_websocket_protocol.py": 10,
+ "unit/test_websocket_protocol.py": 9,
  "unit/test_write_many_gate.py": 13,
  "unit/test_ws_native_receive_channel.py": 6
 }

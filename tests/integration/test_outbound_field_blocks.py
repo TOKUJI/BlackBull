@@ -36,6 +36,7 @@ async def _field_section(reader, opening, limit):
 async def test_live_server_fragments_field_sections(monkeypatch, force_asgi, kind):
     monkeypatch.setenv('BB_FORCE_ASGI_SCOPE', '1' if force_asgi else '0')
     monkeypatch.setenv('BB_H2_ENABLE_WEBSOCKET', '1')
+    monkeypatch.setenv('BB_WS_CLOSE_TIMEOUT', '0')  # this client answers no CLOSE
     app = BlackBull()
 
     @app.route(path='/')

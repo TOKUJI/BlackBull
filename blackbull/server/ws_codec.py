@@ -9,6 +9,10 @@ from enum import IntEnum
 from typing import NamedTuple
 
 
+#: RFC 6455 §5.5.
+MAX_CONTROL_PAYLOAD = 125
+
+
 class WSOpcode(IntEnum):
     """WebSocket frame opcodes (RFC 6455 §5.2).
 
@@ -39,6 +43,55 @@ class WSFrameBits(IntEnum):
     OPCODE_MASK = 0x0F  # opcode bits in byte 0
     MASK_BIT    = 0x80  # mask bit in byte 1
     LENGTH_MASK = 0x7F  # payload length bits in byte 1
+
+
+def _is_valid_close_code(code: int) -> bool:
+    """RFC 6455 §7.4 — which close codes may appear on the wire.
+
+    Allowed: 1000–1011 (defined), 3000–4999 (registered + private use).
+    Disallowed even though numerically in 1000-range: 1004 (reserved),
+    1005 (no status), 1006 (abnormal — TCP-only marker), 1015 (TLS-only
+    marker).  1012-1014 are defined but accepting them is fine.
+    """
+    if code in (1004, 1005, 1006, 1015):
+        return False
+    if 1000 <= code <= 1015:
+        return True
+    if 3000 <= code <= 4999:
+        return True
+    return False
+
+
+def close_payload(code: int | None, reason: str | None = None) -> bytes:
+    """What a CLOSE frame carries; ``None`` is no code.
+
+    Raises ``ValueError`` for a code that RFC 6455 §7.4 keeps off the wire, and
+    for a reason that does not fit a control frame.
+    """
+    if code is None:
+        return b''
+    if not isinstance(code, int):
+        raise TypeError(f'a close code is an int, not {type(code).__name__}')
+    if not _is_valid_close_code(code):
+        raise ValueError(f'close code {code} must not be sent (RFC 6455 section 7.4)')
+    payload = code.to_bytes(2, 'big') + (reason or '').encode()
+    if len(payload) > MAX_CONTROL_PAYLOAD:
+        raise ValueError('a close reason holds at most 123 octets of UTF-8')
+    return payload
+
+
+def parse_close(payload: bytes) -> tuple[int, str | None] | None:
+    """The code and reason of a CLOSE, 1005 for one without a code; ``None``
+    for a payload that RFC 6455 §5.5.1 does not allow."""
+    if not payload:
+        return 1005, None
+    code = int.from_bytes(payload[:2], 'big')
+    if len(payload) == 1 or not _is_valid_close_code(code):
+        return None
+    try:
+        return code, payload[2:].decode() or None
+    except UnicodeDecodeError:
+        return None
 
 
 class WSFrameHeader(NamedTuple):

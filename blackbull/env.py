@@ -378,6 +378,9 @@ class Settings:
     ws_pong_timeout: float = setting(
         'BB_WS_PONG_TIMEOUT', 30.0, minimum=0, section=_section,
         doc='Seconds to wait for any inbound frame after a liveness PING, then close with 1001. Applies only with a non-zero `BB_WS_IDLE_TIMEOUT`.')
+    ws_close_timeout: float = setting(
+        'BB_WS_CLOSE_TIMEOUT', 10.0, minimum=0, section=_section,
+        doc='Seconds a server waits for the client to answer its CLOSE before it closes the connection. `0` does not wait, and a client that has not read everything yet can then lose the last messages.')
     h2_enable_websocket: bool = setting(
         'BB_H2_ENABLE_WEBSOCKET', False, config=('server', 'h2_enable_websocket'), section=_section,
         doc='Advertise ENABLE_CONNECT_PROTOCOL=1 for RFC 8441 WebSocket. Review `BB_MAX_CONNECTIONS` and `BB_H2_WS_MAX_STREAMS_PER_CONNECTION` before exposing this path. A proxy forwarding HTTP/1.1 does not provide Extended CONNECT.')

@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from hashlib import sha1
 from pathlib import Path
 import ssl
-import struct
 
 from hpack import Encoder
 import pytest
@@ -408,19 +407,12 @@ async def test_cancelled_reader_join_is_resumed_after_transport_cleanup(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['h1', 'h2'])
-async def test_invalid_close_code_still_releases_reader(monkeypatch, transport):
-    cleaned = asyncio.Event()
-    original = recipient.WebSocketRecipient.shutdown
-
-    async def shutdown(self):
-        await original(self)
-        cleaned.set()
-
-    monkeypatch.setattr(recipient.WebSocketRecipient, 'shutdown', shutdown)
-    async with _session(transport, b'') as session:
-        with pytest.raises((OverflowError, ValueError, struct.error)):
+async def test_a_refused_close_code_leaves_the_session_to_be_closed(transport):
+    replies = bytearray()
+    async with _session(transport, b'', replies) as session:
+        with pytest.raises(ValueError):
             await session.close(code=65536)
-        assert cleaned.is_set()
+    assert _control_replies(replies) == [(8, b'\x03\xe8')]
 
 
 @pytest.mark.asyncio
@@ -596,3 +588,15 @@ async def test_send_only_session_answers_ping_and_stops_on_close(transport):
         with pytest.raises(RuntimeError, match='closed'):
             await session.send_text('late')
     assert _control_replies(replies) == [(10, b'p'), (8, b'\x03\xe8')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transport', ['h1', 'h2'])
+async def test_unknown_opcode_sends_close_and_disconnects(transport):
+    """RFC 6455 §5.2: unknown opcode must send CLOSE(1002) and return disconnect."""
+    replies = bytearray()
+    async with _session(transport, b'\x83\x02ab', replies) as session:
+        with pytest.raises(WebSocketDisconnect) as end:
+            await session.receive()
+        assert end.value.code == 1002
+    assert _control_replies(replies) == [(8, b'\x03\xea')]

@@ -201,7 +201,7 @@ not carry, such as `status` and `duration_ms`).
 | `error` | The application failed; see [below](#error-the-application-failed) | `conn`, `exception` | Observation only |
 | `websocket_message` | WebSocket message fully received and reassembled, before the handler reads it | `conn`, `text`, `bytes` | Observation only |
 | `websocket_connected` | `websocket.accept` sent | `conn`, `connection_id`, `path`, `client_ip`, `subprotocol` | Observation only |
-| `websocket_disconnected` | WebSocket connection closed | `conn`, `connection_id`, `client_ip`, `path`, `code` | Observation only |
+| `websocket_disconnected` | WebSocket connection closed | `conn`, `connection_id`, `client_ip`, `path`, `code`, `reason` | Observation only |
 
 Request flow:
 
@@ -364,7 +364,9 @@ event fires, so interceptors cannot suppress delivery — use
 `websocket_connected` fires once per connection, immediately after
 the server sends the `websocket.accept` event.
 `websocket_disconnected` fires when the server detects the close,
-whether the client or the handler closed it.
+whether the client or the handler closed it. `code` is the client's
+close code, else the one the server sent, else 1006; `reason` is the
+client's, or `None`.
 
 Both carry a `connection_id` (an opaque hex string) that is stable for
 the lifetime of the connection — the same id the server assigned at

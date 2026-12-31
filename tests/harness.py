@@ -160,27 +160,35 @@ class WebSocketWire:
         self.http2 = http2
         self._buf = bytearray()
         self._ended = False
+        self.head: list[tuple[str, str]] = []       # of the handshake's answer
 
-    async def ask(self, path: str) -> None:
+    async def ask(self, path: str, fields: dict[str, str] | None = None) -> None:
         """Send the handshake, and do not wait for its answer."""
+        fields = fields or {}
         if not self.http2:
             return await self.wire.send(
                 f'GET {path} HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
-                .encode())
-        fields = Encoder().encode({**dict(self.H2_FIELDS), ':path': path})
+                'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+                .encode() + b''.join(f'{k}: {v}\r\n'.encode() for k, v in fields.items()) + b'\r\n')
+        block = Encoder().encode({**dict(self.H2_FIELDS), ':path': path, **fields})
         await self.wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + self.h2_frame(4, 0, 0)
-                             + self.h2_frame(1, 4, 1, fields))
+                             + self.h2_frame(1, 4, 1, block))
 
-    async def open(self, path: str) -> int:
+    async def open(self, path: str, fields: dict[str, str] | None = None) -> int:
         """Ask for the WebSocket; the status of the answer."""
-        await self.ask(path)
+        await self.ask(path, fields)
+        return await self.answered()
+
+    async def answered(self) -> int:
         if not self.http2:
-            return (await self.wire.response(head=True)).status
+            response = await self.wire.response(head=True)
+            self.head = [(k.decode(), v.decode()) for k, v in response.headers]
+            return response.status
         while True:
             kind, _, stream, payload = await read_h2_frame(self.wire.reader)
             if kind == 1 and stream == 1:
-                return int(dict(Decoder().decode(payload))[':status'])
+                self.head = Decoder().decode(payload)
+                return int(dict(self.head)[':status'])
 
     @staticmethod
     def h2_frame(kind: int, flags: int, stream: int, payload: bytes = b'') -> bytes:
@@ -406,10 +414,11 @@ class Served:
         await w.connect(('127.0.0.1', port or self.server.port))
         return w
 
-    async def websocket(self, path: str = '/ws', *, http2: bool = False) -> WebSocketWire:
+    async def websocket(self, path: str = '/ws', *, http2: bool = False,
+                        fields: dict[str, str] | None = None) -> WebSocketWire:
         """An accepted WebSocket; over HTTP/2 the server needs BB_H2_ENABLE_WEBSOCKET."""
         ws = WebSocketWire(await self.wire(), http2)
-        assert await ws.open(path) == (200 if http2 else 101)
+        assert await ws.open(path, fields) == (200 if http2 else 101)
         return ws
 
     def _client_tls(self, alpn: list[str] | None,

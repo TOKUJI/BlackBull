@@ -147,7 +147,7 @@ class TestAsScope:
 
     def test_asgi_version_dict_present(self):
         scope = _sample_connection().as_scope()
-        assert scope['asgi'] == {'version': '3.0', 'spec_version': '2.2'}
+        assert scope['asgi'] == {'version': '3.0', 'spec_version': '2.4'}
 
     def test_returned_scope_is_fresh_allocation(self):
         conn = _sample_connection()
