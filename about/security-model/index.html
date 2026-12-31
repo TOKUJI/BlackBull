@@ -6447,7 +6447,7 @@ aggregate, count and time limits are independent; one cannot replace another.</p
 <td>WebSocket connection</td>
 <td>—</td>
 <td><code>BB_MAX_CONNECTIONS</code> (derived)</td>
-<td><code>BB_WS_IDLE_TIMEOUT</code> 300 s + <code>BB_WS_PONG_TIMEOUT</code> 30 s; 10 s for the handler to end after its client left</td>
+<td><code>BB_WS_IDLE_TIMEOUT</code> 300 s + <code>BB_WS_PONG_TIMEOUT</code> 30 s; 10 s for the handler to end after its client left; <code>BB_WS_CLOSE_TIMEOUT</code> 10 s for the client to answer a CLOSE</td>
 </tr>
 <tr>
 <td>MQTT packet</td>

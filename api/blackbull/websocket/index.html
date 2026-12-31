@@ -7217,8 +7217,12 @@ is just <code>async for message in ws:</code>.</p>
 leaving it <code>None</code> keeps the server's automatic negotiation, exactly
 as sending <code>{'type': 'websocket.accept', 'subprotocol': None}</code> does
 on the raw path.  <em>headers</em> are extra response headers for the 101.</p>
-<p>Raises <a class="autorefs autorefs-internal" href="#blackbull.websocket.WebSocketDisconnect"><code>WebSocketDisconnect</code></a> if the peer abandoned the
-handshake before it could be completed.</p>
+<p>Raises <a class="autorefs autorefs-internal" href="#blackbull.websocket.WebSocketDisconnect"><code>WebSocketDisconnect</code></a> if the connection has already
+ended.  A CLOSE that waits to be read is only met by <a class="autorefs autorefs-internal" title="receive()
+
+  
+      async
+  " href="#blackbull.websocket.WebSocket.receive"><code>receive</code></a>.</p>
 <p>When middleware already accepted for you
 (<code>blackbull.middleware.websocket</code>), a bare <code>accept()</code> is a no-op
 so the same handler body works with or without it.  Asking for a
@@ -7255,6 +7259,8 @@ out and cannot carry them.</p>
 client's <code>connect()</code> fails rather than opening and immediately
 closing.  Idempotent, and a no-op once the peer has already gone, so
 a <code>finally: await ws.close()</code> is always safe.</p>
+<p>Raises <code>ValueError</code> for a code that must not be sent (RFC 6455
+section 7.4), and for a <em>reason</em> over 123 octets of UTF-8.</p>
 
 
     </div>

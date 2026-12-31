@@ -6749,7 +6749,7 @@ not carry, such as <code>status</code> and <code>duration_ms</code>).</p>
 <tr>
 <td><code>websocket_disconnected</code></td>
 <td>WebSocket connection closed</td>
-<td><code>conn</code>, <code>connection_id</code>, <code>client_ip</code>, <code>path</code>, <code>code</code></td>
+<td><code>conn</code>, <code>connection_id</code>, <code>client_ip</code>, <code>path</code>, <code>code</code>, <code>reason</code></td>
 <td>Observation only</td>
 </tr>
 </tbody>
@@ -6951,7 +6951,9 @@ event fires, so interceptors cannot suppress delivery — use
 <p><code>websocket_connected</code> fires once per connection, immediately after
 the server sends the <code>websocket.accept</code> event.
 <code>websocket_disconnected</code> fires when the server detects the close,
-whether the client or the handler closed it.</p>
+whether the client or the handler closed it. <code>code</code> is the client's
+close code, else the one the server sent, else 1006; <code>reason</code> is the
+client's, or <code>None</code>.</p>
 <p>Both carry a <code>connection_id</code> (an opaque hex string) that is stable for
 the lifetime of the connection — the same id the server assigned at
 accept time, so <code>connected</code> / <code>disconnected</code> records also correlate

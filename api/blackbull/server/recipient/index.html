@@ -5616,6 +5616,50 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.drop_arrived" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drop_arrived
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.give_up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        give_up
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.hurry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hurry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.lost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lost
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.WebSocketRecipient.next_message" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5642,6 +5686,17 @@
     <span class="md-ellipsis">
       
         shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.wait_closed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        wait_closed
       
     </span>
   </a>
@@ -7304,6 +7359,50 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.drop_arrived" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        drop_arrived
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.give_up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        give_up
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.hurry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hurry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.lost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lost
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.recipient.WebSocketRecipient.next_message" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7330,6 +7429,17 @@
     <span class="md-ellipsis">
       
         shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.recipient.WebSocketRecipient.wait_closed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        wait_closed
       
     </span>
   </a>
@@ -8792,6 +8902,83 @@ signal <a class="autorefs autorefs-internal" title="next_message()
 <div class="doc doc-object doc-function">
 
 
+<h4 id="blackbull.server.recipient.WebSocketRecipient.drop_arrived" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">drop_arrived</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.server.recipient.WebSocketRecipient.drop_arrived" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Read what has come and nobody will take; a CLOSE among it is answered.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.WebSocketRecipient.give_up" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">give_up</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.recipient.WebSocketRecipient.give_up" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The peer has not answered this side's CLOSE in time.  <em>on_end</em> closes
+the connection, which ends the wait of whoever reads.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.WebSocketRecipient.hurry" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">hurry</span><span class="p">(</span><span class="n">seconds</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.recipient.WebSocketRecipient.hurry" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Give the peer no more than <em>seconds</em> from now to answer this side's CLOSE.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.WebSocketRecipient.lost" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">lost</span><span class="p">()</span></code>
+
+<a href="#blackbull.server.recipient.WebSocketRecipient.lost" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The connection ended without a CLOSE of the peer.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="blackbull.server.recipient.WebSocketRecipient.next_message" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">next_message</span><span class="p">()</span></code>
 
@@ -8845,7 +9032,7 @@ the app does not read.</p>
 
 
 <h4 id="blackbull.server.recipient.WebSocketRecipient.shutdown" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">shutdown</span><span class="p">(</span><span class="o">*</span><span class="p">,</span> <span class="n">close_code</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">shutdown</span><span class="p">()</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-async"><code>async</code></small>
@@ -8860,6 +9047,28 @@ the app does not read.</p>
 end the session.</p>
 <p>Safe to call repeatedly or before reading starts; never joins itself.
 The caller closes the transport even if the reader does not stop.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.server.recipient.WebSocketRecipient.wait_closed" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">wait_closed</span><span class="p">()</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#blackbull.server.recipient.WebSocketRecipient.wait_closed" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Read, and drop, what the peer sends before it answers this side's CLOSE.</p>
 
 
     </div>

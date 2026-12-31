@@ -799,6 +799,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#when-the-handler-ends" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the handler ends
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-the-client-leaves" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6386,6 +6397,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#when-the-handler-ends" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the handler ends
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-the-client-leaves" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6613,7 +6635,7 @@ no sentinel event to test for, and no <code>try</code>/<code>except</code> aroun
 </tr>
 <tr>
 <td><code>await ws.close(code=1000, reason=None)</code></td>
-<td>Closes. Before <code>accept()</code>, it rejects the handshake with HTTP 403. Idempotent.</td>
+<td>Closes. Before <code>accept()</code>, it rejects the handshake with HTTP 403. Idempotent. <code>ValueError</code> for a code that must not be sent (such as 1005 or 1006) and for a reason over 123 octets of UTF-8.</td>
 </tr>
 <tr>
 <td><code>await ws.reject(response)</code></td>
@@ -6775,9 +6797,18 @@ peer left.  When you do, call <code>receive()</code> directly:</p>
     <span class="k">except</span> <span class="n">WebSocketDisconnect</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
         <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s1">'closed: </span><span class="si">%s</span><span class="s1"> </span><span class="si">%s</span><span class="s1">'</span><span class="p">,</span> <span class="n">exc</span><span class="o">.</span><span class="n">code</span><span class="p">,</span> <span class="n">exc</span><span class="o">.</span><span class="n">reason</span><span class="p">)</span>
 </code></pre></div>
+<p>The code is the one the client sent, 1005 for a CLOSE without one.  If it sent
+no CLOSE, it is the code the server sent, else 1006.  The
+<code>websocket_disconnected</code> event and the access log report the same code.</p>
+<h3 id="when-the-handler-ends">When the handler ends<a class="headerlink" href="#when-the-handler-ends" title="Permanent link">&para;</a></h3>
+<p>A handler need not call <code>close()</code>: the server sends CLOSE 1000 when it returns,
+and 1011 when it raises.  The server then reads until the client has answered,
+for up to <code>BB_WS_CLOSE_TIMEOUT</code> (default 10 s), before it closes the
+connection, so that a client that is still reading loses no message.</p>
 <h3 id="when-the-client-leaves">When the client leaves<a class="headerlink" href="#when-the-client-leaves" title="Permanent link">&para;</a></h3>
-<p><code>receive()</code> and the sends raise <code>WebSocketDisconnect</code>, with code 1006 if the
-client went without a CLOSE.  Leaving the handler by that exception is an
+<p><code>accept()</code>, <code>receive()</code> and the sends raise <code>WebSocketDisconnect</code>, with code 1006
+if the client went without a CLOSE.  Only <code>receive()</code> reads: <code>accept()</code> succeeds
+for a client whose CLOSE has come and whose connection is still open.  Leaving the handler by that exception is an
 ordinary end, not an error, so a handler that only sends needs no check:</p>
 <div class="highlight"><pre><span></span><code><span class="nd">@app</span><span class="o">.</span><span class="n">route</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="s1">'/ticker'</span><span class="p">,</span> <span class="n">scheme</span><span class="o">=</span><span class="n">Scheme</span><span class="o">.</span><span class="n">websocket</span><span class="p">)</span>
 <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">ticker</span><span class="p">(</span><span class="n">ws</span><span class="p">:</span> <span class="n">WebSocket</span><span class="p">):</span>
@@ -6821,7 +6852,7 @@ than 2027-12-01.  Each step has an object equivalent:</p>
 </tr>
 <tr>
 <td>a <code>websocket.disconnect</code> event</td>
-<td><code>WebSocketDisconnect</code>, with its <code>code</code></td>
+<td><code>WebSocketDisconnect</code>, with its <code>code</code> and <code>reason</code></td>
 </tr>
 <tr>
 <td>send <code>websocket.send</code></td>

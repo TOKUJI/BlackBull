@@ -10747,7 +10747,8 @@ is just <code>async for message in ws:</code>.</p>
 
         <p>Close the session and release its reader and transport or stream.</p>
 <p>Peer draining is bounded by <em>drain_timeout</em>. Concurrent calls wait
-for cleanup; cancellation propagates after cleanup finishes.</p>
+for cleanup; cancellation propagates after cleanup finishes.
+Raises <code>ValueError</code> for a <em>code</em> that must not be sent.</p>
 
 
     </div>
@@ -10769,7 +10770,7 @@ for cleanup; cancellation propagates after cleanup finishes.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Send a PING carrying <em>data</em>; the peer's PONG is not surfaced.</p>
+        <p>Send a PING carrying <em>data</em>, at most 125 octets; the peer's PONG is not surfaced.</p>
 
 
     </div>

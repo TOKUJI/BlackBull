@@ -7002,6 +7002,11 @@ or drop to <code>INFO</code> to surface the rate-limit summary records.</p>
 <td>Seconds to wait for any inbound frame after a liveness PING, then close with 1001. Applies only with a non-zero <code>BB_WS_IDLE_TIMEOUT</code>.</td>
 </tr>
 <tr>
+<td><code>BB_WS_CLOSE_TIMEOUT</code></td>
+<td><code>10.0</code></td>
+<td>Seconds a server waits for the client to answer its CLOSE before it closes the connection. <code>0</code> does not wait, and a client that has not read everything yet can then lose the last messages.</td>
+</tr>
+<tr>
 <td><code>BB_H2_ENABLE_WEBSOCKET</code></td>
 <td><code>0</code></td>
 <td>Advertise ENABLE_CONNECT_PROTOCOL=1 for RFC 8441 WebSocket. Review <code>BB_MAX_CONNECTIONS</code> and <code>BB_H2_WS_MAX_STREAMS_PER_CONNECTION</code> before exposing this path. A proxy forwarding HTTP/1.1 does not provide Extended CONNECT.</td>

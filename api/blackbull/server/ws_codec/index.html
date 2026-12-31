@@ -5364,6 +5364,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.ws_codec.close_payload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close_payload
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.ws_codec.encode_frame" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5379,6 +5390,17 @@
     <span class="md-ellipsis">
       
         encode_frame_header
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.ws_codec.parse_close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        parse_close
       
     </span>
   </a>
@@ -6302,6 +6324,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.server.ws_codec.close_payload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        close_payload
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.server.ws_codec.encode_frame" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6317,6 +6350,17 @@
     <span class="md-ellipsis">
       
         encode_frame_header
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#blackbull.server.ws_codec.parse_close" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        parse_close
       
     </span>
   </a>
@@ -6758,6 +6802,26 @@ fragmenting them, and one may arrive between the fragments of a message.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="blackbull.server.ws_codec.close_payload" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">close_payload</span><span class="p">(</span><span class="n">code</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.ws_codec.close_payload" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>What a CLOSE frame carries; <code>None</code> is no code.</p>
+<p>Raises <code>ValueError</code> for a code that RFC 6455 §7.4 keeps off the wire, and
+for a reason that does not fit a control frame.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="blackbull.server.ws_codec.encode_frame" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">encode_frame</span><span class="p">(</span><span class="n">payload</span><span class="p">,</span> <span class="n">opcode</span><span class="o">=</span><span class="n">WSOpcode</span><span class="o">.</span><span class="n">TEXT</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">mask</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">rsv1</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
 
@@ -6796,6 +6860,25 @@ frames in the same message keep <code>rsv1=False</code>.</p>
         <p>Encode an unmasked, final server-to-client frame header (RFC 6455 §5.2).</p>
 <p>RSV1 belongs only on the first frame of a compressed message. Pass header
 and payload parts to the sender; its shared size gate chooses the write.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="blackbull.server.ws_codec.parse_close" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">parse_close</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span></code>
+
+<a href="#blackbull.server.ws_codec.parse_close" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The code and reason of a CLOSE, 1005 for one without a code; <code>None</code>
+for a payload that RFC 6455 §5.5.1 does not allow.</p>
 
 
     </div>
