@@ -133,7 +133,7 @@ class GrpcContext:
     """Per-call metadata, peer, deadline and response status/metadata controls for raw-byte handlers.
     """
 
-    __slots__ = ('conn', 'code', 'details', '_trailing', '_deadline',
+    __slots__ = ('conn', 'code', 'details', '_trailing', '_trailing_fields', '_deadline',
                  '_send', '_content_type', '_response_encoding',
                  '_initial_metadata', '_started', '_deadline_expired', '_clock')
 
@@ -142,6 +142,7 @@ class GrpcContext:
         self.code: GrpcStatus = GrpcStatus.OK
         self.details: str = ''
         self._trailing: list[tuple[bytes, bytes]] = []
+        self._trailing_fields: list[tuple[bytes, bytes]] = []       # as sent
         # Bound by _bind() at dispatch; defaults keep a hand-built context
         # (tests) usable without binding.
         self._deadline: float | None = None          # absolute loop time, or None
@@ -221,8 +222,9 @@ class GrpcContext:
     def set_trailing_metadata(self, metadata) -> None:
         """Replace the metadata sent with the status.  Names and values are
         ``str`` or ``bytes``, the value of a ``-bin`` name ``bytes``; what a
-        response field cannot carry raises here."""
-        self._trailing = _checked_metadata(metadata)
+        response field cannot carry raises here, and so do the names the call
+        itself sends, such as ``grpc-status`` and ``content-type``."""
+        self._trailing, self._trailing_fields = _checked_metadata(metadata)
 
     def trailing_metadata(self) -> list[tuple[bytes, bytes]]:
         """The trailing metadata set so far, as a copy — so a helper composes
@@ -242,7 +244,7 @@ class GrpcContext:
         out (grpcio's "initial metadata no longer allowed")."""
         if self._started:
             raise ValueError('initial metadata already sent')
-        self._initial_metadata = _checked_metadata(metadata)
+        self._initial_metadata = _checked_metadata(metadata)[1]
         await self._start_response()
 
     async def _start_response(self) -> None:
@@ -286,21 +288,28 @@ def _decode_binary(value: bytes) -> list[bytes]:
     return members
 
 
-def _checked_metadata(metadata) -> list[tuple[bytes, bytes]]:
-    """The application's *metadata* as fields a response can carry, ``-bin``
-    values still raw; ``TypeError`` or ``ValueError`` for any other."""
+#: The response fields a call writes itself: a second one would contradict it.
+_CALL_FIELDS = frozenset((b'content-type', b'content-length', b'grpc-status', b'grpc-message',
+                          b'grpc-encoding', b'grpc-accept-encoding'))
+
+
+def _checked_metadata(metadata) -> tuple[list[tuple[bytes, bytes]], list[tuple[bytes, bytes]]]:
+    """The application's *metadata*, ``-bin`` values still raw, and the response
+    fields that carry it; ``TypeError`` or ``ValueError`` if none can."""
     checked = []
     for name, value in metadata:
         name = name.encode('ascii') if isinstance(name, str) else name
-        if name[-4:].lower() == b'-bin':
+        lowered = bytes.lower(name)
+        if lowered in _CALL_FIELDS:
+            raise ValueError(f'{name!r} is not metadata: the call sends its own')
+        if lowered.endswith(b'-bin'):
             if not isinstance(value, (bytes, bytearray)):
                 raise TypeError(f'the value of {name!r} must be bytes, not {type(value).__name__}')
             value = bytes(value)
         elif isinstance(value, str):
             value = value.encode('ascii')
         checked.append((name, value))
-    _as_response_fields(_encode_outbound_metadata(checked))
-    return checked
+    return checked, _as_response_fields(_encode_outbound_metadata(checked))
 
 
 def _normalized_base64(value: bytes) -> bytes | None:
@@ -443,7 +452,7 @@ def _status_trailers(status: GrpcStatus, details: str,
     if details:
         trailers.append((b'grpc-message', _pct_encode_message(details)))
     if extra:
-        trailers.extend(_encode_outbound_metadata(extra))
+        trailers.extend(extra)
     return trailers
 
 
@@ -571,7 +580,7 @@ def _response_headers(content_type: bytes,
         headers.append((b'grpc-encoding', response_encoding))
     # Handler-supplied leading metadata (context.send_initial_metadata).
     if initial_metadata:
-        headers.extend(_encode_outbound_metadata(initial_metadata))
+        headers.extend(initial_metadata)
     return headers
 
 
@@ -607,7 +616,7 @@ async def _serve_unary(handler, request, context, send, content_type,
         response = await handler(request, context)
         response = _validate_response_message(response)
         trailers = _status_trailers(context.code, context.details,
-                                    context._trailing)
+                                    context._trailing_fields)
     except GrpcError as exc:
         await _finish_stream_error(
             send, context, exc.status, exc.details, content_type)
@@ -759,13 +768,17 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
             except Exception:  # noqa: BLE001
                 logger.exception('gRPC server-streaming generator aclose() raised')
 
+    # Closing the generator may still have set the status or its metadata.
+    try:
+        trailers = _status_trailers(context.code, context.details,
+                                    context._trailing_fields)
+    except Exception as exc:
+        await _fail_call(send, context, exc, content_type, _flush)
+        return
     # Success: the final partial batch, if any, in one write with the OK trailer
     # and the headers, if they have not left.
     await context._start_response()
-    await send(NativeResponse(
-        body=bytes(buf) or None, more_body=True,
-        trailers=_status_trailers(context.code, context.details,
-                                  context._trailing)))
+    await send(NativeResponse(body=bytes(buf) or None, more_body=True, trailers=trailers))
 
 
 async def _fail_call(send, context: GrpcContext, exc: BaseException,
@@ -793,10 +806,10 @@ async def _finish_stream_error(send, context: GrpcContext, status: GrpcStatus,
     the transport leg of the rich-error model (``grpc-status-details-bin``)."""
     if context._started:
         await send(NativeResponse(
-            trailers=_status_trailers(status, details, context._trailing)))
+            trailers=_status_trailers(status, details, context._trailing_fields)))
     else:
         await _send_trailers_only(send, status, details, content_type,
-                                  context._trailing)
+                                  context._trailing_fields)
 
 
 async def _serve_call(method, context, receive, send, content_type,

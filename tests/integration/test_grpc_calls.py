@@ -123,6 +123,48 @@ def test_a_fault_of_the_handler_is_unknown_to_the_client_and_logged(fault, strea
     assert record.exc_info
 
 
+@SHAPES
+@pytest.mark.parametrize('attribute, value', [('details', '\udc80'), ('details', b'x'), ('code', 'x')])
+def test_an_assigned_status_that_cannot_be_sent_is_unknown(attribute, value, streaming, caplog):
+    async def handler(request, context):
+        setattr(context, attribute, value)
+        return b'late'
+
+    async def main():
+        async with served(_app(handler, streaming=streaming)) as server:
+            client = Client(await server.wire())
+            await client.start()
+            await _call(client, 1)
+            assert _answer(client, 1)[0] == GrpcStatus.UNKNOWN
+
+    asyncio.run(main())
+    assert len(_errors(caplog)) == 1
+
+
+@SHAPES
+@pytest.mark.parametrize('early', [True, False], ids=['initial', 'trailing'])
+@pytest.mark.parametrize('name', ['grpc-status', 'Grpc-Message', b'content-type', 'content-length',
+                                  'grpc-encoding', 'grpc-accept-encoding'])
+def test_metadata_cannot_contradict_the_call(name, early, streaming):
+    async def handler(request, context):
+        with pytest.raises(ValueError):
+            if early:
+                await context.send_initial_metadata([(name, '0')])
+            else:
+                context.set_trailing_metadata([(name, '0')])
+        context.abort(GrpcStatus.NOT_FOUND, 'gone')
+
+    async def main():
+        async with served(_app(handler, streaming=streaming)) as server:
+            client = Client(await server.wire())
+            await client.start()
+            await _call(client, 1)
+            assert _answer(client, 1)[:2] == (GrpcStatus.NOT_FOUND, 'gone')
+            assert client.heads[1]['content-type'] == 'application/grpc'
+
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize('signature', ['unary', 'streaming'])
 def test_a_handler_that_cannot_be_called_is_unknown_and_logged(signature, caplog):
     async def unary(request):
