@@ -11108,7 +11108,8 @@ Anything else raises <a class="autorefs autorefs-internal" href="#blackbull.Vali
       async
   " href="connection/#blackbull.connection.Connection.text"><code>text</code></a> call reuses the cached bytes.  On a non-form
 <code>Content-Type</code> (or no body) it returns <code>{}</code> rather than raising,
-and does not touch the body.  For multipart uploads declare a
+and does not touch the body.  A form of more than <code>BB_FORM_MAX_FIELDS</code>
+fields is answered <code>413</code>.  For multipart uploads declare a
 <code>Form()</code> dataclass with <a class="autorefs autorefs-internal" href="#blackbull.UploadFile"><code>UploadFile</code></a> fields.</p>
 
 
@@ -11497,7 +11498,8 @@ Defaults to text/event-stream and Cache-Control: no-cache; headers may override.
 
 
         <p>The form body, bound to the annotated dataclass.  The limits apply to a
-multipart form: past one the request is answered <code>413</code>.</p>
+multipart form: past one the request is answered <code>413</code>, as an urlencoded
+form is past <code>BB_FORM_MAX_FIELDS</code>.</p>
 
 
 

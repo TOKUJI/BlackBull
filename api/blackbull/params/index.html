@@ -6326,7 +6326,8 @@ parameter name, with <code>_</code> read as <code>-</code> for a header.  <code>
 
 
         <p>The form body, bound to the annotated dataclass.  The limits apply to a
-multipart form: past one the request is answered <code>413</code>.</p>
+multipart form: past one the request is answered <code>413</code>, as an urlencoded
+form is past <code>BB_FORM_MAX_FIELDS</code>.</p>
 
 
 

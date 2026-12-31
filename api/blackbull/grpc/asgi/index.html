@@ -3129,6 +3129,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.grpc.asgi.GrpcContext.set_trailing_metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        set_trailing_metadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.grpc.asgi.GrpcContext.time_remaining" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6287,6 +6298,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#blackbull.grpc.asgi.GrpcContext.set_trailing_metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        set_trailing_metadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#blackbull.grpc.asgi.GrpcContext.time_remaining" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6467,7 +6489,9 @@ rather than introducing another protocol actor.</p>
 
         <p>Return the request fields as <code>(name, value)</code> pairs with lowercase
 names and no pseudo-headers — grpcio's
-<code>ServicerContext.invocation_metadata</code>.</p>
+<code>ServicerContext.invocation_metadata</code>.  The base64 of <code>-bin</code> fields
+is decoded, each member of a comma-separated value on its own; one that
+is no base64 stays as it came.</p>
 
 
     </div>
@@ -6485,7 +6509,8 @@ names and no pseudo-headers — grpcio's
 
     <div class="doc doc-contents ">
 
-        <p>Return the first request field named <em>name</em> (any case), or <em>default</em>.</p>
+        <p>Return the first request field named <em>name</em> (any case), or <em>default</em>;
+the octets of a <code>-bin</code> one, as <a class="autorefs autorefs-internal" title="invocation_metadata()" href="#blackbull.grpc.asgi.GrpcContext.invocation_metadata"><code>invocation_metadata</code></a> does.</p>
 
 
     </div>
@@ -6504,7 +6529,8 @@ names and no pseudo-headers — grpcio's
     <div class="doc doc-contents ">
 
         <p>Return the client address as grpcio formats it (<code>ipv4:host:port</code> /
-<code>ipv6:[host]:port</code>), or <code>''</code> when the transport did not supply one.</p>
+<code>ipv6:[host]:port</code> / <code>unix:path</code>, mostly without a path), or <code>''</code>
+when the transport did not supply one.</p>
 
 
     </div>
@@ -6535,6 +6561,27 @@ response).  Calling it flushes them early with <em>metadata</em> attached — us
 to hand the client leading metadata (auth challenges, stream ids) up
 front.  Raises <code>ValueError</code> once the HEADERS have already gone
 out (grpcio's "initial metadata no longer allowed").</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="blackbull.grpc.asgi.GrpcContext.set_trailing_metadata" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">set_trailing_metadata</span><span class="p">(</span><span class="n">metadata</span><span class="p">)</span></code>
+
+<a href="#blackbull.grpc.asgi.GrpcContext.set_trailing_metadata" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Replace the metadata sent with the status.  Names and values are
+<code>str</code> or <code>bytes</code>, the value of a <code>-bin</code> name <code>bytes</code>; what a
+response field cannot carry raises here, and so do the names the call
+itself sends, such as <code>grpc-status</code> and <code>content-type</code>.</p>
 
 
     </div>

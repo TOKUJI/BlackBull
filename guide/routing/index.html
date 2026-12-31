@@ -6482,7 +6482,8 @@ understands and enforce them.  Pass <code>accept_query=[...]</code> to <code>rou
 <li><strong>enforces the request <code>Content-Type</code></strong> on QUERY requests: a missing
   media type is answered <strong>400</strong>, an unaccepted one <strong>415</strong> (the 415 also
   carries <code>Accept-Query</code> so the client can correct).  The media-type
-  match ignores parameters (<code>; charset=…</code>) and is case-insensitive.</li>
+  match ignores parameters (<code>; charset=…</code>) and is case-insensitive.
+  A dataclass body is read from a JSON type only, whatever the list names.</li>
 </ul>
 <p>Raise <strong><code>UnprocessableQuery</code></strong> from the handler for <strong>422</strong> when the media
 type was accepted but the query itself is semantically invalid (an unknown

@@ -7005,7 +7005,8 @@ Anything else raises <a class="autorefs autorefs-internal" href="../#blackbull.V
       async
   " href="#blackbull.connection.Connection.text"><code>text</code></a> call reuses the cached bytes.  On a non-form
 <code>Content-Type</code> (or no body) it returns <code>{}</code> rather than raising,
-and does not touch the body.  For multipart uploads declare a
+and does not touch the body.  A form of more than <code>BB_FORM_MAX_FIELDS</code>
+fields is answered <code>413</code>.  For multipart uploads declare a
 <code>Form()</code> dataclass with <a class="autorefs autorefs-internal" href="../#blackbull.UploadFile"><code>UploadFile</code></a> fields.</p>
 
 

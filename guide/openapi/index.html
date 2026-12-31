@@ -6593,6 +6593,10 @@ markers and are enforced on input and emitted in the schema:</p>
 forms (<code>Interval</code>, <code>Len</code>) are supported; any other annotated-types marker
 raises <code>TypeError</code> (at registration for the body dataclass's own fields,
 otherwise on first use) rather than going unenforced.</p>
+<p>The request must say that it carries JSON: <code>application/json</code>, or a type that
+ends in <code>+json</code>. Any other <code>Content-Type</code>, or none, is answered <code>415</code>, since a
+page of another site can send those with the user's cookies without asking
+first. <code>await conn.json()</code> reads a body whatever its type.</p>
 <p>Malformed JSON, including JSON nested too deeply to decode, is answered
 <code>400</code>.  JSON that does not fit the dataclass raises
 <a class="autorefs autorefs-internal" href="../../api/blackbull/#blackbull.ValidationError"><code>ValidationError</code></a>, answered <code>422</code> with each

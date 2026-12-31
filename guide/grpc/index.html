@@ -6402,7 +6402,7 @@ it as an async generator that <code>yield</code>s each response message:</p>
   trailers.</li>
 <li>One <code>grpc-timeout</code> deadline covers input, handler work and response completion
   for all four RPC forms. Expiry cancels the call and reports <code>DEADLINE_EXCEEDED</code>;
-  a handler's own <code>TimeoutError</code> reports <code>INTERNAL</code>.
+  a handler's own <code>TimeoutError</code> reports <code>UNKNOWN</code>.
   On deadline expiry, cleanup and expiry reporting each have a 100 ms grace period.
   If reporting stalls, an exception lets the host terminate the stream. Handlers
   must cooperate with cancellation; synchronous work cannot be preempted.</li>
@@ -6441,7 +6441,7 @@ the same decorator.</p>
 <tbody>
 <tr>
 <td><code>context.metadata(name, default=b'')</code></td>
-<td>Read a request header (call metadata).</td>
+<td>Read a request header (call metadata). The value of a <code>-bin</code> name is decoded from base64; <code>context.conn.headers</code> has it as sent.</td>
 </tr>
 <tr>
 <td><code>context.abort(status, details='')</code></td>
@@ -6460,13 +6460,15 @@ the same decorator.</p>
 <p>Values passed to <code>send_initial_metadata()</code> or <code>set_trailing_metadata()</code> use
 grpcio's application-facing representation. For a key ending in <code>-bin</code>, pass
 the raw bytes; BlackBull converts them to canonical unpadded base64 before the
-HTTP/2 field section is encoded. Other metadata values are emitted unchanged
-and must obey the ordinary HTTP response-field rules. The
+HTTP/2 field section is encoded. Other names and values are <code>str</code> or <code>bytes</code>,
+emitted unchanged, and must obey the ordinary HTTP response-field rules; the call
+raises <code>TypeError</code> or <code>ValueError</code> for any that do not. The
 <code>grpc-status-details-bin</code> value produced by <code>blackbull-protobuf</code> is already in
 canonical wire form and is recognised without encoding it twice.</p>
 <p>Raising <code>GrpcError(status, details)</code> anywhere in the handler has the same effect
-as <code>context.abort</code>. Any other unexpected exception becomes
-<code>GrpcStatus.INTERNAL</code> — a handler bug never tears down the stream.</p>
+as <code>context.abort</code>. Any other exception becomes <code>GrpcStatus.UNKNOWN</code> with a
+fixed message, and is logged with its traceback: its own text is not sent, since
+it may name files or hosts. A handler bug never tears down the stream.</p>
 <h2 id="registering-services">Registering services<a class="headerlink" href="#registering-services" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="n">grpc</span> <span class="o">=</span> <span class="n">GrpcServiceRegistry</span><span class="p">()</span>
 
