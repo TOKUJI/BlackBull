@@ -737,6 +737,8 @@ class HTTP2Recipient(OneReader, BaseRecipient):
     _on_loss: Callable[[], None] | None = None
     _on_disconnect: Callable[[], None] | None = None
     _unread = False
+    #: Once the response is whole, the rest of the request is refused, not read.
+    rest_unwanted = False
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,
@@ -919,6 +921,9 @@ class HTTP2Recipient(OneReader, BaseRecipient):
         broken = self.broken
         return (self.peer_gone or self._refused or broken is not None and broken.by_client
                 or self._sender is not None and self._sender.transport_gone)
+
+    def drop_rest(self) -> None:
+        self.rest_unwanted = True
 
     @property
     def answered(self) -> bool:

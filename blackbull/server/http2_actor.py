@@ -1178,7 +1178,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         deadline (``keep_alive_timeout`` 0) is not started."""
         limit = get_settings().keep_alive_timeout
         # A task the request left waiting for the body would take what is drained.
-        if ((not limit or recipient.waiting
+        if ((not limit or recipient.waiting or recipient.rest_unwanted
              or not await drain_body(lambda: recipient.next_chunk(draining=True), limit))
                 and stream.state is _OPEN
                 and self.root_stream.children.get(stream.stream_id) is stream):

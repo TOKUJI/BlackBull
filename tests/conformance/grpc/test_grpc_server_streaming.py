@@ -19,6 +19,7 @@ from blackbull.grpc.asgi import serve_grpc
 import blackbull.grpc.asgi as grpc_asgi
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 # --------------------------------------------------------------------------
@@ -199,16 +200,8 @@ class TestServerStreamingErrors:
             yield b'first'
             raise RuntimeError('mid-stream boom')
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Boom')),
-                         _receive_with(encode_message(b'')), send)
-        types = [e['type'] for e in events]
-        # Headers + the one delivered message + error trailers.
-        assert types == ['http.response.start', 'http.response.body',
-                         'http.response.trailers']
-        assert _messages(events) == [b'first']
-        assert _trailers(events)[b'grpc-status'] == \
-            str(int(GrpcStatus.INTERNAL)).encode()
+        answer = await call(reg, '/svc/Boom')
+        assert (answer.messages, answer.status) == ([b'first'], GrpcStatus.UNKNOWN)
 
     @pytest.mark.asyncio
     async def test_error_before_first_message_is_trailers_only(self):

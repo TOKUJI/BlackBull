@@ -389,10 +389,10 @@ class TestRealClientErrorStatus:
     not UNKNOWN.  This is the regression the Trailers-Only fix closes."""
 
     @pytest.mark.asyncio
-    async def test_handler_crash_is_internal(self, grpc_server_port):
+    async def test_handler_crash_is_unknown(self, grpc_server_port):
         ok, exc = await _unary(grpc_server_port, '/err.Err/Explode')
         assert not ok, 'expected an RpcError from a crashing handler'
-        assert exc.code() == grpc.StatusCode.INTERNAL, exc
+        assert exc.code() == grpc.StatusCode.UNKNOWN, exc
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('path,code,details', [

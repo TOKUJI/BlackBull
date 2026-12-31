@@ -252,7 +252,7 @@ class TestGrpcErrorDispatch:
         assert _grpc_status(res) == str(int(GrpcStatus.RESOURCE_EXHAUSTED))
 
     @pytest.mark.asyncio
-    async def test_handler_exception_returns_internal(self):
+    async def test_handler_exception_returns_unknown(self):
         app, reg = _make_grpc_app()
 
         @reg.method('/svc/Boom')
@@ -264,8 +264,8 @@ class TestGrpcErrorDispatch:
         async with _serve(app) as port:
             res = await _grpc_call(port, '/svc/Boom', encode_message(b''))
         assert res.status == 200
-        assert _grpc_status(res) == str(int(GrpcStatus.INTERNAL))
-        assert 'unexpected failure' in _grpc_message(res)
+        assert _grpc_status(res) == str(int(GrpcStatus.UNKNOWN))
+        assert _grpc_message(res) and 'unexpected failure' not in _grpc_message(res)
 
     @pytest.mark.asyncio
     async def test_invalid_message_body_returns_internal(self):
@@ -353,7 +353,7 @@ class TestGrpcErrorDispatch:
             res = await _grpc_call(port, '/svc/Unary',
                                    encode_message(b'data', compressed=True))
         assert res.status == 200
-        assert _grpc_status(res) == str(int(GrpcStatus.UNIMPLEMENTED))
+        assert _grpc_status(res) == str(int(GrpcStatus.INTERNAL))
 
 
 # ---------------------------------------------------------------------------

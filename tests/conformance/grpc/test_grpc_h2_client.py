@@ -61,7 +61,7 @@ def _make_grpc_app() -> BlackBull:
     * ``/echo.Echo/Identity`` — returns request verbatim
     * ``/echo.Echo/Empty`` — returns empty bytes
     * ``/math.Arith/Add`` — unpacks two little-endian int32, returns their sum
-    * ``/err.Err/Explode`` — raises ``RuntimeError`` (→ INTERNAL)
+    * ``/err.Err/Explode`` — raises ``RuntimeError`` (→ UNKNOWN)
     * ``/err.Err/GrpcErr`` — raises ``GrpcError(NOT_FOUND, ...)``
     * ``/err.Err/Abort`` — calls ``context.abort(PERMISSION_DENIED, ...)``
     * ``/meta.Meta/EchoHeader`` — echoes ``x-echo`` header value
@@ -150,6 +150,11 @@ def _grpc_request_body(payload: bytes, *, compressed: bool = False) -> bytes:
     return encode_message(payload, compressed=compressed)
 
 
+def _status_fields(response) -> dict[bytes, bytes]:
+    """Trailers, or the only HEADERS of an answer without a message (Trailers-Only)."""
+    return dict(response.trailers or response.headers)
+
+
 def _parse_grpc_response_body(body: bytes) -> list[tuple[bool, bytes]]:
     """Decode LPM-framed gRPC response body."""
     return decode_messages(body)
@@ -213,7 +218,7 @@ class TestGrpcH2BasicUnary:
 
         # Zero messages → error; should be INTERNAL or UNIMPLEMENTED
         assert res.status == 200
-        assert res.trailers.get(b'grpc-status') in (b'12', b'13')  # UNIMPLEMENTED or INTERNAL
+        assert _status_fields(res).get(b'grpc-status') in (b'12', b'13')  # UNIMPLEMENTED or INTERNAL
 
     @pytest.mark.asyncio
     async def test_structured_payload_add(self, grpc_h2_port):
@@ -250,15 +255,15 @@ class TestGrpcH2Errors:
 
         assert res.status == 200
         assert res.body == b''
-        assert res.trailers.get(b'grpc-status') == str(int(GrpcStatus.NOT_FOUND)).encode()
-        assert b'item not found' in res.trailers.get(b'grpc-message', b'')
+        assert _status_fields(res).get(b'grpc-status') == str(int(GrpcStatus.NOT_FOUND)).encode()
+        assert b'item not found' in _status_fields(res).get(b'grpc-message', b'')
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('path,expected', [
         pytest.param('/No.Such/Method', GrpcStatus.UNIMPLEMENTED,
                      id='unimplemented-method'),
-        pytest.param('/err.Err/Explode', GrpcStatus.INTERNAL,
-                     id='handler-exception-internal'),
+        pytest.param('/err.Err/Explode', GrpcStatus.UNKNOWN,
+                     id='handler-exception-unknown'),
         pytest.param('/err.Err/Abort', GrpcStatus.PERMISSION_DENIED,
                      id='context-abort'),
     ])
@@ -272,11 +277,11 @@ class TestGrpcH2Errors:
 
         assert res.status == 200
         assert res.body == b''  # trailers-only: no DATA frame
-        assert res.trailers.get(b'grpc-status') == str(int(expected)).encode()
+        assert _status_fields(res).get(b'grpc-status') == str(int(expected)).encode()
 
     @pytest.mark.asyncio
     async def test_compressed_message_rejected(self, grpc_h2_port):
-        """Compressed flag set → UNIMPLEMENTED (compression not supported)."""
+        """Compressed flag set without an encoding → INTERNAL."""
         async with HTTP2Client('127.0.0.1', grpc_h2_port) as c:
             res = await c.request(
                 'POST', '/echo.Echo/Identity',
@@ -285,8 +290,8 @@ class TestGrpcH2Errors:
 
         assert res.status == 200
         assert res.body == b''
-        assert res.trailers.get(b'grpc-status') == \
-            str(int(GrpcStatus.UNIMPLEMENTED)).encode()
+        assert _status_fields(res).get(b'grpc-status') == \
+            str(int(GrpcStatus.INTERNAL)).encode()
 
     @pytest.mark.asyncio
     async def test_truncated_lpm_body_returns_internal(self, grpc_h2_port):
@@ -298,7 +303,7 @@ class TestGrpcH2Errors:
                 body=b'\x00\x00\x00')  # truncated prefix
 
         assert res.status == 200
-        assert res.trailers.get(b'grpc-status') == str(int(GrpcStatus.INTERNAL)).encode()
+        assert _status_fields(res).get(b'grpc-status') == str(int(GrpcStatus.INTERNAL)).encode()
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +482,7 @@ class TestGrpcH2Concurrent:
 
         # Error call must report correctly
         assert r_err.status == 200
-        assert r_err.trailers.get(b'grpc-status') == \
+        assert _status_fields(r_err).get(b'grpc-status') == \
             str(int(GrpcStatus.NOT_FOUND)).encode()
 
 
@@ -569,21 +574,21 @@ class TestGrpcH2ResponseShape:
                 'POST', '/No.Such/Method',
                 headers=[('content-type', 'application/grpc')],
                 body=_grpc_request_body(b''))
-            assert b'grpc-status' in dict(r2.trailers), 'unimplemented: grpc-status missing'
+            assert b'grpc-status' in _status_fields(r2), 'unimplemented: grpc-status missing'
 
             # GrpcError
             r3 = await c.request(
                 'POST', '/err.Err/GrpcErr',
                 headers=[('content-type', 'application/grpc')],
                 body=_grpc_request_body(b''))
-            assert b'grpc-status' in dict(r3.trailers), 'grpc-error: grpc-status missing'
+            assert b'grpc-status' in _status_fields(r3), 'grpc-error: grpc-status missing'
 
-            # Exception → INTERNAL
+            # Exception → UNKNOWN
             r4 = await c.request(
                 'POST', '/err.Err/Explode',
                 headers=[('content-type', 'application/grpc')],
                 body=_grpc_request_body(b''))
-            assert b'grpc-status' in dict(r4.trailers), 'exception: grpc-status missing'
+            assert b'grpc-status' in _status_fields(r4), 'exception: grpc-status missing'
 
 
 # ---------------------------------------------------------------------------
@@ -626,7 +631,7 @@ class TestGrpcH2ConnectionReuse:
                 'POST', '/No.Such/Method',
                 headers=[('content-type', 'application/grpc')],
                 body=_grpc_request_body(b''))
-            assert r.trailers.get(b'grpc-status') == str(int(GrpcStatus.UNIMPLEMENTED)).encode()
+            assert _status_fields(r).get(b'grpc-status') == str(int(GrpcStatus.UNIMPLEMENTED)).encode()
 
             # Call 3: success again
             r = await c.request(

@@ -4,9 +4,10 @@ import time
 import pytest
 
 from blackbull.connection import Connection
-from blackbull.grpc import GrpcServiceRegistry, encode_message
+from blackbull.grpc import GrpcServiceRegistry, GrpcStatus, encode_message
 from blackbull.grpc.asgi import serve_grpc
 from blackbull.native import NativeResponse
+from tests.conformance.grpc._wire import call
 
 
 SHAPES = ('unary', 'server-streaming', 'client-streaming', 'bidi')
@@ -62,8 +63,6 @@ async def _call(shape, stage, *, timeout=b'20m', native=False):
                 await context.send_initial_metadata([(b'x-test', b'yes')])
             if stage == 'cpu':
                 time.sleep(0.035)
-            if stage == 'handler-timeout':
-                raise TimeoutError('handler bug')
             if stage == 'slow-success':
                 await asyncio.sleep(0.035)
             return b'ok'
@@ -156,9 +155,20 @@ async def test_input_time_is_not_regranted_to_handler(shape):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('shape', SHAPES)
-async def test_handler_timeout_error_is_internal(shape):
-    statuses, *_ = await _call(shape, 'handler-timeout', timeout=b'1S')
-    assert statuses == [b'13']
+async def test_a_timeout_error_of_the_handler_is_no_expired_deadline(shape):
+    registry = GrpcServiceRegistry()
+
+    async def unary(request, context):
+        raise TimeoutError('handler bug')
+
+    async def streaming(request, context):
+        raise TimeoutError('handler bug')
+        yield b''
+
+    registry.add_method('/svc/M', streaming if shape in ('server-streaming', 'bidi') else unary,
+                        client_streaming=shape in ('client-streaming', 'bidi'))
+    answer = await call(registry, '/svc/M', None, (b'grpc-timeout', b'5S'))
+    assert answer.status is GrpcStatus.UNKNOWN
 
 
 @pytest.mark.asyncio
