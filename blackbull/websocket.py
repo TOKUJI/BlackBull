@@ -130,6 +130,15 @@ class WebSocketDisconnect(Exception):
         super().__init__(f'WebSocket closed by peer: {detail}')
 
 
+_BYTES = (bytes, bytearray, memoryview)
+
+
+def _check_message(data, types) -> None:
+    if not isinstance(data, types):
+        raise TypeError(f'{"send_text() takes str" if types is str else "send_bytes() takes bytes"}'
+                        f', not {type(data).__name__}')
+
+
 class _Messages:
     """What both WebSocket ends build on ``send_text``, ``send_bytes`` and
     ``receive``."""
@@ -159,7 +168,7 @@ class _Messages:
         """Send *data* as text or binary, chosen by its Python type."""
         if isinstance(data, str):
             await self.send_text(data)
-        elif isinstance(data, (bytes, bytearray, memoryview)):
+        elif isinstance(data, _BYTES):
             await self.send_bytes(bytes(data))
         else:
             raise TypeError(
@@ -384,8 +393,8 @@ class WebSocket(_Messages):
         as sending ``{'type': 'websocket.accept', 'subprotocol': None}`` does
         on the raw path.  *headers* are extra response headers for the 101.
 
-        Raises [`WebSocketDisconnect`][] if the peer abandoned the
-        handshake before it could be completed.
+        Raises [`WebSocketDisconnect`][] if the connection has already
+        ended.  A CLOSE that waits to be read is only met by [`receive`][].
 
         When middleware already accepted for you
         (``blackbull.middleware.websocket``), a bare ``accept()`` is a no-op
@@ -431,6 +440,9 @@ class WebSocket(_Messages):
         client's ``connect()`` fails rather than opening and immediately
         closing.  Idempotent, and a no-op once the peer has already gone, so
         a ``finally: await ws.close()`` is always safe.
+
+        Raises ``ValueError`` for a code that must not be sent (RFC 6455
+        section 7.4), and for a *reason* over 123 octets of UTF-8.
         """
         if self._closed or self._disconnected:
             self._closed = True
@@ -444,7 +456,11 @@ class WebSocket(_Messages):
                 self._closed = True
                 return
         self._closed = True
-        await self._send(NativeWSMessage.close(code, reason or ''))
+        try:
+            await self._send(NativeWSMessage.close(code, reason or ''))
+        except (ValueError, TypeError):
+            self._closed = False        # nothing was sent: it can still be closed
+            raise
         self._close_code = code
         self._close_reason = reason
         # Published so middleware wrapping this handler does not append a
@@ -482,7 +498,8 @@ class WebSocket(_Messages):
             self._disconnected = True       # otherwise what came before can still be read
         code: int = getattr(self._receive, 'terminal_code', None) or _ABNORMAL
         self._close_code = code
-        return WebSocketDisconnect(code)
+        self._close_reason = getattr(self._receive, 'terminal_reason', None)
+        return WebSocketDisconnect(code, self._close_reason)
 
     async def send_text(self, data: str) -> None:
         """Send one complete text message.
@@ -490,6 +507,7 @@ class WebSocket(_Messages):
         Raises [`WebSocketDisconnect`][] once the client is known to have left.
         """
         self._check_sendable()
+        _check_message(data, str)
         try:
             await self._send(NativeWSMessage.text_message(data))
         except (ClientDisconnected, OSError) as exc:
@@ -498,6 +516,7 @@ class WebSocket(_Messages):
     async def send_bytes(self, data: bytes) -> None:
         """Send one complete binary message; ends like [`send_text`][]."""
         self._check_sendable()
+        _check_message(data, _BYTES)
         try:
             await self._send(NativeWSMessage.binary_message(data))
         except (ClientDisconnected, OSError) as exc:

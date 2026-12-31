@@ -27,7 +27,7 @@ from .cap_log import log_cap_hit
 from .constants import WSCloseCode
 from .deadline import SharedGuard
 from .drain import Drain
-from .ws_codec import WSOpcode, encode_frame, encode_frame_header
+from .ws_codec import WSOpcode, close_payload, encode_frame, encode_frame_header
 import logging
 from ..asgi import (
     ASGIEvent,
@@ -1048,7 +1048,38 @@ class ConnectionWindow:
         self.ended = False
 
 
-class HTTP2Sender(BaseSender):
+class _Turns:
+    """Sends of one stream that wait for each other, in order.
+
+    ``_turns`` is ``None`` while nothing is sent, and empty while nothing waits.
+    """
+
+    __slots__ = ()
+    _turns: 'deque[asyncio.Future] | tuple[()] | None'
+
+    async def _next_turn(self) -> None:
+        if not self._turns:
+            self._turns = deque()
+        turn = asyncio.get_running_loop().create_future()
+        self._turns.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                self._pass_turn()
+            raise
+
+    def _pass_turn(self) -> None:
+        """Give the turn to the first that waits: no send that comes now may take it."""
+        while self._turns:
+            turn = self._turns.popleft()
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self._turns = None
+
+
+class HTTP2Sender(_Turns, BaseSender):
     """Translates content or ASGI HTTP send events into HTTP/2 frames.
 
     ``__call__`` accepts four forms:
@@ -1228,27 +1259,6 @@ class HTTP2Sender(BaseSender):
     def _discard_unsent(self) -> None:
         super()._discard_unsent()
         self._buffered_trailers = None
-
-    async def _next_turn(self) -> None:
-        if not self._turns:
-            self._turns = deque()
-        turn = asyncio.get_running_loop().create_future()
-        self._turns.append(turn)
-        try:
-            await turn
-        except asyncio.CancelledError:
-            if not turn.cancelled():
-                self._pass_turn()
-            raise
-
-    def _pass_turn(self) -> None:
-        """Give the turn to the first that waits: no send that comes now may take it."""
-        while self._turns:
-            turn = self._turns.popleft()
-            if not turn.done():
-                turn.set_result(None)
-                return
-        self._turns = None
 
     def _refuse_send(self) -> None:
         """Raise what a send on this closed stream is to report, if anything."""
@@ -1716,7 +1726,7 @@ class WebSocketSender(BaseSender):
     consistency but are unused for WebSocket connections.
     """
 
-    __slots__ = ('_compressor', 'close_sent')
+    __slots__ = ('_compressor', 'close_code', 'closed_at')
     _raise_when_gone = True
 
     def __init__(self, writer: AbstractWriter, *, compressor=None):
@@ -1724,7 +1734,10 @@ class WebSocketSender(BaseSender):
         # An [`OutboundCompressor`][] when permessage-deflate is negotiated;
         # ``None`` sends outbound frames verbatim (RSV1=0).
         self._compressor = compressor
-        self.close_sent = False
+        #: The code of the CLOSE that was sent, 1005 for one without; and when
+        #: its write was through.
+        self.close_code: int | None = None
+        self.closed_at = float('inf')
 
     def _frame_payload(self, raw: bytes,
                        opcode: WSOpcode) -> tuple[bytes, bytes]:
@@ -1738,11 +1751,17 @@ class WebSocketSender(BaseSender):
             raw = self._compressor.compress(raw)
         return encode_frame_header(len(raw), opcode, rsv1=rsv1), raw
 
-    async def _send_close(self, code: int) -> None:
+    async def close(self, code: int | None = WSCloseCode.NORMAL, reason: str | None = None) -> None:
+        """Send the one CLOSE of this side, without a code for ``None``."""
+        payload = close_payload(code, reason)
+        if self.close_code is not None:
+            return
         # Before the drain: a retirement may cancel it with the frame written.
-        self.close_sent = True
-        await self._write(encode_frame(code.to_bytes(2, 'big'),
-                                       opcode=WSOpcode.CLOSE))
+        self.close_code = WSCloseCode.NO_STATUS_RCVD if code is None else code
+        try:
+            await self._write(encode_frame(payload, opcode=WSOpcode.CLOSE))
+        finally:
+            self.closed_at = asyncio.get_running_loop().time()
 
     async def __call__(self, body: _WSSenderEvent | NativeWSMessage,
                        _status: int | None = None,
@@ -1761,7 +1780,8 @@ class WebSocketSender(BaseSender):
                             body.get('bytes', b''), WSOpcode.BINARY))
 
                 case ASGIEvent.WS_CLOSE:
-                    await self._send_close(body.get('code', WSCloseCode.NORMAL))
+                    code = body.get('code')
+                    await self.close(WSCloseCode.NORMAL if code is None else code, body.get('reason'))
 
                 case ASGIEvent.WS_ACCEPT:
                     pass  # handshake reply sent by HTTP1Actor._do_ws_handshake()
@@ -1778,11 +1798,10 @@ class WebSocketSender(BaseSender):
                             body.text.encode('utf-8'), WSOpcode.TEXT))
                     else:
                         await self._write_many(self._frame_payload(
-                            body.data or b'', WSOpcode.BINARY))
+                            body.data, WSOpcode.BINARY))
                 case NativeWSMessage.CLOSE:
-                    await self._send_close(body.code
-                                           if body.code is not None
-                                           else WSCloseCode.NORMAL)
+                    await self.close(WSCloseCode.NORMAL if body.code is None else body.code,
+                                     body.reason)
                 case NativeWSMessage.ACCEPT:
                     pass
                 case _:
@@ -1793,6 +1812,52 @@ class WebSocketSender(BaseSender):
         raise TypeError(
             f'WebSocketSender expected a NativeWSMessage or a dict, '
             f'got {type(body)!r}')
+
+
+class _StreamWebSocketSender(_Turns, WebSocketSender):
+    """For a writer that waits in the middle of a write: one message at a time.
+
+    A message is compressed only in its turn.  Were one compressed and not sent,
+    the next would refer to what the client never got (RFC 7692 §7.2.3).
+    """
+
+    __slots__ = ('_turns',)
+
+    def __init__(self, writer: AbstractWriter, *, compressor=None):
+        super().__init__(writer, compressor=compressor)
+        self._turns = None
+
+    async def _in_turn(self, send, *args) -> None:
+        if self._turns is None:
+            self._turns = ()
+        else:
+            await self._next_turn()
+        whole = False
+        try:
+            await send(*args)
+            whole = True
+        finally:
+            if not whole and self._compressor is not None:
+                self._compressor.forget()
+            if self._turns:
+                self._pass_turn()
+            else:
+                self._turns = None
+
+    async def __call__(self, body: _WSSenderEvent | NativeWSMessage, _status=None, _headers=()):
+        kind = body.kind if isinstance(body, NativeWSMessage) else body.get('type')
+        if kind == NativeWSMessage.CLOSE or kind == ASGIEvent.WS_CLOSE:
+            await super().__call__(body)
+        else:
+            await self._in_turn(self._message, body)
+
+    async def _message(self, body: _WSSenderEvent | NativeWSMessage) -> None:
+        if self.close_code is not None:
+            raise client_gone(_OVER)
+        await super().__call__(body)
+
+    async def close(self, code: int | None = WSCloseCode.NORMAL, reason: str | None = None) -> None:
+        await self._in_turn(super().close, code, reason)
 
 
 class SenderFactory:
@@ -1827,5 +1892,6 @@ class SenderFactory:
 
     @staticmethod
     def websocket(stream_writer, *, compressor=None) -> WebSocketSender:
-        return WebSocketSender(SenderFactory._ensure_writer(stream_writer),
-                               compressor=compressor)
+        writer = SenderFactory._ensure_writer(stream_writer)
+        kind = _StreamWebSocketSender if writer.waits_mid_write else WebSocketSender
+        return kind(writer, compressor=compressor)

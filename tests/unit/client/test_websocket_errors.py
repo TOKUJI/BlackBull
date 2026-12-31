@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from hashlib import sha1
 from pathlib import Path
 import ssl
-import struct
 
 from hpack import Encoder
 import pytest
@@ -408,7 +407,7 @@ async def test_cancelled_reader_join_is_resumed_after_transport_cleanup(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['h1', 'h2'])
-async def test_invalid_close_code_still_releases_reader(monkeypatch, transport):
+async def test_a_close_after_a_refused_code_still_releases_the_reader(monkeypatch, transport):
     cleaned = asyncio.Event()
     original = recipient.WebSocketRecipient.shutdown
 
@@ -418,8 +417,9 @@ async def test_invalid_close_code_still_releases_reader(monkeypatch, transport):
 
     monkeypatch.setattr(recipient.WebSocketRecipient, 'shutdown', shutdown)
     async with _session(transport, b'') as session:
-        with pytest.raises((OverflowError, ValueError, struct.error)):
+        with pytest.raises(ValueError):
             await session.close(code=65536)
+        await session.close(drain_timeout=0)
         assert cleaned.is_set()
 
 

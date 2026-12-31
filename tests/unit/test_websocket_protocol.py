@@ -430,7 +430,7 @@ class TestPingPong:
         """
         ping_payload = b'\x01\x02\x03\x04'
         frames = (_make_client_frame(ping_payload, opcode=0x9)
-                  + _make_client_frame(b'', opcode=0x8))  # close to end loop
+                  + _make_client_frame(b'\x03\xe8', opcode=0x8))  # close to end loop
         handler = self._make_handler(frames)
         await handler.receive()       # connect
         await handler.receive()       # ping → pong, then close → disconnect
@@ -1345,7 +1345,7 @@ class TestReceivePastTerminalConsistency:
     async def test_post_terminal_receive_answers_disconnect(self, depth):
         """One message + a clean CLOSE; the receive after the terminal returns
         a disconnect with the same code — it must never block."""
-        raw = _make_client_frame(b'hello') + _make_client_frame(b'', opcode=0x8)
+        raw = _make_client_frame(b'hello') + _make_client_frame(b'\x03\xe8', opcode=0x8)
         wrapper = _RecipientWrapper(raw, ws_queue_depth=depth)
 
         seq = []
@@ -1365,7 +1365,7 @@ class TestReceivePastTerminalConsistency:
     async def test_both_modes_identical_sequence_past_terminal(self):
         """The two modes must produce identical event sequences including the
         post-terminal receive — consistency between modes is the contract."""
-        raw = _make_client_frame(b'hello') + _make_client_frame(b'', opcode=0x8)
+        raw = _make_client_frame(b'hello') + _make_client_frame(b'\x03\xe8', opcode=0x8)
         sequences = []
         for depth in (0, 8):
             wrapper = _RecipientWrapper(raw, ws_queue_depth=depth)

@@ -537,7 +537,7 @@ async def test_a_session_fires_only_the_websocket_events_once():
     assert d['path'] == '/ws' and d['subprotocol'] is None and isinstance(d['client_ip'], str)
     assert isinstance(d['connection_id'], str) and d['connection_id'] and 'conn' in d
     gone = seen['websocket_disconnected'][0].detail
-    assert set(gone) == {'conn', 'connection_id', 'client_ip', 'path', 'code'}
+    assert set(gone) == {'conn', 'connection_id', 'client_ip', 'path', 'code', 'reason'}
     assert gone['connection_id'] == d['connection_id'] and gone['path'] == '/ws'
     assert isinstance(gone['code'], int)
 

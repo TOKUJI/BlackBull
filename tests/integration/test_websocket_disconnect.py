@@ -1040,7 +1040,7 @@ def test_the_end_of_another_websocket_is_an_error_of_the_handler():
             errors.append(event.detail['exception'])
 
         async with served(app) as server:
-            assert await (await server.websocket()).recv() is None
+            assert await (await server.websocket()).recv() == (CLOSE, (1011).to_bytes(2, 'big'))
 
     asyncio.run(main())
     assert [type(exc) for exc in errors] == [WebSocketDisconnect]

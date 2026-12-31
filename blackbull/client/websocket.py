@@ -21,7 +21,8 @@ from ..server.recipient import (_WS_EVENT_QUEUE_DEPTH, AbstractReader,
                                 WebSocketRecipient)
 from ..server.sender import AbstractWriter, AsyncioWriter
 from ..env import get_settings
-from ..server.ws_codec import WSOpcode, encode_frame
+from ..server.constants import WSCloseCode
+from ..server.ws_codec import MAX_CONTROL_PAYLOAD, WSOpcode, close_payload, encode_frame
 from ..utils import create_eager_task
 from ..websocket import _Messages
 from ._connect import (DEFAULT_CONNECT_TIMEOUT, ClientConnection, _TransportOwner,
@@ -69,13 +70,15 @@ class _ClientWebSocketRecipient(WebSocketRecipient):
             self._reply_done = asyncio.get_running_loop().create_future()
             try:
                 with suppress(Exception):
-                    await self.write_close(code.to_bytes(2, 'big'), self._writer.write)
+                    await self.write_close(
+                        close_payload(None if code == WSCloseCode.NO_STATUS_RCVD else code),
+                        self._writer.write)
             finally:
                 self._reply_done.set_result(None)
 
-    async def _close_channel(self, code: int) -> None:
+    async def _end_connection(self, answer: int | None = None) -> None:
+        await super()._end_connection(answer)
         self.begin_close()
-        await super()._close_channel(code)
 
     def _receive_error(self, error: RecipientProtocolError) -> ProtocolError:
         translated = ProtocolError(str(error))
@@ -157,7 +160,9 @@ class WebSocketSession(_Messages):
         await self._send_frame(data, WSOpcode.BINARY)
 
     async def ping(self, data: bytes = b'') -> None:
-        """Send a PING carrying *data*; the peer's PONG is not surfaced."""
+        """Send a PING carrying *data*, at most 125 octets; the peer's PONG is not surfaced."""
+        if len(data) > MAX_CONTROL_PAYLOAD:
+            raise ValueError(f'a PING carries at most {MAX_CONTROL_PAYLOAD} octets')
         await self._send_frame(data, WSOpcode.PING)
 
     async def receive(self) -> str | bytes:
@@ -170,13 +175,14 @@ class WebSocketSession(_Messages):
 
         Peer draining is bounded by *drain_timeout*. Concurrent calls wait
         for cleanup; cancellation propagates after cleanup finishes.
+        Raises ``ValueError`` for a *code* that must not be sent.
         """
         if self._closed:
             await self._wait_closed()
             return
+        payload = close_payload(code)
         self._closed = True
         try:
-            payload = code.to_bytes(2, 'big')
             try:
                 try:
                     end = self._end_send

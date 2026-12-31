@@ -33,7 +33,7 @@ no sentinel event to test for, and no `try`/`except` around it.
 | Call | Does |
 |---|---|
 | `await ws.accept(subprotocol=None, headers=None)` | Completes the handshake. *headers* are extra response fields, in order and with duplicates kept. |
-| `await ws.close(code=1000, reason=None)` | Closes. Before `accept()`, it rejects the handshake with HTTP 403. Idempotent. |
+| `await ws.close(code=1000, reason=None)` | Closes. Before `accept()`, it rejects the handshake with HTTP 403. Idempotent. `ValueError` for a code that must not be sent (such as 1005 or 1006) and for a reason over 123 octets of UTF-8. |
 | `await ws.reject(response)` | Rejects a pending handshake with a complete `Response` and a 3xx–5xx status. |
 | `await ws.send_text(str)` / `send_bytes(bytes)` | Sends one complete message.  Raises `WebSocketDisconnect` once the client has left. |
 | `await ws.send_json(obj, binary=False)` | Serialises and sends. |
@@ -186,10 +186,22 @@ async def audited(ws: WebSocket):
         logger.info('closed: %s %s', exc.code, exc.reason)
 ```
 
+The code is the one the client sent, 1005 for a CLOSE without one.  If it sent
+no CLOSE, it is the code the server sent, else 1006.  The
+`websocket_disconnected` event and the access log report the same code.
+
+### When the handler ends
+
+A handler need not call `close()`: the server sends CLOSE 1000 when it returns,
+and 1011 when it raises.  The server then reads until the client has answered,
+for up to `BB_WS_CLOSE_TIMEOUT` (default 10 s), before it closes the
+connection, so that a client that is still reading loses no message.
+
 ### When the client leaves
 
-`receive()` and the sends raise `WebSocketDisconnect`, with code 1006 if the
-client went without a CLOSE.  Leaving the handler by that exception is an
+`accept()`, `receive()` and the sends raise `WebSocketDisconnect`, with code 1006
+if the client went without a CLOSE.  Only `receive()` reads: `accept()` succeeds
+for a client whose CLOSE has come and whose connection is still open.  Leaving the handler by that exception is an
 ordinary end, not an error, so a handler that only sends needs no check:
 
 ```python
@@ -223,7 +235,7 @@ than 2027-12-01.  Each step has an object equivalent:
 | `await receive()` for `websocket.connect`, then send `websocket.accept` | `await ws.accept()` |
 | send `websocket.close` | `await ws.close(code, reason)` |
 | `await receive()` for `websocket.receive` | `await ws.receive()`, or `async for message in ws` |
-| a `websocket.disconnect` event | `WebSocketDisconnect`, with its `code` |
+| a `websocket.disconnect` event | `WebSocketDisconnect`, with its `code` and `reason` |
 | send `websocket.send` | `ws.send_text()`, `ws.send_bytes()`, `ws.send_json()` |
 
 A handler that keeps the triplet signature can build the object on the

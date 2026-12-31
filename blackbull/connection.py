@@ -42,7 +42,10 @@ def mark_disconnected(target) -> None:
 # Compatibility scope key for reusing the actor-owned Connection.
 CONNECTION_STASH_KEY = '_connection'
 
-_ASGI_INFO = {'version': '3.0', 'spec_version': '2.2'}
+#: By scope type.  From 2.4 on, an HTTP app may rely on ``send`` to raise once
+#: the client has left, and not listen for ``http.disconnect``.
+_ASGI_INFO = {'http': {'version': '3.0', 'spec_version': '2.4'},
+              'websocket': {'version': '3.0', 'spec_version': '2.2'}}
 
 
 # Field registry shared by native/ASGI conversions.
@@ -128,6 +131,7 @@ _CONNECTION_FIELDS: list[_FieldSpec] = [
     _FieldSpec('_receive',       None, None, None),   # ASGI receive channel
     _FieldSpec('_disconnected',  None, None, None),   # client-disconnect flag (actor→app)
     _FieldSpec('_ws',            None, None, None),   # WebSocket handshake internals bag
+    _FieldSpec('_asgi',          None, None, None),   # the external server's ``asgi``
 ]
 
 
@@ -250,6 +254,8 @@ class Connection:
     _disconnected: bool = field(default=False, compare=False, repr=False)
     # Native-only WebSocket handshake data; never add it to an ASGI scope.
     _ws: dict[str, Any] | None = field(default=None, compare=False, repr=False)
+    # What an external server promises: BlackBull's own promise does not hold there.
+    _asgi: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     # ---- path params (lazy — allocated on first access) ------------------
 
@@ -309,7 +315,7 @@ class Connection:
         that ``state`` and ``extensions`` are shared by reference so a
         buffering middleware's writes reach the handler.
         """
-        scope: dict = {'asgi': _ASGI_INFO.copy()}
+        scope: dict = {'asgi': self._asgi_info()}
         for spec in _SCOPE_FIELDS:
             scope[spec.scope_key] = spec.to_scope(getattr(self, spec.attr))
         return scope
@@ -345,7 +351,11 @@ class Connection:
             kwargs['raw_path'] = kwargs.get('path', '').encode('utf-8')
         conn = cls(**kwargs)
         conn._receive = raw_receive(receive)
+        conn._asgi = scope.get('asgi')
         return conn
+
+    def _asgi_info(self) -> dict:
+        return dict(self._asgi or _ASGI_INFO.get(self.type) or _ASGI_INFO['http'])
 
     def to_asgi_scope(self, *, force_asgi: bool = False) -> dict:
         """Build the compatibility scope with its native Connection stashed.
@@ -381,7 +391,7 @@ class Connection:
         client = self.client
         server = self.server
         scope = {
-            'asgi': _ASGI_INFO.copy(),
+            'asgi': self._asgi_info(),
             'type': self.type,
             'http_version': self.http_version,
             'method': self.method,

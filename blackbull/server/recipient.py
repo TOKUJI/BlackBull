@@ -18,10 +18,11 @@ from ..protocol.http1 import (ChunkedDecoder, FieldsTooLarge, IncompleteReadErro
 from .cap_log import log_cap_hit
 from . import deadline as _deadline
 from .deadline import Deadline, ReadDeadline
-from .sender import AbstractWriter, AsyncioWriter
+from .sender import AbstractWriter, AsyncioWriter, WebSocketSender
 from .ws_codec import (
     FramePayloadTooLarge, InvalidFrameLength, MessageTooLarge, WSOpcode,
-    WSFrameHeader, encode_frame, read_extended_length, read_frame_header, read_payload,
+    MAX_CONTROL_PAYLOAD, WSFrameHeader, close_payload, encode_frame, parse_close,
+    read_extended_length, read_frame_header, read_payload,
 )
 from .constants import WSCloseCode
 from .rate_window import ByteRateFloor, RateWindow
@@ -31,6 +32,7 @@ from ..connection import Connection, disconnected, mark_disconnected
 from ..request import ClientDisconnected, OneReader, client_gone
 from ..protocol.frame_types import FrameBase, Data, DEFAULT_INITIAL_WINDOW_SIZE, ErrorCodes
 from ..event import Event, EventDispatcher
+from ..utils import create_eager_task
 import logging
 
 logger = logging.getLogger(__name__)
@@ -89,9 +91,9 @@ _EVENT_CAP_MULTIPLIER = 16
 _WS_CLOSED = object()
 
 
-def _ws_disconnect(code: int | None):
+def _ws_disconnect(code: int | None, reason: str | None = None):
     from ..websocket import WebSocketDisconnect  # noqa: PLC0415
-    return WebSocketDisconnect(code or WSCloseCode.ABNORMAL)
+    return WebSocketDisconnect(code or WSCloseCode.ABNORMAL, reason)
 
 
 # RFC 6455 §5.5 control opcodes.
@@ -126,46 +128,6 @@ class ProtocolError(Exception):
     def __init__(self, message: str, close_code: int = 1002):
         super().__init__(message)
         self.close_code = close_code
-
-
-def _is_valid_close_code(code: int) -> bool:
-    """RFC 6455 §7.4 — which close codes may appear on the wire.
-
-    Allowed: 1000–1011 (defined), 3000–4999 (registered + private use).
-    Disallowed even though numerically in 1000-range: 1004 (reserved),
-    1005 (no status), 1006 (abnormal — TCP-only marker), 1015 (TLS-only
-    marker).  1012-1014 are defined but accepting them is fine.
-    """
-    if code in (1004, 1005, 1006, 1015):
-        return False
-    if 1000 <= code <= 1015:
-        return True
-    if 3000 <= code <= 4999:
-        return True
-    return False
-
-
-def _parse_close_payload(payload: bytes) -> tuple[int, bool]:
-    """Decode a CLOSE frame payload.
-
-    Returns ``(code, ok)`` where ``ok`` is False when the payload violates
-    RFC 6455 §5.5.1 — length 1 (truncated code), disallowed code value, or
-    non-UTF-8 reason text.  Empty payload is permitted and maps to code
-    1000 (NORMAL).
-    """
-    if not payload:
-        return 1000, True
-    if len(payload) == 1:
-        return 1002, False
-    code = int.from_bytes(payload[:2], 'big', signed=False)
-    if not _is_valid_close_code(code):
-        return 1002, False
-    if len(payload) > 2:
-        try:
-            payload[2:].decode('utf-8')
-        except UnicodeDecodeError:
-            return 1002, False
-    return code, True
 
 
 class AbstractReader(ABC):
@@ -1150,6 +1112,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
 
     #: The peer's CLOSE has come: it sends nothing more.
     close_received = False
+    #: The peer has had its time to answer this side's CLOSE.
+    gave_up = False
 
     def __init__(self, reader: AbstractReader, writer: AbstractWriter, *,
                  require_masked: bool = True,
@@ -1162,8 +1126,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                  on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
                  has_listeners: Callable[[], bool] | None = None,
                  on_end: Callable[[], Awaitable[None]] | None = None,
+                 sender: WebSocketSender | None = None,
                  ws_idle_timeout: float | None = None,
                  ws_pong_timeout: float | None = None,
+                 ws_close_timeout: float = 0.0,
                  frame_cap_name: str = 'ws_max_frame_payload',
                  message_cap_name: str = 'ws_max_message_size'):
         super().__init__(reader)
@@ -1209,7 +1175,15 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         # Stops the inline driver from touching a dead transport.
         self._read_finished = False
         #: The close code, once the session is over: nothing is sent after it.
+        #: The peer's, else the one this side sent, else 1006 (RFC 6455 §7.1.5).
         self.terminal_code: int | None = None
+        self.terminal_reason: str | None = None     # the peer's
+        #: What sends this side's one CLOSE; ``None`` lets this class write it.
+        self._sender = sender
+        self._close_timeout = ws_close_timeout
+        #: Answers the peer's CLOSE and ends the connection, while the app goes on.
+        self._ending: asyncio.Task | None = None
+        self._answer_wait: asyncio.Timeout | None = None
         # The app has been told; receive() keeps answering a disconnect.
         self._terminal_delivered = False
         # ``None`` disables permessage-deflate, which makes any inbound RSV1=1
@@ -1248,10 +1222,18 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         """Read by ``Connection.disconnected``."""
         return self.terminal_code is not None
 
-    def _end(self, code: int) -> None:
+    def _end(self, code: int, reason: str | None = None) -> None:
         """The session is over; the first reason given is the one that counts."""
         if self.terminal_code is None:
-            self.terminal_code = code
+            self.terminal_code, self.terminal_reason = code, reason
+
+    def lost(self) -> None:
+        """The connection ended without a CLOSE of the peer."""
+        self._end(self._sent_code or WSCloseCode.ABNORMAL)
+
+    @property
+    def _sent_code(self) -> int | None:
+        return self._sender.close_code if self._sender is not None else None
 
     async def _emit(self, item) -> None:
         """Hand one ASGI event (or an exception to re-raise app-side) to the app.
@@ -1336,9 +1318,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         if h.opcode in _WS_CONTROL_OPS:
             if not h.fin:
                 raise ProtocolError('fragmented control frame')
-            if h.length > 125:
+            if h.length > MAX_CONTROL_PAYLOAD:
                 raise ProtocolError(
-                    f'control frame payload {h.length} > 125')
+                    f'control frame payload {h.length} > {MAX_CONTROL_PAYLOAD}')
             # Metered by count (env-vars.md, ``BB_FRAME_RATE_LIMIT``), and
             # checked before the payload is read: the answer to too many is to
             # stop, not to keep reading them faster.
@@ -1382,21 +1364,17 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         try:
             return await self._read_step()
         except (asyncio.IncompleteReadError, IncompleteReadError):
-            await self._close_channel(WSCloseCode.ABNORMAL)
+            self.lost()
+            await self._finish(_WS_CLOSED)
             return True
         except ProtocolError as exc:
+            # Raised back to the app on its next receive().
             self._end(exc.close_code)
-            error = self._receive_error(exc)
-            await self._or_keep(self._send_close(exc.close_code), error)
-            await self._emit_disconnected(exc.close_code)
-            # Any exception in the read loop is raised back to the app on its
-            # next receive(); the close frame has already gone out.
-            await self._finish(error)
+            await self._finish(self._receive_error(exc), exc.close_code)
             return True
         except Exception as exc:
-            self._end(WSCloseCode.ABNORMAL)
-            await self._or_keep(self._send_close(WSCloseCode.INTERNAL_ERROR), exc)
-            await self._finish(exc)
+            self._end(WSCloseCode.INTERNAL_ERROR)
+            await self._finish(exc, WSCloseCode.INTERNAL_ERROR)
             return True
 
     async def _read_loop(self) -> None:
@@ -1490,12 +1468,9 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             # RFC 6455 §5.5.1 — an endpoint that has not sent one MUST answer a
             # Close frame, echoing the peer's status code if present; on any
             # violation of the code or the reason text, send 1002 instead.
-            code, reason_ok = _parse_close_payload(payload)
-            if not reason_ok:
-                code = WSCloseCode.PROTOCOL_ERROR
-            self._end(code)
-            await self._or_keep(self._send_close(code), _WS_CLOSED)
-            await self._close_channel(code)
+            code, reason = parse_close(payload) or (WSCloseCode.PROTOCOL_ERROR, None)
+            self._end(code, reason)
+            await self._finish(_WS_CLOSED, code)
             return True
         if opcode == WSOpcode.PING:
             pong = self._encode_frame(payload, WSOpcode.PONG)
@@ -1507,8 +1482,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
     async def _handle_unknown_opcode(self) -> None:
         """Send a CLOSE frame and emit a disconnect event for an unknown opcode."""
         self._end(WSCloseCode.PROTOCOL_ERROR)
-        await self._or_keep(self._send_close(WSCloseCode.PROTOCOL_ERROR), _WS_CLOSED)
-        await self._close_channel(WSCloseCode.PROTOCOL_ERROR)
+        await self._finish(_WS_CLOSED, WSCloseCode.PROTOCOL_ERROR)
 
     def _encode_frame(self, payload: bytes, opcode: WSOpcode | int) -> bytes:
         """A frame this end sends: masked unless this end is the server."""
@@ -1516,22 +1490,28 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                             mask=not self._require_masked)
 
     async def _send_close(self, code: int) -> None:
-        """Best-effort CLOSE frame: the peer's socket may already be gone."""
-        close = self._encode_frame(code.to_bytes(2, 'big'), WSOpcode.CLOSE)
+        """Best-effort CLOSE frame, 1005 being one without a code: the peer's
+        socket may already be gone."""
+        sent = None if code == WSCloseCode.NO_STATUS_RCVD else code
         with contextlib.suppress(Exception):
-            await self._writer.write(close)
+            if self._sender is not None:
+                await self._sender.close(sent)
+            else:
+                await self._writer.write(self._encode_frame(close_payload(sent), WSOpcode.CLOSE))
 
-    async def _close_channel(self, code: int) -> None:
-        """Fire ``websocket_disconnected`` and end the channel with *code*."""
-        self._end(code)
-        await self._emit_disconnected(code)
-        await self._finish(_WS_CLOSED)
-
-    async def _finish(self, item) -> None:
-        """The read side is done, and *item* is the last the app gets."""
-        if self._on_end is not None:
-            await self._on_end()        # first: a full queue holds up the item
+    async def _finish(self, item, answer: int | None = None) -> None:
+        """The read side is done, and *item* is the last the app gets: at once,
+        for the CLOSE *answer* may wait behind what the peer does not take."""
+        if self._ending is None:
+            self._ending = create_eager_task(self._end_connection(answer))
+        await self._emit_disconnected(self.terminal_code)
         await self._emit(item)
+
+    async def _end_connection(self, answer: int | None = None) -> None:
+        if answer is not None:
+            await self._send_close(answer)
+        if self._on_end is not None:
+            await self._on_end()
 
     async def _emit_disconnected(self, code: int) -> None:
         """Emit websocket_disconnected exactly once per connection.
@@ -1554,6 +1534,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                     'client_ip':     client[0] if client else '',
                     'path':          path,
                     'code':          code,
+                    'reason':        self.terminal_reason,
                 },
             ))
 
@@ -1630,6 +1611,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         self._watchdog.arm(_deadline.TICK_S)
         reader, queue = self._reader, self._event_queue
         now = asyncio.get_running_loop().time()
+        closing = self._sent_code is not None and self.terminal_code is None
+        if closing and now >= self._answer_due():
+            self.give_up()
+            closing = False
         over = self.terminal_code is not None or reader.ended
         buffered = reader.buffered_len()
         heard = (over, self._inbound_seq, buffered,
@@ -1641,7 +1626,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                 self._heard_at = now
                 self._on_overdue()
         elif (0 < self._ws_idle_timeout <= now - self._heard_at and self._answer_by is None
-              and not reader.full):     # else its silence is this side's doing
+              and not closing and not reader.full):     # else its silence is this side's doing
             self._check_liveness(now)
         if self._answer_by is not None:
             if now >= self._answer_by:
@@ -1684,7 +1669,42 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         if self._on_end is not None:
             await self._on_end()
 
-    async def shutdown(self, *, close_code: int | None = None) -> None:
+    def give_up(self) -> None:
+        """The peer has not answered this side's CLOSE in time.  *on_end* closes
+        the connection, which ends the wait of whoever reads."""
+        self.lost()
+        self.gave_up = self._close_timeout > 0
+        self._ending = create_eager_task(self._end_connection())
+
+    async def drop_arrived(self) -> None:
+        """Read what has come and nobody will take; a CLOSE among it is answered."""
+        self._on_message = None
+        self._pending.clear()
+        if self._event_queue is None and not self._reading:
+            await self._catch_up()
+            self._pending.clear()
+
+    def _answer_due(self) -> float:
+        assert self._sender is not None
+        return self._sender.closed_at + self._close_timeout
+
+    async def wait_closed(self) -> None:
+        """Read, and drop, what the peer sends before it answers this side's CLOSE."""
+        try:
+            async with asyncio.timeout_at(self._answer_due()) as self._answer_wait:
+                while self.terminal_code is None:
+                    await self._next_item()
+        except TimeoutError:
+            self.give_up()
+
+    def hurry(self, seconds: float) -> None:
+        """Give the peer no more than *seconds* from now to answer this side's CLOSE."""
+        self._close_timeout = min(self._close_timeout, asyncio.get_running_loop().time()
+                                  + seconds - self._sender.closed_at)
+        if self._answer_wait is not None:
+            self._answer_wait.reschedule(self._answer_due())
+
+    async def shutdown(self) -> None:
         """Stop the watchdog and the read loop, waiting up to 5 seconds, and
         end the session.
 
@@ -1714,12 +1734,15 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                     task.result()
                 except asyncio.CancelledError:
                     pass  # Expected: the task was cancelled intentionally.
+        ending, self._ending = self._ending, None
+        if ending is not None and not ending.done():
+            # The peer may take nothing more; the caller ends the connection anyway.
+            await asyncio.wait({ending}, timeout=self._close_timeout)
+            ending.cancel()
         # Each refers back, to this recipient or to its actor.
         self._watchdog = self._on_message = self._on_end = self._on_overdue = self._conn = None
-        if self.terminal_code is None:
-            self.terminal_code = close_code or WSCloseCode.ABNORMAL
-            if close_code is not None and not self._read_finished:
-                await self._send_close(close_code)
+        self._sender = None
+        self.lost()
         self._deliver_end()
 
     async def _next_item(self):
@@ -1776,7 +1799,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         # Already consumed — the caller is re-entering; surface the terminal
         # state rather than silently eating the client's first message.
         if self._terminal_delivered or self._read_finished:
-            raise _ws_disconnect(self.terminal_code)
+            raise _ws_disconnect(self.terminal_code, self.terminal_reason)
 
     async def next_message(self) -> str | bytes:
         """The next complete application message: ``str`` text, ``bytes`` binary.
@@ -1795,7 +1818,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         item = await self._next_item()
         if item is _WS_CLOSED:
             self._deliver_end()
-            raise _ws_disconnect(self.terminal_code)
+            raise _ws_disconnect(self.terminal_code, self.terminal_reason)
         if isinstance(item, Exception):
             self._deliver_end()
             raise item
@@ -1814,8 +1837,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         item = await self._next_item()
         if item is _WS_CLOSED:
             self._deliver_end()
-            return {'type': ASGIEvent.WS_DISCONNECT,
-                    'code': self.terminal_code or WSCloseCode.ABNORMAL}
+            event = {'type': ASGIEvent.WS_DISCONNECT, 'code': self.terminal_code}
+            if self.terminal_reason is not None:
+                event['reason'] = self.terminal_reason
+            return event
         if isinstance(item, Exception):
             self._deliver_end()
             raise item
@@ -1865,7 +1890,8 @@ class RecipientFactory:
                   decompressor=None,
                   on_message: Callable[[str | bytes], Awaitable[None]] | None = None,
                   has_listeners: Callable[[], bool] | None = None,
-                  on_end: Callable[[], Awaitable[None]] | None = None) -> WebSocketRecipient:
+                  on_end: Callable[[], Awaitable[None]] | None = None,
+                  sender: WebSocketSender | None = None) -> WebSocketRecipient:
         if not isinstance(writer, AbstractWriter):
             writer = AsyncioWriter(writer)
         # The liveness probe is read here, not in the recipient: this factory is
@@ -1875,6 +1901,7 @@ class RecipientFactory:
         return WebSocketRecipient(reader, writer, dispatcher=dispatcher, conn=conn,
                                   ws_queue_depth=ws_queue_depth,
                                   decompressor=decompressor, on_message=on_message,
-                                  has_listeners=has_listeners, on_end=on_end,
+                                  has_listeners=has_listeners, on_end=on_end, sender=sender,
                                   ws_idle_timeout=_cfg.ws_idle_timeout,
-                                  ws_pong_timeout=_cfg.ws_pong_timeout)
+                                  ws_pong_timeout=_cfg.ws_pong_timeout,
+                                  ws_close_timeout=_cfg.ws_close_timeout)

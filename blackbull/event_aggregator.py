@@ -233,4 +233,5 @@ class EventAggregator:
             "client_ip":     client[0] if client else '',
             "path":          path,
             "code":          code,
+            "reason":        getattr(conn._receive, 'terminal_reason', None),
         }), timeout=timeout)

@@ -25,6 +25,8 @@ class DeflateParams:
     client_no_context_takeover: bool = False
     server_max_window_bits:     int = 15
     client_max_window_bits:     int = 15
+    #: The offer named ``server_max_window_bits``: the answer must, too (§7.1.2.1).
+    server_window_offered: bool = False
 
 
 def negotiate_offer(headers) -> tuple[DeflateParams | None, bytes | None]:
@@ -132,6 +134,8 @@ def _accept_offer(raw_offer: bytes) -> DeflateParams | None:
                     cb = w
         else:
             return None
+    if is_extension_name:
+        return None         # an empty list element
     # Assembly: absent constraints stay at the defaults.
     server_w = sb if sb is not None else 15
     client_w = cb if cb is not None else 15
@@ -142,6 +146,7 @@ def _accept_offer(raw_offer: bytes) -> DeflateParams | None:
         client_no_context_takeover=cnc,
         server_max_window_bits=server_w,
         client_max_window_bits=client_w,
+        server_window_offered=sb is not None,
     )
 
 
@@ -165,15 +170,14 @@ def _measure_served_wbits() -> frozenset[int]:
 def _render(p: DeflateParams) -> bytes:
     """Produce the Sec-WebSocket-Extensions response value for ``p``.
 
-    Emit only non-default parameters — ``server_max_window_bits`` and
-    ``client_max_window_bits`` are omitted when they are 15 (the default).
+    ``client_max_window_bits`` is omitted when it is 15 (the default).
     """
     out = [b'permessage-deflate']
     if p.server_no_context_takeover:
         out.append(b'server_no_context_takeover')
     if p.client_no_context_takeover:
         out.append(b'client_no_context_takeover')
-    if p.server_max_window_bits != 15:
+    if p.server_window_offered:
         out.append(b'server_max_window_bits=' + str(p.server_max_window_bits).encode())
     if p.client_max_window_bits != 15:
         out.append(b'client_max_window_bits=' + str(p.client_max_window_bits).encode())
@@ -188,7 +192,7 @@ class InboundDecompressor:
     is recreated for every message; otherwise the same inflater is reused so
     the sliding-window context carries forward across messages.
     """
-    __slots__ = ('_wbits', '_reset_per_message', '_inflater')
+    __slots__ = ('_wbits', '_reset_per_message', '_inflater', '_recent')
 
     def __init__(self, wbits: int, reset_per_message: bool):
         # wbits is the *client*'s compression window; receiver inflates with
@@ -196,6 +200,9 @@ class InboundDecompressor:
         self._wbits = -wbits
         self._reset_per_message = reset_per_message
         self._inflater = zlib.decompressobj(wbits=self._wbits)
+        #: The last ``1 << wbits`` octets and at most as many more: the window of
+        #: an inflater that ended, which zlib does not give back.
+        self._recent = bytearray()
 
     def decompress(self, payload: bytes, *, max_length: int | None = None) -> bytes:
         """Inflate one whole compressed message.  Raises ``zlib.error`` on bad data.
@@ -225,8 +232,19 @@ class InboundDecompressor:
                 # decode the next message against a corrupt context.
                 self._inflater = zlib.decompressobj(wbits=self._wbits)
                 raise MessageTooLarge(len(out), max_length)
+        inflater = self._inflater
+        if inflater.eof and inflater.unused_data not in (
+                _DEFLATE_TAIL, b'\0' + _DEFLATE_TAIL):
+            raise zlib.error('data behind the final block')
         if self._reset_per_message:
             self._inflater = zlib.decompressobj(wbits=self._wbits)
+            return out
+        recent, window = self._recent, 1 << -self._wbits
+        recent += out[-window:]
+        if len(recent) > 2 * window:
+            del recent[:-window]
+        if inflater.eof:        # §7.2.3.4 lets a message end the DEFLATE stream
+            self._inflater = zlib.decompressobj(wbits=self._wbits, zdict=recent[-window:])
         return out
 
 
@@ -250,8 +268,12 @@ class OutboundCompressor:
         if out.endswith(_DEFLATE_TAIL):
             out = out[:-4]
         if self._reset_per_message:
-            self._deflater = zlib.compressobj(wbits=self._wbits, level=zlib.Z_DEFAULT_COMPRESSION)
+            self.forget()
         return out
+
+    def forget(self) -> None:
+        """Let the next message refer to none before it."""
+        self._deflater = zlib.compressobj(wbits=self._wbits, level=zlib.Z_DEFAULT_COMPRESSION)
 
 
 _SERVED_WBITS = _measure_served_wbits()

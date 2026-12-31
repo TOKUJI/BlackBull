@@ -17,7 +17,8 @@ from blackbull.protocol.frame_types import (
     FrameTypes, HeaderFrameFlags, DataFrameFlags,
     SettingFrameFlags,
 )
-from blackbull.server.ws_codec import encode_frame, WSOpcode
+from blackbull.server.ws_codec import WSOpcode
+from tests.harness import WebSocketWire, served
 
 
 # RFC 8441 support is opt-in (BB_H2_ENABLE_WEBSOCKET).  These tests exercise
@@ -132,37 +133,26 @@ def _make_ws_data_frame(ws_frame_bytes: bytes, stream_id: int = 1,
     return _make_raw_frame(FrameTypes.DATA, flags, stream_id, ws_frame_bytes)
 
 
-def _response_headers(writes) -> list[tuple[str, str]]:
-    """Every (name, value) pair from the HEADERS frames written to the wire.
-
-    Strict on purpose: a decode failure must fail the test, never hide the
-    headers the test is about to assert on.
-    """
-    from hpack import Decoder
-    all_bytes = b''.join(writes)
-    out: list[tuple[str, str]] = []
-    decoder = Decoder()
-    i = 0
-    while i + 9 <= len(all_bytes):
-        length = int.from_bytes(all_bytes[i:i+3], 'big')
-        if all_bytes[i+3] == 0x01 and length > 0:  # HEADERS
-            for k, v in decoder.decode(all_bytes[i+9:i+9+length]):
-                out.append((k.decode() if isinstance(k, bytes) else k,
-                            v.decode() if isinstance(v, bytes) else v))
-        i += 9 + length
-    return out
+def _accepting(events: asyncio.Queue | None = None):
+    """An app that accepts, and puts the next event it receives into *events*."""
+    async def app(conn, receive, send):
+        await receive()
+        await send({'type': 'websocket.accept'})
+        event = await receive()
+        if events is not None:
+            events.put_nowait(event)
+            await receive()
+    return app
 
 
-def _echoed_ws_frame(writes) -> bytes:
-    """The payload of the first DATA frame sent back to the client."""
-    all_bytes = b''.join(writes)
-    i = 0
-    while i + 9 <= len(all_bytes):
-        length = int.from_bytes(all_bytes[i:i+3], 'big')
-        if all_bytes[i+3] == 0x00 and length > 0 and all_bytes[i+4] & 0x01 == 0:
-            return all_bytes[i+9:i+9+length]
-        i += 9 + length
-    raise AssertionError('no DATA frame echoed')
+async def _received(opcode: int, payload: bytes) -> dict:
+    """What the app receives for one frame of the client."""
+    events = asyncio.Queue()
+    async with served(_accepting(events)) as server:
+        ws = await server.websocket(http2=True)
+        await ws.send(opcode, payload)
+        async with asyncio.timeout(3):
+            return await events.get()
 
 
 def _make_h2_actor(app=None):
@@ -268,13 +258,13 @@ class TestExtendedConnectHandshake:
             await send({'type': 'websocket.accept'})
             captured['last_event'] = await receive()
 
-        handler, _, _ = _make_h2_actor(app)
-        headers, continuation = _make_split_extended_connect_frames()
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(), headers, continuation, None,
-        ])
-
-        await handler.run()
+        async with served(app) as server:
+            ws = WebSocketWire(await server.wire(), True)
+            await ws.wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + _client_settings()
+                               + b''.join(_make_split_extended_connect_frames()))
+            assert await ws.answered() == 200
+            await ws.leave('close')
+            assert (await ws.recv())[0] == WSOpcode.CLOSE
 
         assert captured['type'] == 'websocket'
         assert captured['first_event'] == {'type': 'websocket.connect'}
@@ -342,44 +332,19 @@ class TestExtendedConnectHandshake:
 
     async def test_accept_sends_200_response(self):
         """websocket.accept must trigger a :status 200 HEADERS frame (not 101)."""
-
-        writes = []
-
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept'})
-            await receive()
-
-        handler, _, writer = _make_h2_actor(app)
-        writer.write = MagicMock(side_effect=lambda b: writes.append(b))
-        writer.drain = AsyncMock()
-        frames = [_client_settings(), _make_extended_connect_frame(), None]
-        handler.receive = AsyncMock(side_effect=frames)
-        await handler.run()
-
-        assert (':status', '200') in _response_headers(writes), \
-            'Expected :status 200 HEADERS frame on websocket.accept'
+        async with served(_accepting()) as server:
+            ws = WebSocketWire(await server.wire(), True)
+            assert await ws.open('/ws') == 200
 
     async def test_subprotocol_included_in_200_headers(self):
-        writes = []
-
         async def app(conn, receive, send):
             await receive()
             await send({'type': 'websocket.accept', 'subprotocol': conn.subprotocols[-1]})
             await receive()
 
-        handler, _, writer = _make_h2_actor(app)
-        writer.write = MagicMock(side_effect=lambda b: writes.append(b))
-        writer.drain = AsyncMock()
-        frames = [_client_settings(),
-                  _make_extended_connect_frame(subprotocols=('json', 'chat')),
-                  None]
-        handler.receive = AsyncMock(side_effect=frames)
-        await handler.run()
-
-        assert (':status', '200') in _response_headers(writes)
-        assert ('sec-websocket-protocol', 'chat') in _response_headers(writes), (
-            'Expected sec-websocket-protocol: chat in 200 response headers')
+        async with served(app) as server:
+            ws = await server.websocket(http2=True, fields={'sec-websocket-protocol': 'json, chat'})
+            assert ('sec-websocket-protocol', 'chat') in ws.head
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +366,6 @@ class TestPermessageDeflateNegotiation:
         accepted offer echoes the extension line and the round trip
         carries RFC 7692 frames; a declined or absent offer answers
         plain and the plain round trip keeps working."""
-        from blackbull.server.permessage_deflate import (
-            InboundDecompressor, OutboundCompressor, negotiate)
         received = {}
 
         async def app(conn, receive, send):
@@ -413,48 +376,17 @@ class TestPermessageDeflateNegotiation:
             await send({'type': 'websocket.send', 'text': event['text']})
             await receive()
 
-        params = None
-        if compressed:
-            params, _ = negotiate(b'permessage-deflate')
-            assert params is not None, 'this runtime must serve the bare offer'
-            payload = OutboundCompressor(
-                wbits=params.client_max_window_bits,
-                reset_per_message=params.client_no_context_takeover,
-            ).compress(b'hello')
-            ws_bytes = encode_frame(payload, opcode=WSOpcode.TEXT,
-                                    mask=True, rsv1=True)
-        else:
-            ws_bytes = encode_frame(b'hello', opcode=WSOpcode.TEXT, mask=True)
-
-        handler, _, writer = _make_h2_actor(app)
-        writes = []
-        writer.write = MagicMock(side_effect=lambda b: writes.append(b))
-        writer.drain = AsyncMock()
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(),
-            _make_extended_connect_frame(extensions=extensions),
-            _make_ws_data_frame(ws_bytes, stream_id=1),
-            None,
-        ])
-        await handler.run()
-
-        headers = _response_headers(writes)
-        assert (':status', '200') in headers, headers
-        assert any(k == 'sec-websocket-extensions'
-                   and v.startswith('permessage-deflate')
-                   for k, v in headers) == expect_extension, headers
-        assert received.get('text') == 'hello'
-        echoed = _echoed_ws_frame(writes)
-        if compressed:
-            assert echoed[0] & 0x40, 'server echo must be RFC 7692 compressed'
-            out = InboundDecompressor(
-                wbits=params.server_max_window_bits,
-                reset_per_message=params.server_no_context_takeover,
-            ).decompress(echoed[2:])
-            assert out == b'hello'
-        else:
-            assert not echoed[0] & 0x40, 'a declined offer must echo plain'
-            assert echoed[2:] == b'hello'
+        async with served(app) as server:
+            ws = await server.websocket(
+                http2=True, fields={'sec-websocket-extensions': extensions} if extensions else None)
+            assert any(k == 'sec-websocket-extensions' and v.startswith('permessage-deflate')
+                       for k, v in ws.head) == expect_extension, ws.head
+            deflated = bytes.fromhex('ca48cdc9c90700')         # "hello", RFC 7692 section 7.2.3.1
+            await ws.send(0x40 | WSOpcode.TEXT if compressed else WSOpcode.TEXT,
+                          deflated if compressed else b'hello')
+            opcode, echoed = await ws.recv()
+            assert received.get('text') == 'hello'
+            assert (opcode, echoed) == (WSOpcode.TEXT, deflated if compressed else b'hello')
 
 
 @pytest.mark.asyncio
@@ -464,139 +396,38 @@ class TestDataExchange:
     async def test_text_message_received_by_app(self):
         """A masked RFC 6455 TEXT frame in a DATA frame must arrive as
         websocket.receive with text field."""
-        received = {}
-        done = asyncio.Event()
-
-        async def app(conn, receive, send):
-            await receive()          # websocket.connect
-            await send({'type': 'websocket.accept'})
-            event = await receive()  # websocket.receive
-            received.update(event)
-            done.set()
-            await receive()          # websocket.disconnect (EOF)
-
-        ws_bytes = encode_frame(b'hello', opcode=WSOpcode.TEXT, mask=True)
-        data_frame = _make_ws_data_frame(ws_bytes, stream_id=1)
-
-        handler, _, _ = _make_h2_actor(app)
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(),
-            _make_extended_connect_frame(),
-            data_frame,
-            None,
-        ])
-        await handler.run()
-
-        assert received.get('type') == 'websocket.receive'
-        assert received.get('text') == 'hello'
+        assert await _received(WSOpcode.TEXT, b'hello') == {
+            'type': 'websocket.receive', 'text': 'hello', 'bytes': None}
 
     async def test_binary_message_received_by_app(self):
         """A masked RFC 6455 BINARY frame must arrive as websocket.receive
         with bytes field."""
-        received = {}
-
-        async def app(conn, receive, send):
-            await receive()
-            await send({'type': 'websocket.accept'})
-            event = await receive()
-            received.update(event)
-            await receive()
-
-        payload = b'\x01\x02\x03'
-        ws_bytes = encode_frame(payload, opcode=WSOpcode.BINARY, mask=True)
-        data_frame = _make_ws_data_frame(ws_bytes, stream_id=1)
-
-        handler, _, _ = _make_h2_actor(app)
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(),
-            _make_extended_connect_frame(),
-            data_frame,
-            None,
-        ])
-        await handler.run()
-
-        assert received.get('type') == 'websocket.receive'
-        assert received.get('bytes') == payload
+        assert await _received(WSOpcode.BINARY, b'\x01\x02\x03') == {
+            'type': 'websocket.receive', 'text': None, 'bytes': b'\x01\x02\x03'}
 
     async def test_end_stream_delivers_disconnect(self):
         """A DATA frame with END_STREAM flag must result in websocket.disconnect
-        being returned from the app's receive()."""
-        received_events = []
-
-        async def app(conn, receive, send):
-            await receive()              # websocket.connect
-            await send({'type': 'websocket.accept'})
-            event = await receive()      # websocket.disconnect (from END_STREAM)
-            received_events.append(event)
-
-        # END_STREAM in DATA frame signals orderly closure (RFC 8441 §5)
-        empty_data_end = _make_ws_data_frame(b'', stream_id=1, end_stream=True)
-
-        handler, _, _ = _make_h2_actor(app)
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(),
-            _make_extended_connect_frame(),
-            empty_data_end,
-            None,
-        ])
-        await handler.run()
-
-        assert any(e.get('type') == 'websocket.disconnect'
-                   for e in received_events), (
-            'END_STREAM DATA frame must deliver websocket.disconnect to the app')
-        assert handler._stream_tasks == {}
-        assert handler._senders == {}
-        assert handler._recipients == {}
-        assert handler.root_stream.children == {}
-        assert handler._active_stream_count == 0
-        assert handler._ws_stream_count == 0
+        being returned from the app's receive(), and end the stream."""
+        events = asyncio.Queue()
+        async with served(_accepting(events)) as server:
+            ws = await server.websocket(http2=True)
+            await ws.wire.send(ws.h2_frame(0, 1, 1))        # orderly closure (RFC 8441 §5)
+            async with asyncio.timeout(3):
+                assert (await events.get())['type'] == 'websocket.disconnect'
+                assert await ws.recv() is None
 
     async def test_app_send_text_produces_data_frame(self):
         """websocket.send(text='hi') must result in DATA frame bytes on the wire
         containing a valid RFC 6455 TEXT frame payload."""
-
-        writes = []
-
         async def app(conn, receive, send):
             await receive()
             await send({'type': 'websocket.accept'})
             await send({'type': 'websocket.send', 'text': 'hi'})
             await receive()
 
-        handler, _, writer = _make_h2_actor(app)
-        writer.write = MagicMock(side_effect=lambda b: writes.append(b))
-        writer.drain = AsyncMock()
-        handler.receive = AsyncMock(side_effect=[
-            _client_settings(),
-            _make_extended_connect_frame(),
-            None,
-        ])
-        await handler.run()
-
-        # Scan written bytes for a DATA frame (type=0x00)
-        all_bytes = b''.join(writes)
-        data_payloads = []
-        i = 0
-        while i + 9 <= len(all_bytes):
-            length = int.from_bytes(all_bytes[i:i+3], 'big')
-            frame_type = all_bytes[i+3]
-            payload = all_bytes[i+9:i+9+length]
-            if frame_type == 0x00 and length > 0:  # DATA with body
-                data_payloads.append(payload)
-            i += 9 + length
-
-        # At least one DATA payload must decode as a text WebSocket frame with 'hi'
-        found = False
-        for dp in data_payloads:
-            if len(dp) >= 2 and (dp[0] & 0x0F) == WSOpcode.TEXT:
-                mask_bit = dp[1] & 0x80
-                raw_len = dp[1] & 0x7F
-                if not mask_bit and raw_len == len(b'hi'):
-                    text = dp[2:2+raw_len]
-                    if text == b'hi':
-                        found = True
-                        break
-        assert found, f'Expected TEXT WebSocket frame with "hi" in DATA payloads; got {data_payloads!r}'
+        async with served(app) as server:
+            ws = await server.websocket(http2=True)
+            assert await ws.recv(complete=True) == (WSOpcode.TEXT, b'hi')
 
 
 # ---------------------------------------------------------------------------
@@ -884,21 +715,13 @@ async def test_data_past_a_websocket_streams_window_is_reset():
 # ---------------------------------------------------------------------------
 
 class TestAcceptHeadersOnThe200:
-    def _headers_200(self, app, request_frame=None):
+    def _headers_200(self, app):
+        async def main():
+            async with served(app) as server:
+                ws = WebSocketWire(await server.wire(), True)
+                return ws.head if await ws.open('/ws') == 200 else None
 
-        writes = []
-
-        handler, _, writer = _make_h2_actor(app)
-        writer.write = MagicMock(side_effect=lambda b: writes.append(b))
-        writer.drain = AsyncMock()
-        frames = [_client_settings(),
-                  request_frame or _make_extended_connect_frame(),
-                  None]
-        handler.receive = AsyncMock(side_effect=frames)
-        asyncio.run(handler.run())
-
-        norm = _response_headers(writes)
-        return norm if (':status', '200') in norm else None
+        return asyncio.run(main())
 
     def test_accept_headers_reach_the_200_in_order(self):
         async def app(conn, receive, send):

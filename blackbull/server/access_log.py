@@ -221,7 +221,7 @@ class AccessLogRecord:
             return (f'{_escape(self.client_ip)} '
                     f'"{_escape(self.method)} {_escape(self.path)} '
                     f'WS/{_escape(self.http_version)}" '
-                    f'101 close={self.close_code} '
+                    f'{self.status} close={self.close_code} '
                     f'{self.duration_ms():.0f}ms')
         # Phase tracing needs sub-millisecond resolution and header-level
         # visibility into negotiation, so it bumps %.0f to %.3f and appends
