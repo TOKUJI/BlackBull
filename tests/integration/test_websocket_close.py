@@ -14,6 +14,7 @@ from tests.harness import WebSocketWire, served
 from tests.integration.test_connection_close import LOOPS, _freed
 from tests.integration.test_websocket_disconnect import (CLOSE, HTTP2, PING, PONG, TICK, _app, _until,
                                                          settings)  # noqa: F401
+from tests.unit.test_router import _TYPE_ERRORS
 
 pytestmark = pytest.mark.integration
 
@@ -160,7 +161,7 @@ def test_a_reason_is_sent(http2, close_timeout):
 
 
 BAD = pytest.mark.parametrize('code,reason', [
-    *((code, '') for code in (-1, 0, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000, 70_000, '1000')),
+    *((code, '') for code in (-1, 0, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000, 70_000)),
     (1000, 'x' * 124), (1000, 'é' * 62)])
 
 
@@ -169,7 +170,7 @@ BAD = pytest.mark.parametrize('code,reason', [
 @pytest.mark.parametrize('form', ['object', 'asgi'])
 def test_what_cannot_be_sent_is_refused_and_the_websocket_can_still_be_closed(http2, code, reason, form):
     async def handler(ws):
-        with pytest.raises((ValueError, TypeError)):
+        with pytest.raises(ValueError):
             await ws.close(code, reason)
         await ws.send('open')
         await ws.close(4000)
@@ -177,7 +178,7 @@ def test_what_cannot_be_sent_is_refused_and_the_websocket_can_still_be_closed(ht
     async def raw(conn, receive, send):
         await receive()
         await send({'type': 'websocket.accept'})
-        with pytest.raises((ValueError, TypeError)):
+        with pytest.raises(ValueError):
             await send({'type': 'websocket.close', 'code': code, 'reason': reason})
         await send({'type': 'websocket.send', 'text': 'open'})
         await send({'type': 'websocket.close', 'code': 4000})
@@ -187,6 +188,22 @@ def test_what_cannot_be_sent_is_refused_and_the_websocket_can_still_be_closed(ht
         async with served(app) as server:
             ws = await server.websocket(http2=http2)
             assert [await ws.recv(), await ws.recv()] == [(TEXT, b'open'), (CLOSE, _code(4000))]
+
+    asyncio.run(main())
+
+
+@HTTP2
+def test_a_code_that_is_no_number_is_refused(http2):
+    async def handler(ws):
+        with pytest.raises(_TYPE_ERRORS):
+            await ws.close('1000')
+
+    async def main():
+        app, ends = _app(handler)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            assert await ws.recv() == (CLOSE, _code(1000))      # the handler returned
+            assert await ends.next() is None
 
     asyncio.run(main())
 
@@ -415,7 +432,7 @@ def test_the_client_refuses_what_cannot_be_sent(code, reason):
         async with served(app) as server, WebSocketClient('127.0.0.1', server.server.port) as client:
             session = await client.connect('/ws')
             if reason == '':
-                with pytest.raises((ValueError, TypeError)):
+                with pytest.raises(ValueError):
                     await session.close(code)
             with pytest.raises(ValueError):
                 await session.ping(bytes(126))
