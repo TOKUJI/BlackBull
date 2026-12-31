@@ -7,7 +7,6 @@ import grpc
 import pytest
 
 from blackbull import BlackBull
-from blackbull.env import reset_settings_cache
 from blackbull.grpc import GrpcServiceRegistry, GrpcStatus, decode_messages, encode_message
 from tests.harness import served
 from tests.integration.test_connection_close import LOOPS
