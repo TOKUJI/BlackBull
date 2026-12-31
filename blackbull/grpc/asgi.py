@@ -836,6 +836,8 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
         else:
             await _serve_with_deadline(call, context)
     except _RpcDeadlineExceeded:
+        if getattr(receive, 'answered', False) is True:
+            return          # only its write was still waiting
         context._deadline_expired = True
         try:
             # Expiry reporting has a separate bounded budget, never renewed RPC work.

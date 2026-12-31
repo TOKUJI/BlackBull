@@ -84,7 +84,9 @@ acquire/release accounting — ships as
   up, first down), the `AsyncExitStack` discipline.
 - Cleanup runs **after the response bytes are sent** — a client can hold
   the full response while the DB connection is already back in the pool.
-  (FastAPI behaves the same way.)
+  (FastAPI behaves the same way.)  A client that leaves after the full
+  response does not interrupt it; `BB_REQUEST_TIMEOUT` and the end of a
+  [shutdown](../deployment/workers.md#shutdown) do.
 - A handler exception unwinds the stack: every provider's `finally` runs,
   then the exception routes through [error handling](error-handling.md)
   as usual (500, or the registered `error_handler`).

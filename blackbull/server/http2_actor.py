@@ -204,10 +204,8 @@ class StreamActor(Actor):
                     await self._aggregator.on_error(self._conn, exc)
             # Closed: it was reset, or the peer is gone.
             if not (self._send._end_stream_sent or self._send._closed):
-                await self._http2_actor.send_frame(
-                    self._http2_actor.factory.rst_stream(
-                        self._stream.stream_id, ErrorCodes.INTERNAL_ERROR)
-                )
+                await self._http2_actor._reset(
+                    self._stream.stream_id, ErrorCodes.INTERNAL_ERROR, provoked=False)
         finally:
             self._send.end()
             self._receive.end()
@@ -334,6 +332,10 @@ class HTTP2Actor(Actor, HTTP2Connection):
         # retirement decrement the count exactly once.
         self._ws_stream_count: int = 0
         self._ws_stream_ids: set[int] = set()
+        #: Streams that ended with a whole response while their handler goes on.
+        self._cleaning: set[int] = set()
+        #: Cancelled handlers that have not ended yet.
+        self._interrupted: set[asyncio.Task] = set()
 
         # Non-zero when receive() declined to buffer an oversize payload.
         self._oversize_frame_len: int = 0
@@ -477,19 +479,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
 
     @log
     async def send_frame(self, frame: FrameBase) -> None:
-        """Send a control frame and meter every emitted RST_STREAM at this boundary.
-        """
-        terminal_reset = (frame.FrameType() == FrameTypes.RST_STREAM
-                          and not self._goaway_sent)
-        if terminal_reset:
-            # Stop stream-owned work at the decision boundary, before a
-            # transport drain can yield to a producer forbidden from emitting
-            # output.  Cleanup must also survive a failed RST write; the
-            # connection cannot make that stream live again.
-            self._retire_stream(frame.stream_id, via_rst=True)
+        """Send a control frame; a RST_STREAM goes through [`_reset`][]."""
         await self._control_sender(frame)
-        if terminal_reset:
-            await self._meter(self._emitted_rst_meter, 'server-emitted RST_STREAM')
 
     # --- connection-core hooks ------------------------------------------
 
@@ -497,11 +488,18 @@ class HTTP2Actor(Actor, HTTP2Connection):
         await self.send_frame(frame)
 
     async def _reset(self, stream_id: int, code: ErrorCodes, *,
-                     additional_credit: int = 0) -> None:
-        if additional_credit:
-            self._retire_stream(stream_id, via_rst=True,
-                                additional_credit=additional_credit)
+                     additional_credit: int = 0, provoked: bool = True) -> None:
+        """Reset a stream; one the peer *provoked* counts (CVE-2019-9514).
+
+        Its work stops before the write can suspend, and stays stopped if the
+        write fails.
+        """
+        if self._goaway_sent:
+            return
+        self._retire_stream(stream_id, via_rst=True, additional_credit=additional_credit)
         await self.send_frame(self.factory.rst_stream(stream_id, code))
+        if provoked:
+            await self._meter(self._emitted_rst_meter, 'server-emitted RST_STREAM')
 
     def _retire_all(self) -> None:
         self._retire_all_streams()
@@ -595,18 +593,24 @@ class HTTP2Actor(Actor, HTTP2Connection):
         same transition.  Connection-credit replay remains scheduled because
         a done-callback cannot await it and that write outlives the stream.
         """
-        task = self._stream_tasks.get(stream_id)
-        # A live handler that is not cancelled, as of a WebSocket, learns of the
-        # end from the recipient below, and its task keeps its place among the
-        # live ones until it is done.
-        if (task is not None and finished_task in (None, task)
-                and (cancel and stream_id not in self._ws_stream_ids or task.done())):
-            self._stream_tasks.pop(stream_id, None)
-            self._active_stream_count = max(0, self._active_stream_count - 1)
-            if not task.done() and task is not asyncio.current_task():
-                task.cancel()
-
         sender = self._senders.pop(stream_id, None)
+        task = self._stream_tasks.get(stream_id)
+        # A live handler that is not cancelled keeps its place among the live ones
+        # until it is done: a WebSocket's learns of the end from the recipient
+        # below, and one whose whole response has left only cleans up.
+        if task is not None and finished_task in (None, task):
+            live = not task.done()
+            if live and getattr(sender, 'answered', False) is True:
+                self._cleaning.add(stream_id)
+            if not live or (cancel and stream_id not in self._cleaning
+                            and stream_id not in self._ws_stream_ids):
+                if self._cleaning:
+                    self._cleaning.discard(stream_id)
+                self._stream_tasks.pop(stream_id, None)
+                self._active_stream_count = max(0, self._active_stream_count - 1)
+                if live and task is not asyncio.current_task():
+                    self._interrupt(task)
+
         recipient = self._recipients.pop(stream_id, None)
         stream = self.root_stream.children.pop(stream_id, None)
         advances_watermark = (
@@ -641,6 +645,12 @@ class HTTP2Actor(Actor, HTTP2Connection):
             self._mark_closed(
                 stream_id, via_rst=via_rst, by_peer=by_peer,
                 advances_watermark=advances_watermark)
+
+    def _interrupt(self, task: asyncio.Task) -> None:
+        """Cancel a handler, whose clean-up then runs to its end."""
+        task.cancel()
+        self._interrupted.add(task)
+        task.add_done_callback(self._interrupted.discard)
 
     def _retire_all_streams(self) -> None:
         """Release connection work while preserving connection codecs."""
@@ -684,14 +694,13 @@ class HTTP2Actor(Actor, HTTP2Connection):
             # as the error it died with, not EOF: record it before the streams
             # are cancelled.  A WebSocket handler learns of it and ends by itself.
             self._on_connection_lost(cancel=False)
-            sockets = []
             for stream_id, task in self._stream_tasks.items():
-                if stream_id in self._ws_stream_ids:
-                    sockets.append(task)
-                else:
-                    task.cancel()
-            if sockets:
-                await asyncio.wait(sockets)
+                if not (stream_id in self._ws_stream_ids or stream_id in self._cleaning
+                        or getattr(self._senders.get(stream_id), 'answered', False) is True):
+                    self._interrupt(task)
+            # The error ends the task group, which would cut their clean-up.
+            if ending := {*self._stream_tasks.values(), *self._interrupted}:
+                await asyncio.wait(ending)
             raise
         return data
 
@@ -960,13 +969,15 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     await asyncio.wait_for(actor.run(), timeout=t)
                 except asyncio.TimeoutError:
                     logger.warning(
-                        'Stream %d timed out after %.1fs — RST_STREAM CANCEL', sid, t)
+                        'Stream %d timed out after %.1fs', sid, t)
                     log_cap_hit('request_timeout',
                                 requested=t, limit=t,
                                 scope_path=sp, protocol='http2')
-                    if sid in self._senders:    # else the send it cut reset it
-                        await self.send_frame(
-                            self.factory.rst_stream(sid, ErrorCodes.CANCEL))
+                    sender = self._senders.get(sid)     # None: the send it cut reset it
+                    if sender is not None and not sender.answered:
+                        await self._reset(sid, ErrorCodes.CANCEL, provoked=False)
+                    elif sender is not None and stream.state is _OPEN:
+                        await self._end_request(sid)
                     return False
                 return True
             handle = _timed
@@ -1021,8 +1032,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
         a later CONTINUATION frame.
         """
         if stream.state == StreamState.HALF_CLOSED_REMOTE:
-            await self.send_frame(self.factory.rst_stream(
-                stream.stream_id, ErrorCodes.STREAM_CLOSED))
+            await self._reset(stream.stream_id, ErrorCodes.STREAM_CLOSED)
             return True
 
         if stream.conn is not None:
@@ -1047,8 +1057,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                     logger.debug(
                         'Stream %d refused trailing field section — %s',
                         stream.stream_id, reason)
-                await self.send_frame(self.factory.rst_stream(
-                    stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
+                await self._reset(stream.stream_id, ErrorCodes.PROTOCOL_ERROR)
                 return True
             stream.on_data_received(end_stream=True)
             recipient = self._recipients.get(stream.stream_id)
@@ -1063,8 +1072,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                         requested=self._active_stream_count + 1,
                         limit=self.max_concurrent_streams,
                         protocol='http2')
-            await self.send_frame(
-                self.factory.rst_stream(stream.stream_id, ErrorCodes.REFUSED_STREAM))
+            await self._reset(stream.stream_id, ErrorCodes.REFUSED_STREAM)
             return True
 
         conn = parse_headers(header_frame, self._ws_over_h2_enabled)
@@ -1074,8 +1082,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 if _DEBUG:
                     logger.debug('Stream %d malformed HEADERS — %s',
                                  stream.stream_id, header_frame.malformed_reason)
-                await self.send_frame(
-                    self.factory.rst_stream(stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
+                await self._reset(stream.stream_id, ErrorCodes.PROTOCOL_ERROR)
                 return True
             if header_frame.pseudo_headers[PseudoHeaders.METHOD] == b'OPTIONS':
                 # RFC 9110 §9.3.7: ``OPTIONS *`` addresses the server.
@@ -1178,22 +1185,16 @@ class HTTP2Actor(Actor, HTTP2Connection):
             await self._end_request(stream.stream_id)
 
     async def _end_request(self, stream_id: int) -> None:
-        """§8.1: after a complete response, stop the peer sending its request.
+        """§8.1: after a complete response, stop the peer sending its request."""
+        await self._reset(stream_id, ErrorCodes.NO_ERROR, provoked=False)
 
-        One per answered request, so it spends no reset budget.
-        """
-        self._retire_stream(stream_id, via_rst=True)
-        await self._control_sender(self.factory.rst_stream(stream_id, ErrorCodes.NO_ERROR))
-
-    def _give_up(self, stream_id: int) -> None:
-        """Reset a stream behind a send that stopped part-way.
+    def _give_up(self, stream_id: int, code: ErrorCodes) -> None:
+        """Reset a stream whose response cannot go on, as its sender found.
 
         Its handler is not cancelled: its next send or ``receive()`` tells it.
-        Until it ends it counts as a live stream, so this spends no reset budget.
         """
         self._retire_stream(stream_id, via_rst=True, cancel=False)
-        self._detach(partial(self._control_sender, self.factory.rst_stream(
-            stream_id, ErrorCodes.CANCEL)))
+        self._detach(partial(self._control_sender, self.factory.rst_stream(stream_id, code)))
 
     async def _on_data_frame(self, frame, stream: 'Stream') -> None:
         """Handle a DATA frame: state, content-length accounting, delivery.
@@ -1203,11 +1204,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
         ``docs/about/rfc9113-implementation.md``).
         """
         if stream.state in (StreamState.HALF_CLOSED_REMOTE, StreamState.CLOSED):
-            self._retire_stream(
-                stream.stream_id, via_rst=True,
-                additional_credit=frame.length)
-            await self.send_frame(
-                self.factory.rst_stream(stream.stream_id, ErrorCodes.STREAM_CLOSED))
+            await self._reset(stream.stream_id, ErrorCodes.STREAM_CLOSED,
+                              additional_credit=frame.length)
             return
 
         # RFC 9113 §8.1.1 — the sum of DATA payloads must equal the declared
@@ -1219,11 +1217,8 @@ class HTTP2Actor(Actor, HTTP2Connection):
             if stream.received_data_bytes > expected or (
                 frame.end_stream and stream.received_data_bytes != expected
             ):
-                self._retire_stream(
-                    stream.stream_id, via_rst=True,
-                    additional_credit=frame.length)
-                await self.send_frame(self.factory.rst_stream(
-                    stream.stream_id, ErrorCodes.PROTOCOL_ERROR))
+                await self._reset(stream.stream_id, ErrorCodes.PROTOCOL_ERROR,
+                                  additional_credit=frame.length)
                 return
 
         stream.on_data_received(end_stream=bool(frame.end_stream))
@@ -1234,10 +1229,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 # Tell the recipient as well, so a handler parked in
                 # ``receive()`` for a body that will never continue unwinds
                 # now rather than at the timeout.
-                self._retire_stream(
-                    stream.stream_id, via_rst=True,
-                    additional_credit=frame.length)
-                await self.send_frame(self.factory.rst_stream(stream.stream_id, refused))
+                await self._reset(stream.stream_id, refused, additional_credit=frame.length)
             elif self._inbound_window < 0:
                 await self._connection_error(ErrorCodes.FLOW_CONTROL_ERROR,
                                              'DATA past the connection window')
@@ -1346,8 +1338,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                         limit=ws_cap,
                         scope_path=_ws_conn.path,
                         protocol='h2-ws')
-            await self.send_frame(self.factory.rst_stream(
-                stream.stream_id, ErrorCodes.REFUSED_STREAM))
+            await self._reset(stream.stream_id, ErrorCodes.REFUSED_STREAM)
             return
 
         conn = stream.conn
@@ -1377,7 +1368,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 await stream_send.send_response_headers(HTTPStatus(200), headers)
 
         async def _abort_denial():
-            await self._reset(stream.stream_id, ErrorCodes.INTERNAL_ERROR)
+            await self._reset(stream.stream_id, ErrorCodes.INTERNAL_ERROR, provoked=False)
 
         conn._ws = {'send_101': _ws_send_200, 'deflate': deflate_params}
 
@@ -1484,8 +1475,7 @@ class HTTP2Actor(Actor, HTTP2Connection):
                 # Cancellation can arrive from a reset of the parent after
                 # PUSH_PROMISE reached the transport but before drain returned.
                 try:
-                    await self.send_frame(self.factory.rst_stream(
-                        push_stream_id, ErrorCodes.CANCEL))
+                    await self._reset(push_stream_id, ErrorCodes.CANCEL, provoked=False)
                 except OSError:
                     # A best-effort reset cannot replace the cancellation that
                     # owns the parent stream's terminal state.

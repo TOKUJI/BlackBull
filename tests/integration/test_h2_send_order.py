@@ -10,6 +10,7 @@ from hpack import Decoder, Encoder
 from blackbull import BlackBull, WebSocketDisconnect
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse
+from blackbull.request import ClientDisconnected
 from blackbull.utils import Scheme
 from blackbull.server.sender import AsyncioWriter, FlowControlStalled
 from tests.harness import WebSocketWire, read_h2_frame, served
@@ -68,6 +69,9 @@ class Client:
         await self.get(stream, path, end=False, method='POST', fields=fields)
         await self._wire.send(frame(DATA, 1, stream, body))
 
+    async def end(self, stream: int, *trailers: tuple[str, str]) -> None:
+        await self._wire.send(frame(HEADERS, 5, stream, self._encoder.encode(trailers)))
+
     async def allow(self, stream: int, octets: int) -> None:
         await self._wire.send(frame(WINDOW_UPDATE, 0, stream, octets.to_bytes(4, 'big')))
 
@@ -105,6 +109,13 @@ def _app():
             if event.detail['conn'].path != '/other':
                 events.append(name)
     return app, events
+
+
+def _own(coro):
+    """A task of the application's own, whose failure is nobody's to report."""
+    task = asyncio.ensure_future(coro)
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return task
 
 
 def _contended(app, rest, header=()):
@@ -226,7 +237,7 @@ def test_the_end_of_a_response_waits_for_the_send_underway(run):
         @app.route(path='/')
         async def answer(conn, receive, send):
             await send(NativeResponse(status=200, header=[]))
-            big = asyncio.create_task(send(NativeResponse(body=bytes(100_000), more_body=True)))
+            big = _own(send(NativeResponse(body=bytes(100_000), more_body=True)))
             await asyncio.sleep(0.05)
             await send(NativeResponse(body=b'', more_body=False))
             await big
@@ -308,7 +319,7 @@ def test_a_reset_that_waits_for_the_socket_does_not_hold_back_credit(run):
         @app.route(path='/')
         async def answer(conn, receive, send):
             await send(NativeResponse(status=200, header=[]))
-            sending = asyncio.create_task(send(NativeResponse(body=bytes(100_000))))
+            sending = _own(send(NativeResponse(body=bytes(100_000))))
             await cut.wait()
             sending.cancel()
             await asyncio.wait([sending])
@@ -377,7 +388,7 @@ def test_a_first_chunk_that_cannot_be_sent_resets_the_stream(run, time_limit):
         @app.route(path='/')
         async def answer(conn, receive, send):
             await send(NativeResponse(status=200, header=[], expects_trailers=True))
-            chunk = asyncio.create_task(send(NativeResponse(body=b'lost', more_body=True)))
+            chunk = _own(send(NativeResponse(body=b'lost', more_body=True)))
             await asyncio.wait([chunk])
             await asyncio.sleep(0.6)
             await send(NativeResponse(trailers=[(b'x-end', b'1')]))
@@ -400,7 +411,7 @@ def test_a_reset_that_comes_as_the_wait_expires_is_not_answered(time_limit):
         @app.route(path='/')
         async def answer(conn, receive, send):
             # The reset cancels the handler, not a task of the application's own.
-            await asyncio.wait([asyncio.create_task(send(bytes(100_000)))])
+            await asyncio.wait([_own(send(bytes(100_000)))])
 
         @app.route(path='/hold')
         async def hold():
@@ -674,7 +685,7 @@ def test_a_closed_stream_takes_no_credit_of_the_connection(run):
 
         @app.route(path='/')
         async def answer(conn, receive, send):
-            sends.append(asyncio.ensure_future(send(bytes(4 * WINDOW))))
+            sends.append(_own(send(bytes(4 * WINDOW))))
             await asyncio.shield(sends[0])
 
         @app.route(path='/other')
@@ -712,7 +723,7 @@ def test_a_head_of_a_stream_reset_meanwhile_leaves_the_header_table_alone(run, f
         async def answer(conn, receive, send):
             await send(NativeResponse(status=103, header=[(b'link', b'</a>')]))
             await full.wait()
-            sending = asyncio.create_task(send(*final))     # the reset cancels the handler only
+            sending = _own(send(*final))     # the reset cancels the handler only
             sending.add_done_callback(lambda _: sent.set())
             await asyncio.wait([sending])
 
@@ -739,6 +750,35 @@ def test_a_head_of_a_stream_reset_meanwhile_leaves_the_header_table_alone(run, f
             assert await client.finish(5) == 'end'
             assert client.heads[5].get('x-final') == '1'
             assert client.heads[1][':status'] == '103'      # its final head never left
+
+    run(main())
+
+
+@LOOPS
+def test_trailers_of_a_stream_reset_while_its_body_waits_leave_the_header_table_alone(run):
+    async def main():
+        app, _ = _app()
+        sent = []
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            sent.append(_own(send(NativeResponse.with_trailers(200, [], b'x', [(b'x-end', b'1')]))))
+            await asyncio.wait(sent)
+
+        @app.route(path='/next')
+        async def after(conn, receive, send):
+            await asyncio.wait(sent)
+            await send(NativeResponse(status=200, header=[(b'x-end', b'1')], body=b''))
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/', window=0)
+            await asyncio.sleep(0.05)
+            await client.reset(1)
+            await client.get(3, '/next')
+            assert await client.finish(3) == 'end'
+            assert client.heads[3]['x-end'] == '1'
+            assert isinstance(sent[0].exception(), ClientDisconnected)
 
     run(main())
 

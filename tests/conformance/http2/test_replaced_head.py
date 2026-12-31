@@ -8,7 +8,7 @@ import pytest
 
 from blackbull import BlackBull, StreamingResponse
 from blackbull.native import NativeResponse
-from blackbull.protocol.frame_types import ErrorCodes, FrameTypes
+from blackbull.protocol.frame_types import FrameTypes
 from tests.conformance.http2._harness import (_make_h2_frame, _make_headers_frame, h2_connect,
                                               h2_terminal)
 from tests.harness import read_h2_frame, served
@@ -18,7 +18,6 @@ pytestmark = pytest.mark.asyncio
 FIRST = [(b'x-first', b'1')]
 CHUNK = b'chunk'
 ERROR = NativeResponse(status=500, header=[], body=b'boom')
-RST_STREAM = 3
 
 
 def _get(sid: int, path: bytes = b'/') -> bytes:
@@ -141,7 +140,8 @@ async def test_no_head_follows_a_cancelled_write_of_head_and_trailers():
         wire.writer.transport.resume_reading()
         fields, body = await h2_terminal(wire, 3, hpack.Decoder())
         assert (_statuses(fields), body) == ([b'200'], CHUNK)
+        await wire.send(_get(5, b'/after'))
         stream = 0
-        while stream != 3:
-            kind, _, stream, payload = await read_h2_frame(wire.reader)
-        assert (kind, payload) == (RST_STREAM, ErrorCodes.INTERNAL_ERROR.to_bytes(4, 'big'))
+        while stream != 5:              # nothing follows the end of stream 3
+            _, _, stream, _ = await read_h2_frame(wire.reader)
+            assert stream != 3

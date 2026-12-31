@@ -959,6 +959,11 @@ class HTTP2Recipient(OneReader, BaseRecipient):
                 or self._sender is not None and self._sender.transport_gone)
 
     @property
+    def answered(self) -> bool:
+        """The whole response has been sent."""
+        return self._sender is not None and self._sender.answered
+
+    @property
     def broken(self):
         """What each send raises since one stopped part-way."""
         return self._sender._broken if self._sender is not None else None

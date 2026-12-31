@@ -44,6 +44,7 @@ from ..request import client_gone
 
 _LOST = 'client disconnected before the response completed'
 _OVER = 'the request this send belongs to has ended'
+_SECOND_HEAD = 'a second final head was sent'
 
 from ..logger import debug_gate  # noqa: E402
 logger = logging.getLogger(__name__)
@@ -604,7 +605,8 @@ class HTTP1Sender(BaseSender):
         # consults this after BB_REQUEST_TIMEOUT expiry to decide
         # whether a synthetic 408 can still be emitted.
         self._started: bool = False
-        # Set True once a complete response has been written for this request.
+        # Set True once a complete response is on its way out, before the write
+        # that ends it can wait: a send that is cancelled there has been sent.
         # Further response events are then dropped, so a handler that raises
         # *after* completing its response cannot write a second one onto the
         # same keep-alive connection (the H2 post-END_STREAM drop).
@@ -676,8 +678,6 @@ class HTTP1Sender(BaseSender):
                     self._log_record.status = int(status)
                     self._log_record.response_bytes += len(body)
                 await self._flush(status, h, body)
-                if not self._informational:
-                    self.answered = True
 
             case NativeResponse():
                 if body._header is not None:
@@ -705,7 +705,12 @@ class HTTP1Sender(BaseSender):
                         self.answered = True
                 else:
                     if body.body is not None:
-                        await self._handle_body_content(body._body, body.more_body)
+                        try:
+                            await self._handle_body_content(body._body, body.more_body)
+                        except asyncio.CancelledError:
+                            # Without its trailers the message is out in part only.
+                            self._poisoned = self._poisoned or body._trailers is not None
+                            raise
                     if body._trailers is not None and not self.answered:
                         await self._handle_trailers(
                             body._trailers, body.more_trailers)
@@ -734,35 +739,27 @@ class HTTP1Sender(BaseSender):
             await self._flush(status, head, content, more_body)
         else:
             self._track_content_length(len(content), more_body)
+            if not more_body and (self._suppress_body or not self._expect_trailers):
+                self.answered = not self._informational
             if self._chunked and not self._suppress_body:
                 if content:
                     chunk = f'{len(content):x}\r\n'.encode() + content + b'\r\n'
-                    if not more_body and not self._expect_trailers:
+                    if self.answered:
                         chunk += b'0\r\n\r\n'
                     await self._write(chunk)
-                elif not more_body and not self._expect_trailers:
+                elif self.answered:
                     await self._write(b'0\r\n\r\n')
             elif content and not self._suppress_body:
                 await self._write(content)
             elif self._suppress_body is _NO_HEAD:
+                self.answered = False
                 raise RuntimeError(_NO_HEAD)
-        if self._log_record is not None and content:
-            self._log_record.response_bytes += len(content)
-        if self._suppress_body:
-            if self._log_record is not None and not more_body:
-                self._log_record.mark('body_arm_out')
+        if self._informational and not more_body:
+            self._informational = self._suppress_body = False
+        if (record := self._log_record) is not None:
+            record.response_bytes += len(content)
             if not more_body:
-                if self._informational:
-                    self._informational = False
-                    self._suppress_body = False
-                else:
-                    self.answered = True
-            return
-        if self._log_record is not None and not more_body:
-            self._log_record.mark('body_arm_out')
-        if (not more_body
-                and (not self._expect_trailers or self._head_mode)):
-            self.answered = True
+                record.mark('body_arm_out')
 
     async def _handle_trailers(self, headers: _MinimalResponseHeaders,
                                more_trailers: bool = False) -> None:
@@ -778,10 +775,9 @@ class HTTP1Sender(BaseSender):
             self._trailers_started = True
         if not more_trailers:
             parts.append(b'\r\n')
-        await self._write_many(parts)
-        if not more_trailers:
             self._expect_trailers = False
             self.answered = True
+        await self._write_many(parts)
 
     def end(self) -> None:
         self._ended = self._closed = self._poisoned = True
@@ -891,6 +887,8 @@ class HTTP1Sender(BaseSender):
             status, head, len(body), more_body)
         if not self._informational:
             self._started = True
+            if not more_body and (self._suppress_body or not self._expect_trailers):
+                self.answered = True
 
         # Coalesce the response head and body before the shared write gate.
         # RFC 9110 §6.6.1 — origin server SHOULD generate Date.
@@ -908,7 +906,7 @@ class HTTP1Sender(BaseSender):
                 chunk = head + f'{len(body):x}\r\n'.encode() + body + b'\r\n'
             else:
                 chunk = head
-            if not more_body and not self._expect_trailers:
+            if self.answered:
                 chunk += b'0\r\n\r\n'
             await self._write(chunk)
         elif body:
@@ -1028,7 +1026,8 @@ class HTTP1Sender(BaseSender):
 class FlowControlStalled(Exception):
     """A send stopped part-way: the peer never granted the flow-control credit
     it asked for (the "data dribble" shape of CVE-2019-9511), or the application
-    cancelled it.  The stream was reset with ``CANCEL``.
+    cancelled it.  The stream was reset with ``CANCEL``; with ``INTERNAL_ERROR``
+    when the response broke its stated length or began a second time.
     """
 
     by_client = False
@@ -1096,7 +1095,7 @@ class HTTP2Sender(BaseSender):
                  flow_control_timeout: float | None = None,
                  flow_control_cap: str = 'write_timeout',
                  head_mode: bool = False,
-                 on_broken: Callable[[int], None] | None = None):
+                 on_broken: Callable[[int, ErrorCodes], None] | None = None):
         super().__init__(writer)
         self._head_mode = head_mode
         self._suppress_body: bool | str = _NO_HEAD
@@ -1104,8 +1103,8 @@ class HTTP2Sender(BaseSender):
         self._remaining: int | None = None
         # RFC 9113 §8.1 allows no second final head.
         self._final_head = False
-        # What every later send raises once one stopped part-way; *on_broken* is
-        # told the stream id, to reset the stream.
+        # What every later send raises once the response broke; *on_broken*
+        # resets the stream of that id with that code.
         self._broken: FlowControlStalled | None = None
         self._on_broken = on_broken
         self._factory = factory
@@ -1192,9 +1191,7 @@ class HTTP2Sender(BaseSender):
             self._expect_trailers = False
         else:
             # HEADERS left: only this stream can end, and only by a reset.
-            await self._write(self._factory.rst_stream(
-                self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
-            self.retire_stream()
+            await self._reset(f'response body {problem} Content-Length')
         raise ValueError(f'response body {problem} Content-Length')
 
     @property
@@ -1259,25 +1256,25 @@ class HTTP2Sender(BaseSender):
             raise self._broken
         if self._ended:
             raise client_gone(_OVER)
-        if self._writer.peer_gone and self._raise_when_gone:
+        if (self._writer.peer_gone or not self._end_stream_sent) and self._raise_when_gone:
             raise client_gone(_LOST)
 
-    def _break(self, reason: str, *, by_client: bool = False) -> FlowControlStalled:
-        """End the stream behind a send that stopped part-way."""
+    async def _reset(self, reason: str) -> None:
+        """End the stream for an error of the application behind its head."""
+        if self._on_broken is None:
+            await self._write(self._factory.rst_stream(
+                self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
+        self._break(reason, code=ErrorCodes.INTERNAL_ERROR)
+
+    def _break(self, reason: str, *, by_client: bool = False,
+               code: ErrorCodes = ErrorCodes.CANCEL) -> FlowControlStalled:
+        """End the stream for *reason*, which every later send raises."""
         self._closed = True
         self._broken = FlowControlStalled(f'stream {self._stream_id}: {reason}')
         self._broken.by_client = by_client
         if self._on_broken is not None:
-            self._on_broken(self._stream_id)
+            self._on_broken(self._stream_id, code)
         return self._broken
-
-    async def _refuse_second_head(self) -> None:
-        """Reset a stream whose final head already left (RFC 9113 §8.1); the
-        second is dropped, as HTTP/1.1 drops it.
-        """
-        await self._write(self._factory.rst_stream(
-            self._stream_id, ErrorCodes.INTERNAL_ERROR).save())
-        self.retire_stream()
 
     async def _take_head(self, status: int, headers: HeaderList | None) -> bytes | None:
         """Encode a head for the write that brings its content.
@@ -1300,12 +1297,14 @@ class HTTP2Sender(BaseSender):
             return head
         # RFC 9112 §6.3 rule 1: such a response "cannot contain a message body
         # or trailer section".  The head ends it.
-        await self._write(head)
         if not informational:
             self._end_stream()
+        await self._write(head)
         return None
 
     def _end_stream(self) -> None:
+        """Record END_STREAM before the write that carries it can wait: a send
+        that is cancelled there has been sent."""
         self._end_stream_sent = True
         if self._on_answered is not None:
             self._on_answered()
@@ -1330,18 +1329,21 @@ class HTTP2Sender(BaseSender):
         # cannot advance it because the peer will never receive this block.
         if self._closed:
             return
-        await self._write(build_response_headers(
+        head = build_response_headers(
             self._factory.encoder, self._stream_id, status, headers,
-            end_stream=False, max_frame_size=self.max_frame_size))
+            end_stream=False, max_frame_size=self.max_frame_size)
         if not is_informational(status):
             self._final_head = True
             self._suppress_body = False
+        await self._write(head)
 
-    async def _write_data(self, body: bytes, end_stream: bool, head: bytes = b'') -> None:
+    async def _write_data(self, body: bytes, end_stream: bool, head: bytes = b'',
+                          message: NativeResponse | None = None) -> None:
         """Send *body* as DATA frames behind *head*, within the credit there is
         (RFC 9113 §6.9), waiting for more when it is exhausted.
 
-        END_STREAM is set only on the last frame.
+        END_STREAM is set only on the last frame.  *message* is the one with
+        *body*, whose trailers are still to come.
         """
         total = len(body)
         sid_bytes = self._stream_id.to_bytes(4, 'big')
@@ -1350,11 +1352,16 @@ class HTTP2Sender(BaseSender):
                 and total <= self._factory.peer_max_frame_size):
             frame = (head + total.to_bytes(3, 'big')
                      + (_DATA_END if end_stream else _DATA) + sid_bytes)
+            if end_stream:
+                self._end_stream()
             if total:
-                await self._write_flow_controlled((frame, body), total)
+                try:
+                    await self._write_flow_controlled((frame, body), total)
+                except asyncio.CancelledError:
+                    if message is not None and message._trailers is not None and not self._closed:
+                        self._break('a send was cancelled before its trailers')
+                    raise
             else:
-                if end_stream:
-                    self._end_stream()      # though the write is cancelled
                 await self._write(frame)
             return
 
@@ -1384,10 +1391,13 @@ class HTTP2Sender(BaseSender):
                     last = end_stream and offset == total
                     parts += (length.to_bytes(3, 'big')
                               + (_DATA_END if last else _DATA) + sid_bytes, chunk)
+                if end_stream and offset == total:
+                    self._end_stream()
                 await self._write_flow_controlled(parts, size)
         except asyncio.CancelledError:
             if not self._closed:
-                if 0 < offset < total:
+                if 0 < offset and (offset < total or message is not None
+                                   and message._trailers is not None):
                     self._break('a send was cancelled part-way')
                 elif not offset and self._remaining is not None:
                     self._remaining += total
@@ -1495,7 +1505,7 @@ class HTTP2Sender(BaseSender):
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_in')
         if (response._trailers is not None and not response.more_trailers
-                and self._expect_trailers and not end_stream
+                and self._expect_trailers
                 and (self._buffered_status is not None or not self._suppress_body)
                 and 0 < len(payload) <= self._factory.peer_max_frame_size
                 and len(payload) <= self.stream_window_size
@@ -1507,7 +1517,7 @@ class HTTP2Sender(BaseSender):
             head = await self._take_head(status, headers)
             if head is not None:
                 await self._write_data(
-                    payload, end_stream and not self._expect_trailers, head)
+                    payload, end_stream and not self._expect_trailers, head, response)
         else:
             if self._suppress_body:
                 if self._suppress_body is _NO_HEAD:
@@ -1518,11 +1528,9 @@ class HTTP2Sender(BaseSender):
                 # informational response part of the same exchange.
                 return None
             await self._write_data(
-                payload, end_stream=end_stream and not self._expect_trailers)
+                payload, end_stream and not self._expect_trailers, b'', response)
         if self._log_record is not None and end_stream:
             self._log_record.mark('body_arm_out')
-        if end_stream and not self._expect_trailers and not self._suppress_body:
-            self._end_stream()
         return None
 
     async def _handle_trailers(
@@ -1576,9 +1584,9 @@ class HTTP2Sender(BaseSender):
         parts.append(build_trailers(
             self._factory.encoder, self._stream_id, headers,
             max_frame_size=self._factory.peer_max_frame_size))
-        await self._write_flow_controlled(parts, len(held))
         self._expect_trailers = False
         self._end_stream()
+        await self._write_flow_controlled(parts, len(held))
 
     async def __call__(self, body: _SenderBody | FrameBase,
                        status: int = HTTPStatus.OK,
@@ -1628,7 +1636,8 @@ class HTTP2Sender(BaseSender):
                     status = (_STATUS_BY_CODE.get(body.status)
                               or _unregistered_status(body.status))
                     if self._final_head and not is_informational(status):
-                        await self._refuse_second_head()
+                        # §8.1; the head is dropped, as on HTTP/1.1
+                        await self._reset(_SECOND_HEAD)
                         return
                     head = body._header
                     lengths = head.content_length
@@ -1666,7 +1675,7 @@ class HTTP2Sender(BaseSender):
 
             elif isinstance(body, bytes):
                 if self._final_head and not is_informational(status):
-                    await self._refuse_second_head()
+                    await self._reset(_SECOND_HEAD)
                     return
                 headers = self._stated_fields(status, _as_response_fields(headers))
                 if self._remaining is not None and self._remaining != len(body):
@@ -1680,7 +1689,6 @@ class HTTP2Sender(BaseSender):
                 head = await self._take_head(status, headers)
                 if head is not None:
                     await self._write_data(body, True, head)
-                    self._end_stream()
 
             elif isinstance(body, dict):
                 logger.info('HTTP2Sender: unhandled event type %r', body.get('type', ''))
