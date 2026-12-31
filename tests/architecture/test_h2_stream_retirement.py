@@ -23,7 +23,6 @@ from blackbull.protocol.frame_types import (
     HeaderFrameFlags,
 )
 from blackbull.protocol.stream import StreamState
-from blackbull.request import ClientDisconnected
 import blackbull.server.http2_actor as http2_actor
 from blackbull.server.http2_actor import HTTP2Actor
 from blackbull.server.http2_connection import _CLOSED_STREAMS_CAP
@@ -577,39 +576,6 @@ async def test_retired_sender_drops_standalone_websocket_headers():
     assert int.from_bytes(wire[5:9], "big") == 3
     decoded = Decoder().decode(wire[9 : 9 + length], raw=True)
     assert (b"x-retired-stream", b"must-not-enter-hpack") in decoded
-
-
-@pytest.mark.asyncio
-async def test_retirement_during_body_credit_wait_does_not_encode_unsent_trailers():
-    actor = _actor()
-    retired = actor.make_sender(1)
-    sibling = actor.make_sender(3)
-    trailer = (b"x-retired-trailer", b"must-not-enter-hpack")
-
-    retired.connection_window_size = 0
-    trailer_task = asyncio.create_task(
-        retired(NativeResponse.with_trailers(200, [], b"x", [trailer])))
-    while retired._window_open is None:
-        await asyncio.sleep(0)
-
-    retired.retire_stream()
-    with pytest.raises(ClientDisconnected):
-        await trailer_task
-    await sibling.send_response_headers(HTTPStatus.OK, [trailer])
-
-    wire = bytes(actor._writer.written)
-    decoder = Decoder()
-    sibling_headers = None
-    while wire:
-        length = int.from_bytes(wire[:3], "big")
-        end = 9 + length
-        if wire[3] == FrameTypes.HEADERS[0]:
-            fields = decoder.decode(wire[9:end], raw=True)
-            if int.from_bytes(wire[5:9], "big") == 3:
-                sibling_headers = fields
-        wire = wire[end:]
-    assert sibling_headers is not None
-    assert trailer in sibling_headers
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from hpack import Decoder, Encoder
 from blackbull import BlackBull, WebSocketDisconnect
 from blackbull.env import reset_settings_cache
 from blackbull.native import NativeResponse
+from blackbull.request import ClientDisconnected
 from blackbull.utils import Scheme
 from blackbull.server.sender import AsyncioWriter, FlowControlStalled
 from tests.harness import WebSocketWire, read_h2_frame, served
@@ -749,6 +750,35 @@ def test_a_head_of_a_stream_reset_meanwhile_leaves_the_header_table_alone(run, f
             assert await client.finish(5) == 'end'
             assert client.heads[5].get('x-final') == '1'
             assert client.heads[1][':status'] == '103'      # its final head never left
+
+    run(main())
+
+
+@LOOPS
+def test_trailers_of_a_stream_reset_while_its_body_waits_leave_the_header_table_alone(run):
+    async def main():
+        app, _ = _app()
+        sent = []
+
+        @app.route(path='/')
+        async def answer(conn, receive, send):
+            sent.append(_own(send(NativeResponse.with_trailers(200, [], b'x', [(b'x-end', b'1')]))))
+            await asyncio.wait(sent)
+
+        @app.route(path='/next')
+        async def after(conn, receive, send):
+            await asyncio.wait(sent)
+            await send(NativeResponse(status=200, header=[(b'x-end', b'1')], body=b''))
+
+        async with served(app) as server:
+            client = Client(await server.wire(alpn=['h2']))
+            await client.start('/', window=0)
+            await asyncio.sleep(0.05)
+            await client.reset(1)
+            await client.get(3, '/next')
+            assert await client.finish(3) == 'end'
+            assert client.heads[3]['x-end'] == '1'
+            assert isinstance(sent[0].exception(), ClientDisconnected)
 
     run(main())
 
