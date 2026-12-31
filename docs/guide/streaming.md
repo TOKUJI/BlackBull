@@ -136,6 +136,10 @@ A `send` that runs out of that time, or is cancelled (`asyncio.wait_for`),
 after part of its chunk has left resets the stream: every later `send` raises
 and `receive()` reports a disconnect.
 
+A `send` that is cancelled when its whole chunk has left, on HTTP/1.1 and
+HTTP/2, has been sent: go on with the next chunk, as sending the same one again
+repeats it. The end of a response is never sent twice.
+
 ## When SSE, when WebSocket, when chunked HTTP
 
 | Pattern | Strengths | Weaknesses |
