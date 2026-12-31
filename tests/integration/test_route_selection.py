@@ -1,5 +1,6 @@
 """Which handler a request reaches when several routes could answer it."""
 import gc
+import logging
 import re
 import tracemalloc
 from dataclasses import dataclass
@@ -123,8 +124,7 @@ async def test_a_regex_route_of_the_host_comes_before_a_mount(transport, prefix,
 
 
 @pytest.mark.parametrize('request_line', ['GET /p/%F0%9F%98%80{}{}', '{1}M{0} /m'], ids=['path', 'method'])
-async def test_what_a_client_asks_for_does_not_pile_up_in_the_worker(request_line, caplog):
-    caplog.set_level('WARNING')             # captured records would hold the text, too
+async def test_what_a_client_asks_for_does_not_pile_up_in_the_worker(request_line):
     app = BlackBull()
     app.route(path='/p/{x}')(lambda x: 'ok')
     app.mount('/m', ASGIApp(_foreign, mounted=True))
@@ -137,12 +137,14 @@ async def test_what_a_client_asks_for_does_not_pile_up_in_the_worker(request_lin
                 gc.collect()
                 return tracemalloc.get_traced_memory()[0]
 
+            logging.disable()               # what pytest keeps of the log would grow, too
             tracemalloc.start()
             try:
                 before = await ask(0, 150)
                 assert await ask(150, 250) - before < 1_000_000
             finally:
                 tracemalloc.stop()
+                logging.disable(logging.NOTSET)
 
 
 async def test_a_path_with_a_slash_too_many_reaches_no_route(transport):  # noqa: F811
