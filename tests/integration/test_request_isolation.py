@@ -204,7 +204,8 @@ async def test_a_task_left_behind_keeps_the_next_request_watched():
         assert (await wire.response()).body == b'gave up'
         await wire.send(b'GET /second HTTP/1.1\r\nhost: x\r\n\r\n')
         await wire.recv_until(b'started')
-        await asyncio.wait(left, timeout=2)
+        with pytest.raises(ClientDisconnected):
+            await asyncio.wait_for(left[0], 2)
         await wire.aclose()
         await asyncio.wait_for(stopped.wait(), 2)
 
