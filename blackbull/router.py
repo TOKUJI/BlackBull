@@ -618,7 +618,7 @@ def _declared_query_values(raw: bytes, by_raw_name: dict, names: dict, many: fro
             continue
         name, _, value = part.partition(b'=')
         declared = by_raw_name.get(name)
-        if declared is None and not name.isalnum():     # else decoding changes nothing
+        if declared is None and (b'%' in name or b'+' in name or not name.isascii()):
             declared = names.get(_query_text(name))
         if declared in many:
             values.setdefault(declared, []).append(value)

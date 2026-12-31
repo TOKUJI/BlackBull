@@ -70,11 +70,13 @@ def _identity(v: Any) -> Any:
     return v
 
 
-def _parse_qsl(data: bytes) -> list[tuple[str, str]]:
+def _parse_qsl(data: bytes, max_fields: int | None = None) -> list[tuple[str, str]]:
     """Parse ``application/x-www-form-urlencoded`` / query-string *data* into
     ``(key, value)`` pairs, keeping blank values and decoding UTF-8 with
-    ``errors='replace'`` (a malformed query never crashes a handler)."""
-    return parse_qsl(data.decode('utf-8', errors='replace'), keep_blank_values=True)
+    ``errors='replace'`` (a malformed query never crashes a handler).
+    ``ValueError`` for more than *max_fields*, before any is decoded."""
+    return parse_qsl(data.decode('utf-8', errors='replace'), keep_blank_values=True,
+                     max_num_fields=max_fields)
 
 
 def _is_urlencoded(headers: Headers) -> bool:
@@ -546,7 +548,9 @@ class Connection(_Hosted):
         if self._form is None:
             body = await self.body()
             limit = get_settings().form_max_fields
-            if limit and body.count(b'&') >= limit:
-                raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f'more than {limit} form fields')
-            self._form = dict(_parse_qsl(body))
+            try:
+                self._form = dict(_parse_qsl(body, limit or None))
+            except ValueError as exc:
+                raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                                    f'more than {limit} form fields') from exc
         return self._form
