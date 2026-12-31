@@ -1464,7 +1464,7 @@ class TestUrlPathFor:
         ('/i/{v}', '?x#y%', '/i/%3Fx%23y%25'),
         ('/i/{v}', 'é+@:', '/i/%C3%A9+@:'),
         ('/i/{v:path}', 'a/b c', '/i/a/b%20c'),
-        ('/é {v:int}/x', -3, '/%C3%A9%20-3/x'),
+        ('/é x/{v:int}/y', -3, '/%C3%A9%20x/-3/y'),
         ('/u/{v:uuid}', uuid.UUID(int=1), f'/u/{uuid.UUID(int=1)}'),
     ])
     def test_the_path_is_ready_for_a_url(self, template, value, path):

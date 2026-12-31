@@ -163,7 +163,7 @@ async def test_a_path_parameter_holds_what_the_client_wrote(transport):  # noqa:
 async def test_url_path_for_leads_back_to_the_route_with_the_same_value(transport):  # noqa: F811
     app = BlackBull()
 
-    @app.route(path='/é {v}/end', name='one')
+    @app.route(path='/é x/{v}/end', name='one')
     async def one(v):
         return 'one ' + repr(v)
 
