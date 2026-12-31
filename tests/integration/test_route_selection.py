@@ -2,6 +2,7 @@
 import gc
 import re
 import tracemalloc
+from dataclasses import dataclass
 
 import pytest
 
@@ -64,6 +65,21 @@ async def test_head_reaches_the_handler_registered_for_it(transport, lane):  # n
         (200, b'head-re', b''), (200, b'get-re', b'get-re')]
     assert [a[:2] for a in await _asked(app, transport, 'GET /only', 'HEAD /post')] == [
         (405, b'HEAD'), (405, b'POST')]
+
+
+async def test_a_handler_need_not_be_hashable(transport):  # noqa: F811
+    @dataclass
+    class Handler:
+        name: bytes
+
+        async def __call__(self, conn, receive, send):
+            await send(Response(self.name, headers=[(b'x-handler', self.name)]))
+
+    app = BlackBull()
+    app.route(path='/text', methods=['GET', 'HEAD'])(Handler(b'text'))
+    app.route(path=re.compile('^/re$'), methods=['GET', 'HEAD'])(Handler(b're'))
+    assert [a[:2] for a in await _asked(app, transport, 'GET /text', 'GET /re', 'HEAD /text', 'HEAD /re')] == [
+        (200, b'text'), (200, b're'), (200, b'text'), (200, b're')]
 
 
 async def test_a_regex_route_registered_again_is_replaced_for_head_too(transport):  # noqa: F811

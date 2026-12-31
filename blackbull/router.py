@@ -1222,7 +1222,7 @@ class Router:
         self._converters: dict[type, Callable] = {}
         self._dependency_overrides: dict[Callable, Callable] = {}
         self._methods: set[str] = {*HTTPMethod, HEAD_OR_GET}
-        self._mounts: set[Callable] = set()
+        self._mounts: list[Callable] = []
         #: Whether any route names HEAD itself.
         self.answers_head: bool = False
 
@@ -1281,7 +1281,7 @@ class Router:
             if isinstance(m, str):
                 _validate_method_token(m)
         if isinstance(methods, _AllMethods):
-            self._mounts.add(value)
+            self._mounts.append(value)
         else:
             self._methods.update(methods)
             self.answers_head |= 'HEAD' in methods
@@ -1361,7 +1361,8 @@ class Router:
 
         h, params, trie_allowed = self._trie.lookup(key_path, key_method, key_scheme)
         # A regex route comes before a mount, as every other route does.
-        if h is not None and not (self._raw_regex and h in self._mounts):
+        if h is not None and not (
+                self._raw_regex and any(h is mount for mount in self._mounts)):
             return _with_path_params(h, params) if params else h
 
         # With no re.Pattern routes registered — the common case — a trie miss
