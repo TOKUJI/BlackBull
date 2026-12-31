@@ -7,13 +7,6 @@ lenient about the exact HEADERS/DATA/TRAILERS framing.  This module is the only
 one that puts an *external, spec-strict* client (``grpcio``) on the wire, so it
 is what catches interop bugs BlackBull's own client tolerates.
 
-It caught the Trailers-Only framing bug: the error path emitted
-``grpc-status`` in a non-terminal HEADERS frame followed by an empty
-END_STREAM DATA frame, which grpcio decoded as UNKNOWN /
-"Stream removed (Data frame with END_STREAM flag received)".  The fix routes
-errors through Response-Headers + trailers so the status rides a *trailing*
-HEADERS frame.
-
 ``grpcio`` is not a BlackBull dependency (the framework's gRPC layer is
 pure-Python — handlers exchange raw message bytes), so the whole module is
 skipped when it is not importable.  The dedicated ``grpc-interop`` CI job
@@ -37,7 +30,11 @@ grpc = pytest.importorskip(
 
 from blackbull import BlackBull
 from blackbull.grpc import GrpcServiceRegistry, GrpcStatus, GrpcError
+from blackbull.server import Server
+from blackbull.server.listener import Listener, Unix
 from blackbull.server.server import ASGIServer
+from tests.harness import running, served
+from tests.integration.test_grpc_calls import _app
 
 
 _SERVER_STARTUP_WAIT_SECONDS = 0.15
@@ -389,10 +386,10 @@ class TestRealClientErrorStatus:
     not UNKNOWN.  This is the regression the Trailers-Only fix closes."""
 
     @pytest.mark.asyncio
-    async def test_handler_crash_is_internal(self, grpc_server_port):
+    async def test_handler_crash_is_unknown(self, grpc_server_port):
         ok, exc = await _unary(grpc_server_port, '/err.Err/Explode')
         assert not ok, 'expected an RpcError from a crashing handler'
-        assert exc.code() == grpc.StatusCode.INTERNAL, exc
+        assert exc.code() == grpc.StatusCode.UNKNOWN, exc
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('path,code,details', [
@@ -568,3 +565,52 @@ class TestRealClientConcurrency:
             grpc_server_port, '/echo.Echo/Big', [b'x'] * 10, timeout=15.0)
         assert len(responses) == 10
         assert all(r == b'Z' * 100_000 for r in responses)
+
+
+def test_the_asyncio_client_sees_why_it_was_refused():
+    async def handler(request_iter, context):
+        context.abort(GrpcStatus.PERMISSION_DENIED, 'no')
+
+    async def main():
+        async with served(_app(handler, client_streaming=True)) as server:
+            async with grpc.aio.insecure_channel(f'127.0.0.1:{server.server.port}') as channel:
+                call = channel.stream_unary('/s.S/M')
+                for _ in range(40):
+                    with pytest.raises(grpc.aio.AioRpcError) as refused:
+                        await call(iter([bytes(100_000)] * 2))
+                    assert refused.value.code() is grpc.StatusCode.PERMISSION_DENIED
+
+    asyncio.run(main())
+
+
+def test_binary_metadata_comes_and_goes_as_octets():
+    async def handler(request, context):
+        context.set_trailing_metadata([('back-bin', context.metadata(b'm-bin')), ('text', 'plain')])
+        return b''
+
+    async def main():
+        async with served(_app(handler)) as server:
+            async with grpc.aio.insecure_channel(f'127.0.0.1:{server.server.port}') as channel:
+                call = channel.unary_unary('/s.S/M')(b'', metadata=[('m-bin', b'\0\xffx')])
+                await call
+                assert dict(await call.trailing_metadata()) == {'back-bin': b'\0\xffx', 'text': 'plain'}
+
+    asyncio.run(main())
+
+
+def test_the_peer_of_a_unix_socket(tmp_path):
+    seen = []
+
+    async def handler(request, context):
+        seen.append(context.peer())
+        return b''
+
+    async def main():
+        path = tmp_path / 's'
+        server = Server(_app(handler), listeners=[Listener(Unix(str(path)))])
+        async with running(server):
+            async with grpc.aio.insecure_channel(f'unix:{path}') as channel:
+                await channel.unary_unary('/s.S/M')(b'')
+
+    asyncio.run(main())
+    assert seen == ['unix:']

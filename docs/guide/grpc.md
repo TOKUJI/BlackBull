@@ -82,7 +82,7 @@ Semantics that match the gRPC spec:
   trailers.
 - One `grpc-timeout` deadline covers input, handler work and response completion
   for all four RPC forms. Expiry cancels the call and reports `DEADLINE_EXCEEDED`;
-  a handler's own `TimeoutError` reports `INTERNAL`.
+  a handler's own `TimeoutError` reports `UNKNOWN`.
   On deadline expiry, cleanup and expiry reporting each have a 100 ms grace period.
   If reporting stalls, an exception lets the host terminate the stream. Handlers
   must cooperate with cancellation; synchronous work cannot be preempted.
@@ -120,7 +120,7 @@ the same decorator.
 
 | Member | Purpose |
 |---|---|
-| `context.metadata(name, default=b'')` | Read a request header (call metadata). |
+| `context.metadata(name, default=b'')` | Read a request header (call metadata). The value of a `-bin` name is decoded from base64; `context.conn.headers` has it as sent. |
 | `context.abort(status, details='')` | End the call immediately with a non-OK `GrpcStatus`. |
 | `context.set_code(status)` / `context.set_details(str)` | Set the status reported in the trailers (defaults to `OK`). |
 | `context.set_trailing_metadata([(b'k', b'v')])` | Add custom trailing metadata. |
@@ -128,14 +128,16 @@ the same decorator.
 Values passed to `send_initial_metadata()` or `set_trailing_metadata()` use
 grpcio's application-facing representation. For a key ending in `-bin`, pass
 the raw bytes; BlackBull converts them to canonical unpadded base64 before the
-HTTP/2 field section is encoded. Other metadata values are emitted unchanged
-and must obey the ordinary HTTP response-field rules. The
+HTTP/2 field section is encoded. Other names and values are `str` or `bytes`,
+emitted unchanged, and must obey the ordinary HTTP response-field rules; the call
+raises `TypeError` or `ValueError` for any that do not. The
 `grpc-status-details-bin` value produced by `blackbull-protobuf` is already in
 canonical wire form and is recognised without encoding it twice.
 
 Raising `GrpcError(status, details)` anywhere in the handler has the same effect
-as `context.abort`. Any other unexpected exception becomes
-`GrpcStatus.INTERNAL` — a handler bug never tears down the stream.
+as `context.abort`. Any other exception becomes `GrpcStatus.UNKNOWN` with a
+fixed message, and is logged with its traceback: its own text is not sent, since
+it may name files or hosts. A handler bug never tears down the stream.
 
 ## Registering services
 

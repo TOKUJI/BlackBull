@@ -19,6 +19,7 @@ from blackbull.grpc import (
 from blackbull.grpc.asgi import serve_grpc
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 _DETAILS_BIN = (b'grpc-status-details-bin', b'CAMSB2JhZCBhcmc')
@@ -136,7 +137,7 @@ async def test_streaming_midstream_error_carries_trailing_metadata():
 
 @pytest.mark.asyncio
 async def test_unhandled_exception_carries_trailing_metadata():
-    """INTERNAL (handler bug isolation) also delivers trailing metadata set
+    """UNKNOWN (handler bug isolation) also delivers trailing metadata set
     before the crash — matches grpcio, which aborts with the context's
     trailing metadata regardless of how the RPC failed."""
     reg = GrpcServiceRegistry()
@@ -146,12 +147,9 @@ async def test_unhandled_exception_carries_trailing_metadata():
         context.set_trailing_metadata([_DETAILS_BIN])
         raise RuntimeError('boom')
 
-    events, send = _collector()
-    await serve_grpc(reg, Connection.from_scope(_grpc_scope('/x/Boom')),
-                     _receive_with(encode_message(b'')), send)
-    tr = _trailing_headers(events)
-    assert tr[b'grpc-status'] == str(int(GrpcStatus.INTERNAL)).encode()
-    assert tr[_DETAILS_BIN[0]] == _DETAILS_BIN[1]
+    answer = await call(reg, '/x/Boom')
+    assert answer.status is GrpcStatus.UNKNOWN
+    assert answer.fields[_DETAILS_BIN[0]] == _DETAILS_BIN[1]
 
 
 @pytest.mark.asyncio

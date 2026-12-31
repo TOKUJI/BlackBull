@@ -1548,6 +1548,7 @@ class HTTP2Sender(_Turns, BaseSender):
         headers: _MinimalResponseHeaders,
         more_trailers: bool = False,
         held: bytes = b'',
+        one_section: bool = False,
     ) -> None:
         """Write the trailing HEADERS, behind a head that has not left and the
         *held* body, for which there is credit.
@@ -1584,6 +1585,10 @@ class HTTP2Sender(_Turns, BaseSender):
         parts = []
         if status is not None:
             fields = self._buffered_headers
+            if one_section and not held:
+                fields = fields.copy()
+                fields.extend(headers)
+                self._head_mode = True      # the head ends the stream
             self._buffered_status = self._buffered_headers = None
             head = await self._take_head(status, fields)
             if head is None:
@@ -1681,7 +1686,7 @@ class HTTP2Sender(_Turns, BaseSender):
                         body._body, not body.more_body, body)
                 if body._trailers is not None and not self._end_stream_sent:
                     await self._handle_trailers(
-                        body._trailers, body.more_trailers, held or b'')
+                        body._trailers, body.more_trailers, held or b'', body.one_section)
 
             elif isinstance(body, bytes):
                 if self._final_head and not is_informational(status):

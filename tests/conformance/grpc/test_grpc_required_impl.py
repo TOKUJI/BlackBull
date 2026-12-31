@@ -18,6 +18,7 @@ from blackbull.grpc.asgi import serve_grpc, _parse_grpc_timeout
 from blackbull.grpc.codec import decode_messages, MAX_MESSAGE_LENGTH
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 # ---------------------------------------------------------------------------
@@ -147,21 +148,17 @@ class TestRequiredBaseExceptionHandling:
     is written."""
 
     @pytest.mark.asyncio
-    async def test_handler_exception_is_isolated_as_internal(self):
+    async def test_handler_exception_is_isolated_as_unknown(self):
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/Boom')
         async def boom(request, context):
             raise RuntimeError('handler bug')
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Boom')),
-                         _receive_with(encode_message(b'')), send)
-        assert _all_headers(events)[b'grpc-status'] == \
-            str(int(GrpcStatus.INTERNAL)).encode()
+        assert (await call(reg, '/svc/Boom')).status is GrpcStatus.UNKNOWN
 
     @pytest.mark.asyncio
-    async def test_streaming_handler_exception_is_isolated_as_internal(self):
+    async def test_streaming_handler_exception_is_isolated_as_unknown(self):
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/StreamBoom')
@@ -169,11 +166,7 @@ class TestRequiredBaseExceptionHandling:
             raise RuntimeError('handler bug')
             yield b''  # pragma: no cover — marks this an async generator
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/StreamBoom')),
-                         _receive_with(encode_message(b'')), send)
-        assert _all_headers(events)[b'grpc-status'] == \
-            str(int(GrpcStatus.INTERNAL)).encode()
+        assert (await call(reg, '/svc/StreamBoom')).status is GrpcStatus.UNKNOWN
 
     @pytest.mark.asyncio
     async def test_cancellederror_propagates_and_is_not_swallowed(self):

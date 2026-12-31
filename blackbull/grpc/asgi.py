@@ -15,6 +15,7 @@ from ..connection import Connection
 from ..errors import ends_the_task
 from ..event_aggregator import report_failure, told_by_client
 from ..protocol.field_grammar import list_members, media_type
+from ..headers import _as_response_fields
 from ..native import NativeResponse, raw_receive
 from ..request import stream_body, ClientDisconnected
 from ..response import _WhileConnected
@@ -24,7 +25,7 @@ from .codec import (
     encode_message, GrpcDecodeError, MAX_MESSAGE_LENGTH, _decode_prefix, _PREFIX_LEN,
 )
 from .registry import GrpcServiceRegistry
-from .status import GrpcError, GrpcStatus
+from .status import GrpcError, GrpcStatus, checked_details
 from ..env import read_setting
 
 logger = logging.getLogger(__name__)
@@ -98,10 +99,11 @@ def _decompress_message(message: bytes, encoding: bytes) -> bytes:
     """Decompress a request message whose LPM Compressed-Flag is set, using the
     request's ``grpc-encoding``.
 
-    Raises [`GrpcError`][]: UNIMPLEMENTED for an unsupported / absent
-    encoding (the server's ``grpc-accept-encoding`` is advertised on the
-    response so the client can retry uncompressed), RESOURCE_EXHAUSTED for a
-    decompression bomb, INTERNAL for a corrupt or incomplete stream."""
+    Raises [`GrpcError`][]: UNIMPLEMENTED for an unsupported encoding (the
+    server's ``grpc-accept-encoding`` is advertised on the response so the
+    client can retry uncompressed), RESOURCE_EXHAUSTED for a decompression
+    bomb, INTERNAL for a corrupt or incomplete stream and for a flag without
+    an encoding (gRPC compression.md, test case 6)."""
     if encoding == b'gzip':
         try:
             return compression.decompress_gzip(message, MAX_MESSAGE_SIZE)
@@ -109,7 +111,9 @@ def _decompress_message(message: bytes, encoding: bytes) -> bytes:
             raise GrpcError(GrpcStatus.RESOURCE_EXHAUSTED, str(exc))
         except compression.DecompressionError as exc:
             raise GrpcError(GrpcStatus.INTERNAL, f'malformed request: {exc}')
-    name = encoding.decode('ascii', 'replace') or 'identity'
+    if encoding in (b'', b'identity'):
+        raise GrpcError(GrpcStatus.INTERNAL, 'compressed message without a grpc-encoding')
+    name = encoding.decode('ascii', 'replace')
     raise GrpcError(
         GrpcStatus.UNIMPLEMENTED,
         f'grpc-encoding {name!r} is not supported for compressed messages; '
@@ -129,7 +133,7 @@ class GrpcContext:
     """Per-call metadata, peer, deadline and response status/metadata controls for raw-byte handlers.
     """
 
-    __slots__ = ('conn', 'code', 'details', '_trailing', '_deadline',
+    __slots__ = ('conn', 'code', 'details', '_trailing', '_trailing_fields', '_deadline',
                  '_send', '_content_type', '_response_encoding',
                  '_initial_metadata', '_started', '_deadline_expired', '_clock')
 
@@ -138,6 +142,7 @@ class GrpcContext:
         self.code: GrpcStatus = GrpcStatus.OK
         self.details: str = ''
         self._trailing: list[tuple[bytes, bytes]] = []
+        self._trailing_fields: list[tuple[bytes, bytes]] = []       # as sent
         # Bound by _bind() at dispatch; defaults keep a hand-built context
         # (tests) usable without binding.
         self._deadline: float | None = None          # absolute loop time, or None
@@ -160,22 +165,37 @@ class GrpcContext:
         self._clock = asyncio.get_running_loop().time if deadline is not None else None
 
     def metadata(self, name: bytes, default: bytes = b'') -> bytes:
-        """Return the first request field named *name* (any case), or *default*."""
-        return self.conn.headers.get(name, default)
+        """Return the first request field named *name* (any case), or *default*;
+        the octets of a ``-bin`` one, as [`invocation_metadata`][] does."""
+        if name[-4:].lower() != b'-bin':
+            return self.conn.headers.get(name, default)
+        sent = self.conn.headers.getlist(name)
+        return _decode_binary(sent[0][1])[0] if sent else default
 
     def invocation_metadata(self) -> list[tuple[bytes, bytes]]:
         """Return the request fields as ``(name, value)`` pairs with lowercase
         names and no pseudo-headers — grpcio's
-        ``ServicerContext.invocation_metadata``."""
-        return list(self.conn.headers)
+        ``ServicerContext.invocation_metadata``.  The base64 of ``-bin`` fields
+        is decoded, each member of a comma-separated value on its own; one that
+        is no base64 stays as it came."""
+        fields = []
+        for name, value in self.conn.headers:
+            if name.endswith(b'-bin'):
+                fields += [(name, octets) for octets in _decode_binary(value)]
+            else:
+                fields.append((name, value))
+        return fields
 
     def peer(self) -> str:
         """Return the client address as grpcio formats it (``ipv4:host:port`` /
-        ``ipv6:[host]:port``), or ``''`` when the transport did not supply one."""
+        ``ipv6:[host]:port`` / ``unix:path``, mostly without a path), or ``''``
+        when the transport did not supply one."""
         client = self.conn.client
         if not client:
             return ''
         host, port = client[0], client[1]
+        if port is None:
+            return f'unix:{host}'
         if ':' in str(host):        # IPv6 literal
             return f'ipv6:[{host}]:{port}'
         return f'ipv4:{host}:{port}'
@@ -197,10 +217,14 @@ class GrpcContext:
         self.code = GrpcStatus(status)
 
     def set_details(self, details: str) -> None:
-        self.details = details
+        self.details = checked_details(details)
 
     def set_trailing_metadata(self, metadata) -> None:
-        self._trailing = [(k, v) for k, v in metadata]
+        """Replace the metadata sent with the status.  Names and values are
+        ``str`` or ``bytes``, the value of a ``-bin`` name ``bytes``; what a
+        response field cannot carry raises here, and so do the names the call
+        itself sends, such as ``grpc-status`` and ``content-type``."""
+        self._trailing, self._trailing_fields = _checked_metadata(metadata)
 
     def trailing_metadata(self) -> list[tuple[bytes, bytes]]:
         """The trailing metadata set so far, as a copy — so a helper composes
@@ -220,7 +244,7 @@ class GrpcContext:
         out (grpcio's "initial metadata no longer allowed")."""
         if self._started:
             raise ValueError('initial metadata already sent')
-        self._initial_metadata = [(k, v) for k, v in metadata]
+        self._initial_metadata = _checked_metadata(metadata)[1]
         await self._start_response()
 
     async def _start_response(self) -> None:
@@ -231,9 +255,12 @@ class GrpcContext:
             return
         if self._deadline is not None:
             _check_deadline(self)
+        start = _response_start(
+            self._content_type, self._response_encoding, self._initial_metadata)
+        # Nothing may fail between this and the write: what follows a head that
+        # did not leave would be a response without one.
         self._started = True
-        await self._send(_response_start(
-            self._content_type, self._response_encoding, self._initial_metadata))
+        await self._send(start)
 
     def abort(self, status: GrpcStatus, details: str = '') -> None:
         """Raise [`GrpcError`][] to end the call with a non-OK status."""
@@ -247,6 +274,42 @@ def _is_grpc_content_type(value: bytes) -> bool:
     dispatched to gRPC and replies ``blackbull.testing.grpc`` accepts."""
     mt = media_type(value)
     return mt == _GRPC_CONTENT_TYPE or mt.startswith(_GRPC_SUBTYPE_PREFIX)
+
+
+def _decode_binary(value: bytes) -> list[bytes]:
+    """The octets of a ``-bin`` request field, one for each member of its value."""
+    members = []
+    for member in value.split(b','):
+        member = member.strip(b' \t')
+        try:
+            members.append(base64.b64decode(member + b'=' * (-len(member) % 4), validate=True))
+        except binascii.Error:
+            members.append(member)
+    return members
+
+
+#: The response fields a call writes itself: a second one would contradict it.
+_CALL_FIELDS = frozenset((b'content-type', b'content-length', b'grpc-status', b'grpc-message',
+                          b'grpc-encoding', b'grpc-accept-encoding'))
+
+
+def _checked_metadata(metadata) -> tuple[list[tuple[bytes, bytes]], list[tuple[bytes, bytes]]]:
+    """The application's *metadata*, ``-bin`` values still raw, and the response
+    fields that carry it; ``TypeError`` or ``ValueError`` if none can."""
+    checked = []
+    for name, value in metadata:
+        name = name.encode('ascii') if isinstance(name, str) else name
+        lowered = bytes.lower(name)
+        if lowered in _CALL_FIELDS:
+            raise ValueError(f'{name!r} is not metadata: the call sends its own')
+        if lowered.endswith(b'-bin'):
+            if not isinstance(value, (bytes, bytearray)):
+                raise TypeError(f'the value of {name!r} must be bytes, not {type(value).__name__}')
+            value = bytes(value)
+        elif isinstance(value, str):
+            value = value.encode('ascii')
+        checked.append((name, value))
+    return checked, _as_response_fields(_encode_outbound_metadata(checked))
 
 
 def _normalized_base64(value: bytes) -> bytes | None:
@@ -389,25 +452,30 @@ def _status_trailers(status: GrpcStatus, details: str,
     if details:
         trailers.append((b'grpc-message', _pct_encode_message(details)))
     if extra:
-        trailers.extend(_encode_outbound_metadata(extra))
+        trailers.extend(extra)
     return trailers
+
+
+class _TrailersOnly(NativeResponse):
+    """gRPC's Trailers-Only.  An ASGI server gets a head and trailers: it has no
+    way to end the stream with the head, where clients then do not look."""
+
+    __slots__ = ()
+    one_section = True
 
 
 async def _send_trailers_only(send, status: GrpcStatus, details: str,
                               content_type: bytes = _GRPC_CONTENT_TYPE,
                               trailing: list[tuple[bytes, bytes]] | None = None
                               ) -> None:
-    """Emit HTTP 200 with no message and status in END_STREAM trailing HEADERS.
+    """Emit HTTP 200 with no message and the status in the last field section.
 
     Preserve handler-set trailing metadata on errors, including details-bin.
     """
-    await send(NativeResponse(
-        status=200,
-        header=[(b'content-type', content_type),
-                (b'grpc-accept-encoding', _GRPC_ACCEPT_ENCODING)],
-        expects_trailers=True))
-    await send(NativeResponse(
-        trailers=_status_trailers(status, details, trailing)))
+    await send(_TrailersOnly.with_trailers(
+        200, [(b'content-type', content_type),
+              (b'grpc-accept-encoding', _GRPC_ACCEPT_ENCODING)],
+        None, _status_trailers(status, details, trailing)))
 
 
 async def _read_unary_request(receive, encoding: bytes) -> bytes:
@@ -487,9 +555,9 @@ def _validate_response_message(response) -> bytes:
     a wrong type, RESOURCE_EXHAUSTED when it exceeds the per-message limit)."""
     is_bytes = type(response) is bytes
     if not is_bytes and not isinstance(response, (bytes, bytearray)):
-        raise GrpcError(
-            GrpcStatus.INTERNAL,
-            f'handler returned {type(response).__name__}, expected bytes')
+        problem = f'handler returned {type(response).__name__}, expected bytes'
+        logger.error('gRPC %s', problem)
+        raise GrpcError(GrpcStatus.INTERNAL, problem)
     if len(response) > MAX_MESSAGE_SIZE:
         raise GrpcError(
             GrpcStatus.RESOURCE_EXHAUSTED,
@@ -512,7 +580,7 @@ def _response_headers(content_type: bytes,
         headers.append((b'grpc-encoding', response_encoding))
     # Handler-supplied leading metadata (context.send_initial_metadata).
     if initial_metadata:
-        headers.extend(_encode_outbound_metadata(initial_metadata))
+        headers.extend(initial_metadata)
     return headers
 
 
@@ -547,6 +615,8 @@ async def _serve_unary(handler, request, context, send, content_type,
             _check_deadline(context)
         response = await handler(request, context)
         response = _validate_response_message(response)
+        trailers = _status_trailers(context.code, context.details,
+                                    context._trailing_fields)
     except GrpcError as exc:
         await _finish_stream_error(
             send, context, exc.status, exc.details, content_type)
@@ -557,8 +627,6 @@ async def _serve_unary(handler, request, context, send, content_type,
 
     body = (_frame_compressed_response(response) if response_encoding is not None
             else encode_message(response))
-    trailers = _status_trailers(context.code, context.details,
-                                context._trailing)
 
     if context._started:
         # ``send_initial_metadata`` already put HEADERS on the wire, so only
@@ -567,14 +635,15 @@ async def _serve_unary(handler, request, context, send, content_type,
         return
 
     # END_STREAM belongs on the trailers, not the body (RFC 9113 §8.1).
-    if context._deadline is not None:
-        _check_deadline(context)
-    context._started = True
-    await send(NativeResponse.with_trailers(
+    whole = NativeResponse.with_trailers(
         200,
         _response_headers(content_type, response_encoding,
                           context._initial_metadata),
-        body, trailers))
+        body, trailers)
+    if context._deadline is not None:
+        _check_deadline(context)
+    context._started = True
+    await context._send(whole)
 
 
 async def _serve_server_streaming(handler, request, context, send, content_type,
@@ -584,7 +653,11 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
     Headers are lazy; errors before the first message are Trailers-Only.
     Close the generator on exit; deadline cleanup is bounded.
     """
-    agen = handler(request, context)
+    try:
+        agen = handler(request, context)
+    except Exception as exc:
+        await _fail_call(send, context, exc, content_type)
+        return
     frame_response = _frame_compressed_response if response_encoding is not None else encode_message
     # context._start_response is idempotent after early initial metadata.
     # Buffer already-length-prefixed messages independently of DATA boundaries.
@@ -695,18 +768,22 @@ async def _serve_server_streaming(handler, request, context, send, content_type,
             except Exception:  # noqa: BLE001
                 logger.exception('gRPC server-streaming generator aclose() raised')
 
+    # Closing the generator may still have set the status or its metadata.
+    try:
+        trailers = _status_trailers(context.code, context.details,
+                                    context._trailing_fields)
+    except Exception as exc:
+        await _fail_call(send, context, exc, content_type, _flush)
+        return
     # Success: the final partial batch, if any, in one write with the OK trailer
     # and the headers, if they have not left.
     await context._start_response()
-    await send(NativeResponse(
-        body=bytes(buf) or None, more_body=True,
-        trailers=_status_trailers(context.code, context.details,
-                                  context._trailing)))
+    await send(NativeResponse(body=bytes(buf) or None, more_body=True, trailers=trailers))
 
 
 async def _fail_call(send, context: GrpcContext, exc: BaseException,
                      content_type: bytes, flush=None) -> None:
-    """Report *exc*, being handled, as INTERNAL behind the messages already
+    """Report *exc*, being handled, as UNKNOWN behind the messages already
     yielded, which *flush* sends; what ends the call itself propagates."""
     if ends_the_task(exc) or told_by_client(context.conn, exc):
         raise
@@ -714,8 +791,9 @@ async def _fail_call(send, context: GrpcContext, exc: BaseException,
     if flush is not None:
         await flush()
     await report_failure(None, context.conn, exc, logger)
+    # The text of the exception stays in the log: it may name files or hosts.
     await _finish_stream_error(
-        send, context, GrpcStatus.INTERNAL, str(exc), content_type)
+        send, context, GrpcStatus.UNKNOWN, 'the handler raised an exception', content_type)
 
 
 async def _finish_stream_error(send, context: GrpcContext, status: GrpcStatus,
@@ -728,10 +806,10 @@ async def _finish_stream_error(send, context: GrpcContext, status: GrpcStatus,
     the transport leg of the rich-error model (``grpc-status-details-bin``)."""
     if context._started:
         await send(NativeResponse(
-            trailers=_status_trailers(status, details, context._trailing)))
+            trailers=_status_trailers(status, details, context._trailing_fields)))
     else:
         await _send_trailers_only(send, status, details, content_type,
-                                  context._trailing)
+                                  context._trailing_fields)
 
 
 async def _serve_call(method, context, receive, send, content_type,
@@ -791,11 +869,16 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
     Report handler and protocol failures as gRPC status.
     """
     receive = raw_receive(receive)
+    try:
+        receive.rest_unwanted = True
+    except AttributeError:
+        pass        # another server's channel
+    field = conn.headers.get
     path = conn.path
     context = GrpcContext(conn)
     # Echo the request's content-type subtype (application/grpc+proto, +json, …)
     # back on the response, defaulting to bare application/grpc.
-    content_type = context.metadata(b'content-type')
+    content_type = field(b'content-type', b'')
     if not _is_grpc_content_type(content_type):
         content_type = _GRPC_CONTENT_TYPE
 
@@ -806,13 +889,13 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
         return
 
     # RFC: enforce the client's deadline (grpc-timeout) if it sent one.
-    duration = _parse_grpc_timeout(context.metadata(b'grpc-timeout'))
+    duration = _parse_grpc_timeout(field(b'grpc-timeout', b''))
     deadline = asyncio.get_running_loop().time() + duration if duration is not None else None
 
     # Compression negotiation.  The request's ``grpc-encoding`` names the coding
     # of its compressed messages; the client's ``grpc-accept-encoding`` says
     # what it can decode, so we may gzip responses only when it lists gzip.
-    request_encoding = context.metadata(b'grpc-encoding').lower()
+    request_encoding = field(b'grpc-encoding', b'').lower()
     response_encoding = (
         b'gzip' if b'gzip' in list_members(
             context.conn.headers.get_combined(b'grpc-accept-encoding') or b'')
@@ -826,7 +909,7 @@ async def serve_grpc(registry: GrpcServiceRegistry, conn: Connection,
             _check_deadline(context)
             await send(event)
         response_send = deadline_send
-    context._bind(response_send, content_type, response_encoding, deadline)
+    context._bind(send, content_type, response_encoding, deadline)
 
     call = _serve_call(method, context, receive, response_send, content_type,
                        request_encoding, response_encoding)

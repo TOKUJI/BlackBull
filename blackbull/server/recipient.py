@@ -737,6 +737,8 @@ class HTTP2Recipient(OneReader, BaseRecipient):
     _on_loss: Callable[[], None] | None = None
     _on_disconnect: Callable[[], None] | None = None
     _unread = False
+    #: Once the response is whole, the rest of the request is refused, not read.
+    rest_unwanted = False
 
     def __init__(self, frame: FrameBase | None = None,
                  queue_depth: int = _HTTP2_STREAM_QUEUE_DEPTH,

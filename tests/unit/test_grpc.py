@@ -9,6 +9,7 @@ from blackbull.grpc import (
 from blackbull.grpc.asgi import serve_grpc, GrpcContext, _pct_encode_message
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 # ---------------------------------------------------------------------------
@@ -214,17 +215,14 @@ async def test_context_abort(path, handler, expected):
 
 
 @pytest.mark.asyncio
-async def test_handler_unexpected_exception_becomes_internal():
+async def test_handler_unexpected_exception_becomes_unknown():
     reg = GrpcServiceRegistry()
 
     @reg.method('/x/Boom')
     async def boom(request, context):
         raise RuntimeError('kaboom')
 
-    events, send = _collector()
-    await serve_grpc(reg, Connection.from_scope(_grpc_scope('/x/Boom')),
-                     _receive_with(encode_message(b'')), send)
-    assert _trailers_of(events)[b'grpc-status'] == str(int(GrpcStatus.INTERNAL)).encode()
+    assert (await call(reg, '/x/Boom')).status is GrpcStatus.UNKNOWN
 
 
 @pytest.mark.asyncio

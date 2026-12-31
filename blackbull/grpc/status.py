@@ -38,6 +38,14 @@ class GrpcStatus(IntEnum):
     UNAUTHENTICATED = 16
 
 
+def checked_details(details: str) -> str:
+    """*details*, once it is known that ``grpc-message`` can carry it."""
+    if not isinstance(details, str):
+        raise TypeError(f'gRPC details are a str, not {type(details).__name__}')
+    details.encode()
+    return details
+
+
 class GrpcError(Exception):
     """Raised by a service handler (or ``context.abort``) to end the RPC with
     a non-OK status.  ``serve_grpc`` translates it into ``grpc-status`` /
@@ -52,5 +60,5 @@ class GrpcError(Exception):
         # GrpcStatus() stays as a production backstop (raises ValueError on a
         # bare int when beartype is not instrumenting).
         self.status = GrpcStatus(status)
-        self.details = details
+        self.details = checked_details(details)
         super().__init__(f'{self.status.name}: {details}' if details else self.status.name)

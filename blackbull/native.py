@@ -190,6 +190,8 @@ class NativeResponse:
         'status',
         '_trailers',
     )
+    #: Without a body, HTTP/2 may send the trailers in the head, which ends the stream.
+    one_section = False
 
     def __init__(self, *, status: int = 200,
                  header: list[tuple[bytes, bytes]] | _HeaderView | None = None,

@@ -23,6 +23,7 @@ from blackbull.grpc import (
 from blackbull.grpc.asgi import serve_grpc, GrpcContext, _pct_encode_message
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 # ---------------------------------------------------------------------------
@@ -352,21 +353,16 @@ class TestMessageFramingAttacks:
 
     @pytest.mark.asyncio
     async def test_compressed_message_without_encoding_rejected(self):
-        """A message with the Compressed-Flag set but no (or an unsupported)
-        ``grpc-encoding`` must be rejected with UNIMPLEMENTED.  gzip itself is
-        supported (see test_grpc_compression.py); this pins
-        the flag-set-but-no-negotiated-codec case."""
+        """A message with the Compressed-Flag set but no ``grpc-encoding`` must
+        be rejected with INTERNAL (gRPC compression.md, test case 6)."""
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/Unary')
         async def unary(request, context):
             return b'ok'
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Unary')),
-                         _receive_with(encode_message(b'data', compressed=True)), send)
-        assert _trailers_of(events)[b'grpc-status'] == \
-            str(int(GrpcStatus.UNIMPLEMENTED)).encode()
+        answer = await call(reg, '/svc/Unary', encode_message(b'data', compressed=True))
+        assert answer.status is GrpcStatus.INTERNAL
 
     @pytest.mark.asyncio
     async def test_body_with_trailing_garbage_after_valid_message(self):
@@ -431,7 +427,7 @@ class TestHandlerIsolation:
     @pytest.mark.asyncio
     async def test_ordinary_handler_exception_is_isolated(self):
         """An ordinary handler bug (any ``Exception`` subclass) is isolated as
-        INTERNAL — it never escapes the serving path to disturb the bridge or
+        UNKNOWN — it never escapes the serving path to disturb the bridge or
         other in-flight calls."""
         reg = GrpcServiceRegistry()
 
@@ -439,11 +435,7 @@ class TestHandlerIsolation:
         async def boom(request, context):
             raise RuntimeError('catastrophic')
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Boom')),
-                         _receive_with(encode_message(b'')), send)
-        trailers = _trailers_of(events)
-        assert trailers[b'grpc-status'] == str(int(GrpcStatus.INTERNAL)).encode()
+        assert (await call(reg, '/svc/Boom')).status is GrpcStatus.UNKNOWN
 
     @pytest.mark.asyncio
     async def test_ctrl_c_propagates(self):
@@ -461,19 +453,16 @@ class TestHandlerIsolation:
         assert not any(e['type'] == 'http.response.trailers' for e in events)
 
     @pytest.mark.asyncio
-    async def test_handler_exception_message_in_grpc_message(self):
-        """The exception message should appear percent-encoded in grpc-message."""
+    async def test_handler_exception_message_is_not_in_grpc_message(self):
+        """The text of an unexpected exception may name files or hosts."""
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/Oops')
         async def oops(request, context):
             raise RuntimeError('disk full: /dev/null')
 
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Oops')),
-                         _receive_with(encode_message(b'')), send)
-        msg = _trailers_of(events).get(b'grpc-message', b'')
-        assert b'disk full' in msg
+        answer = await call(reg, '/svc/Oops')
+        assert answer.message and 'disk full' not in answer.message
 
     @pytest.mark.asyncio
     async def test_context_abort_immediately_stops_execution(self):

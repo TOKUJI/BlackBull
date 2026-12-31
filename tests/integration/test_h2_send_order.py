@@ -48,6 +48,7 @@ class Client:
         self.trailers: dict[int, dict] = {}
         self.ends: dict[int, str | int] = {}        # 'end', or the code of RST_STREAM
         self.credit = 0                             # given back to the connection
+        self.stopped: set[int] = set()              # NO_ERROR behind a whole response
 
     async def start(self, *paths: str, window: int = WINDOW) -> None:
         await self._wire.send(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n')
@@ -67,7 +68,10 @@ class Client:
 
     async def post(self, stream: int, path: str, body: bytes, *, fields=()) -> None:
         await self.get(stream, path, end=False, method='POST', fields=fields)
-        await self._wire.send(frame(DATA, 1, stream, body))
+        await self.data(stream, body, end=True)
+
+    async def data(self, stream: int, body: bytes, *, end: bool = False) -> None:
+        await self._wire.send(frame(DATA, end, stream, body))
 
     async def end(self, stream: int, *trailers: tuple[str, str]) -> None:
         await self._wire.send(frame(HEADERS, 5, stream, self._encoder.encode(trailers)))
@@ -90,6 +94,8 @@ class Client:
                 (self.heads if ':status' in fields else self.trailers)[stream] = fields
             elif kind == WINDOW_UPDATE and stream == 0:
                 self.credit += int.from_bytes(payload, 'big')
+            elif kind == RST_STREAM and self.ends.get(stream) == 'end' and not any(payload):
+                self.stopped.add(stream)
             elif kind == RST_STREAM:
                 assert stream not in self.ends, 'RST_STREAM after the end of the stream'
                 self.ends[stream] = int.from_bytes(payload, 'big')

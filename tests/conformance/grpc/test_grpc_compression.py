@@ -25,6 +25,7 @@ from blackbull.grpc.asgi import serve_grpc
 import blackbull.grpc.asgi as grpc_asgi
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
+from tests.conformance.grpc._wire import call
 
 
 # --------------------------------------------------------------------------
@@ -246,7 +247,8 @@ class TestRequestDecompression:
         assert _start_headers(events)[b'grpc-accept-encoding'] == b'identity,gzip'
 
     @pytest.mark.asyncio
-    async def test_compressed_flag_without_encoding_header_is_unimplemented(self):
+    async def test_compressed_flag_without_encoding_header_is_internal(self):
+        """gRPC compression.md, test case 6."""
         reg = GrpcServiceRegistry()
 
         @reg.method('/svc/Echo')
@@ -254,11 +256,7 @@ class TestRequestDecompression:
             return request
 
         frame = struct.pack('>BI', 1, 3) + b'xyz'  # Flag set, no grpc-encoding
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/Echo')),
-                         _receive_chunks([frame]), send)
-        assert _trailers(events)[b'grpc-status'] == \
-            str(int(GrpcStatus.UNIMPLEMENTED)).encode()
+        assert (await call(reg, '/svc/Echo', frame)).status is GrpcStatus.INTERNAL
 
     @pytest.mark.asyncio
     async def test_request_decompression_bomb_is_resource_exhausted(self, monkeypatch):

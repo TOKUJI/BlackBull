@@ -37,6 +37,7 @@ from blackbull.grpc.status import GrpcStatus as GS
 from blackbull.native import NativeResponse
 from blackbull.connection import Connection
 from blackbull.protocol.field_grammar import FieldError
+from tests.conformance.grpc._wire import call
 
 # A raw/out-of-range int where a GrpcStatus enum is required is a caller bug,
 # rejected at the type boundary: beartype raises BeartypeCallHintParamViolation
@@ -991,20 +992,12 @@ class TestMiscellaneousEdgeCases:
 
     @pytest.mark.asyncio
     async def test_handler_with_only_scope_parameter(self):
-        """A handler that only takes ``scope`` (no request bytes) should
-        still work — the registry doesn't enforce signatures."""
+        """The registry does not enforce signatures: a handler that cannot be
+        called with ``(request, context)`` fails the call, not the server."""
         reg = GrpcServiceRegistry()
 
         async def scope_only(scope):
             return b'scope only'
 
         reg.add_method('/svc/ScopeOnly', scope_only)
-
-        events, send = _collector()
-        await serve_grpc(reg, Connection.from_scope(_grpc_scope('/svc/ScopeOnly')),
-                         _receive_with(encode_message(b'')), send)
-        # This should crash because serve_grpc calls handler(request, context)
-        # but the handler only takes scope.  This is a user error, not a
-        # security issue — the exception should become INTERNAL.
-        trailers = _trailers_of(events)
-        assert trailers[b'grpc-status'] == str(int(GrpcStatus.INTERNAL)).encode()
+        assert (await call(reg, '/svc/ScopeOnly')).status is GrpcStatus.UNKNOWN
