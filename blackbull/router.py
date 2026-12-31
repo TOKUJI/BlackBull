@@ -116,10 +116,8 @@ class _RouteTrie:
 
     def __init__(self) -> None:
         self.root = _TrieNode()
-        # Fully-static registered paths → terminal node, keyed on both the raw
-        # registered path and its normalized ('/'-joined segments) form, so a
-        # canonical request path resolves in one dict probe.  Non-canonical
-        # forms (dup/trailing slashes) fall through to the segment walk.
+        # Fully-static paths, with and without a trailing slash → terminal node,
+        # so that they resolve in one dict probe.
         self._static_full: dict[str, _TrieNode] = {}
 
     def insert(self, path: str, methods: tuple, scheme_key: Any, handler: Any,
@@ -162,8 +160,10 @@ class _RouteTrie:
 
         node.entries.append((methods, scheme_key, handler, tuple(param_specs)))
         if not param_specs:
+            path = '/' + '/'.join(segments)
             self._static_full[path] = node
-            self._static_full['/' + '/'.join(segments)] = node
+            if segments:
+                self._static_full[path + '/'] = node
 
     def lookup(self, path: str, method: Any, scheme: Any) -> tuple:
         """Return (handler, params, allowed_methods).
@@ -180,15 +180,12 @@ class _RouteTrie:
             if hit is not None:
                 return (hit[0], hit[1], _NO_METHODS)
 
-        # For a canonical path, split()'s only empty segment is the leading
-        # one, stepped over via *start* — so the filtering listcomp is skipped.
-        if not path or path.endswith('/') or '//' in path:
-            segments = [s for s in path.split('/') if s]
-            start = 0
-        else:
-            segments = path.split('/')
-            start = 1 if path[0] == '/' else 0
-        n = len(segments)
+        # The empty segments of the first and one last slash are not matched.  Any
+        # other matches only within {name:path}: were it dropped, //admin would
+        # reach /admin past a check of conn.path.
+        segments = path.split('/')
+        start = 1 if path[:1] == '/' else 0
+        n = len(segments) - (not segments[-1])
 
         # On a miss, collect allowed methods via the recursive walk.
         node = self.root
@@ -219,7 +216,7 @@ class _RouteTrie:
                     node = child
                     idx += 1
                     continue
-                if pc is not None:
+                if pc is not None and seg:
                     if wc is not None:
                         if stack is None:
                             stack = []
@@ -237,7 +234,7 @@ class _RouteTrie:
                 break
             node, idx, caps = stack.pop()
 
-        return self._lookup(self.root, segments, start, [], method, scheme)
+        return self._lookup(self.root, segments, start, n, [], method, scheme)
 
     @staticmethod
     def _match_entries(entries: list, caps: tuple, method: Any, scheme: Any):
@@ -267,10 +264,10 @@ class _RouteTrie:
         return (cls._match_entries(entries, caps, HTTPMethod.HEAD, scheme)
                 or cls._match_entries(entries, caps, HTTPMethod.GET, scheme))
 
-    def _lookup(self, node: _TrieNode, segments: list, idx: int,
+    def _lookup(self, node: _TrieNode, segments: list, idx: int, n: int,
                 raw_caps: list, method: Any, scheme: Any) -> tuple:
         """Recursive walk, most specific child first: static > param > wildcard."""
-        if idx == len(segments):
+        if idx == n:
             allowed: set = set()
             for (ms, ss, handler, param_specs) in node.entries:
                 if not _route_scheme_matches(scheme, ss):
@@ -290,15 +287,15 @@ class _RouteTrie:
 
         if seg in node.children:
             h, p, a = self._lookup(
-                node.children[seg], segments, idx + 1, raw_caps, method, scheme
+                node.children[seg], segments, idx + 1, n, raw_caps, method, scheme
             )
             if h is not None:
                 return (h, p, set())
             allowed_all.update(a)
 
-        if node.param_child is not None:
+        if node.param_child is not None and seg:
             h, p, a = self._lookup(
-                node.param_child, segments, idx + 1, raw_caps + [seg], method, scheme
+                node.param_child, segments, idx + 1, n, raw_caps + [seg], method, scheme
             )
             if h is not None:
                 return (h, p, set())
@@ -307,7 +304,7 @@ class _RouteTrie:
         if node.wildcard_child is not None:
             rest = '/'.join(segments[idx:])
             h, p, a = self._lookup(
-                node.wildcard_child, segments, len(segments), raw_caps + [rest], method, scheme
+                node.wildcard_child, segments, n, n, raw_caps + [rest], method, scheme
             )
             if h is not None:
                 return (h, p, set())
@@ -1549,7 +1546,7 @@ class Router:
         if isinstance(path, re.Pattern):
             template, param_specs, explicit_param_specs = path.pattern, {}, frozenset()
         else:
-            template = path
+            template = path = re.sub('/{2,}', '/', path)       # as the trie reads it
             matches = list(self._param_pattern.finditer(path))
             param_specs = {m.group(1): (m.group(2) or 'str') for m in matches}
             explicit_param_specs = frozenset(m.group(1) for m in matches if m.group(2))

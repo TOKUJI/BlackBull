@@ -156,14 +156,12 @@ def test_trie_backtracks_to_wildcard_when_param_dead_ends(first, wild, url, expe
     assert params == expected_params
 
 
-def test_trie_slash_normalization_matches_static_route():
-    """Empty segments are dropped: trailing and duplicate slashes match the
-    canonical registered path."""
+def test_only_one_trailing_slash_is_ignored():
     trie = _RouteTrie()
     trie.insert('/api/x', (HTTPMethod.GET,), Scheme.http, _handler)
-    for variant in ('/api/x/', '//api//x', '/api/x//'):
+    for variant, handler in (('/api/x/', _handler), ('//api//x', None), ('/api/x//', None)):
         h, params, _ = trie.lookup(variant, HTTPMethod.GET, Scheme.http)
-        assert h is _handler, variant
+        assert h is handler, variant
         assert params == {}
 
 

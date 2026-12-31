@@ -134,6 +134,11 @@ async def get_task(conn, receive, send):
     await send(Response(task_id.encode()))
 ```
 
+A path matches with or without one `/` at its end; with any other extra
+`/`, as in `//tasks/1`, it is answered 404. A check in middleware must
+allow for this: `conn.path == '/admin'` misses `/admin/`, which reaches
+the same handler.
+
 `{name}` (no converter) matches `[^/]+` and injects a `str`.  Append
 `:converter` to control both the regex and the injected Python type —
 see [Typed routes](#typed-routes) below.

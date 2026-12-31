@@ -120,3 +120,59 @@ async def test_what_a_client_asks_for_does_not_pile_up_in_the_worker(request_lin
                 assert await ask(150, 250) - before < 1_000_000
             finally:
                 tracemalloc.stop()
+
+
+async def test_a_path_with_a_slash_too_many_reaches_no_route(transport):  # noqa: F811
+    app = BlackBull()
+
+    @app.use
+    async def guard(conn, receive, send, call_next):
+        if conn.path.startswith('/admin'):
+            await send(Response('', status=401))
+        else:
+            await call_next(conn, receive, send)
+
+    _named(app, 'admin', '/admin/users', 'GET')
+    _named(app, 'root', '/', 'GET')
+    _named(app, 'item', '/item/{id}/x', 'GET')
+    _named(app, 'last', '/last/{id}', 'GET')
+    _named(app, 'joined', '//joined//twice/', 'GET')
+    got = await _asked(
+        app, transport, 'GET /admin/users', 'GET //admin/users', 'GET ///admin//users/', 'GET //',
+        'GET /item//x', 'GET /item/1//x', 'GET /item/1/x//', 'GET /last//',
+        'GET //joined//twice', 'GET /joined/twice', 'GET /joined/twice/', 'GET /', 'GET /item/1/x',
+        'GET /item/1/x/', 'GET /last/1/')
+    assert [(status, name) for status, name, _ in got] == [
+        (401, None), *8 * [(404, None)], (200, b'joined'), (200, b'joined'), (200, b'root'),
+        (200, b'item'), (200, b'item'), (200, b'last')]
+
+
+async def test_a_path_parameter_holds_what_the_client_wrote(transport):  # noqa: F811
+    app = BlackBull()
+
+    @app.route(path='/f/{rest:path}')
+    async def rest(rest):
+        return repr(rest)
+
+    paths = ['a', 'a/', '/a', 'a//b', 'http://x/y', '/']
+    got = await _asked(app, transport, *(f'GET /f/{path}' for path in paths), 'GET /f/', 'GET /f')
+    assert [(status, body) for status, _, body in got] == [
+        *((200, repr(path).encode()) for path in paths), (404, got[-2][2]), (404, got[-1][2])]
+
+
+async def test_url_path_for_leads_back_to_the_route_with_the_same_value(transport):  # noqa: F811
+    app = BlackBull()
+
+    @app.route(path='/é {v}/end', name='one')
+    async def one(v):
+        return 'one ' + repr(v)
+
+    @app.route(path='/all/{v:path}', name='all')
+    async def rest(v):
+        return 'all ' + repr(v)
+
+    values = [('one', v) for v in ('a b', '?x#y%2F', "é+@:;='&", '😀')]
+    values += [('all', v) for v in ('a/b c', '/a//b/', 'a?b/#')]
+    got = await _asked(app, transport, *('GET ' + app.url_path_for(name, v=v) for name, v in values))
+    assert [(status, body.decode()) for status, _, body in got] == [
+        (200, f'{name} {v!r}') for name, v in values]
