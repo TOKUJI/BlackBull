@@ -355,8 +355,7 @@ class Connection(_Hosted):
             kwargs['raw_path'] = kwargs.get('path', '').encode('utf-8')
         conn = cls(**kwargs)
         conn._receive = raw_receive(receive)
-        if asgi := scope.get('asgi'):
-            conn._asgi = asgi
+        conn._asgi = scope.get('asgi')
         return conn
 
     def _asgi_info(self) -> dict:

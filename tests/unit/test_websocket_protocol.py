@@ -6,15 +6,17 @@ byte buffers — no sockets, no actor loop.
 """
 import asyncio
 import struct
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import call
 import pytest
 
 from tests.harness import fed, feed
+from tests.unit.client.test_websocket_errors import _session
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from blackbull.server.sender import WebSocketSender, AsyncioWriter, AbstractWriter
-from blackbull.server.recipient import (WebSocketRecipient, AbstractReader, ProtocolError)
+from blackbull.server.sender import WebSocketSender, AsyncioWriter
+from blackbull.server.recipient import WebSocketRecipient, ProtocolError
+from blackbull.websocket import WebSocketDisconnect
 from blackbull.server.ws_codec import (
     encode_frame, encode_frame_header, read_extended_length, read_frame, read_payload,
     FramePayloadTooLarge, InvalidFrameLength, WSOpcode)
@@ -1378,36 +1380,13 @@ class TestReceivePastTerminalConsistency:
 
 class TestWebSocketRecipientUnsupportedOpcode:
     @pytest.mark.asyncio
-    async def test_unknown_opcode_sends_close_and_disconnects(self):
+    @pytest.mark.parametrize('transport', ['h1', 'h2'])
+    async def test_unknown_opcode_sends_close_and_disconnects(self, transport):
         """RFC 6455 §5.2: unknown opcode must send CLOSE(1002) and return disconnect."""
-        from blackbull.server.recipient import WebSocketRecipient
-        from blackbull.server.ws_codec import WSFrameHeader
-
-        fake_header = WSFrameHeader(fin=True, rsv1=False, rsv2=False, rsv3=False,
-                                    opcode=0x03, masked=False, length=2)
-
-        writer = MagicMock(spec_set=AbstractWriter)
-        writer.write = AsyncMock()
-
-        r = WebSocketRecipient(MagicMock(spec=AbstractReader), writer, require_masked=False)
-        r._connect_sent = True
-
-        eof = asyncio.IncompleteReadError(b'', 2)
-        with patch('blackbull.server.recipient.read_frame_header',
-                   AsyncMock(side_effect=[fake_header, eof])):
-            with patch('blackbull.server.recipient.read_payload',
-                       AsyncMock(return_value=b'\x00\x00')):
-                event = await r()
-
-        assert event['type'] == 'websocket.disconnect'
-        assert event['code'] == 1002
-        # RFC 6455 §5.1 — this is the client end of the connection
-        # (require_masked=False says only the *peer* may skip masking), so its
-        # CLOSE frame must carry a mask.
-        writer.write.assert_called_once()
-        frame = writer.write.call_args.args[0]
-        assert frame[0] == 0x88                     # FIN | CLOSE
-        assert frame[1] & 0x80, 'a client MUST mask every frame it sends'
-        key, payload = frame[2:6], frame[6:]
-        assert bytes(b ^ key[i % 4] for i, b in enumerate(payload)) == \
-            (1002).to_bytes(2, 'big')
+        replies = bytearray()
+        async with _session(transport, b'\x83\x02ab', replies) as session:
+            with pytest.raises(WebSocketDisconnect) as end:
+                await session.receive()
+            assert end.value.code == 1002
+        assert replies[:2] == b'\x88\x82' and len(replies) == 8       # one, masked (§5.1)
+        assert bytes(a ^ b for a, b in zip(replies[6:], replies[2:4])) == (1002).to_bytes(2, 'big')

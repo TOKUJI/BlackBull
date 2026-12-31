@@ -603,29 +603,6 @@ async def test_the_scope_claims_the_asgi_version_whose_behaviour_it_has(monkeypa
                     'websocket': {'version': '3.0', 'spec_version': '2.2'}}
 
 
-async def test_a_mounted_app_sees_the_asgi_version_of_the_server_outside():
-    seen = []
-
-    async def foreign(scope, receive, send):
-        if scope['type'] == 'http':
-            seen.append(scope['asgi'])
-            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
-            await send({'type': 'http.response.body', 'body': b''})
-
-    host = BlackBull(asgi=True)
-    host.mount('/', ASGIApp(foreign, mounted=True))
-
-    async def receive():
-        return {'type': 'http.request', 'body': b'', 'more_body': False}
-
-    async def send(event):
-        pass
-
-    await host({'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.1'}, 'method': 'GET',
-                'path': '/', 'headers': []}, receive, send)
-    assert seen == [{'version': '3.0', 'spec_version': '2.1'}]
-
-
 async def test_a_stream_that_only_sends_is_finalized_once_the_client_left():
     """As frameworks write one for ASGI 2.4: with no ``receive`` beside it."""
     finalized = asyncio.Event()

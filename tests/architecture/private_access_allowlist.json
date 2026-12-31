@@ -180,7 +180,7 @@
  "unit/test_websocket_actor_lifecycle.py": 11,
  "unit/test_websocket_injection.py": 3,
  "unit/test_websocket_object.py": 6,
- "unit/test_websocket_protocol.py": 10,
+ "unit/test_websocket_protocol.py": 9,
  "unit/test_write_many_gate.py": 13,
  "unit/test_ws_native_receive_channel.py": 6
 }

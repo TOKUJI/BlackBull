@@ -407,20 +407,13 @@ async def test_cancelled_reader_join_is_resumed_after_transport_cleanup(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['h1', 'h2'])
-async def test_a_close_after_a_refused_code_still_releases_the_reader(monkeypatch, transport):
-    cleaned = asyncio.Event()
-    original = recipient.WebSocketRecipient.shutdown
-
-    async def shutdown(self):
-        await original(self)
-        cleaned.set()
-
-    monkeypatch.setattr(recipient.WebSocketRecipient, 'shutdown', shutdown)
-    async with _session(transport, b'') as session:
+async def test_a_refused_close_code_leaves_the_session_to_be_closed(transport):
+    replies = bytearray()
+    async with _session(transport, b'', replies) as session:
         with pytest.raises(ValueError):
             await session.close(code=65536)
-        await session.close(drain_timeout=0.0)
-        assert cleaned.is_set()
+    assert replies[:2] == b'\x88\x82' and len(replies) == 8       # one masked CLOSE
+    assert bytes(a ^ b for a, b in zip(replies[6:], replies[2:4])) == b'\x03\xe8'
 
 
 @pytest.mark.asyncio

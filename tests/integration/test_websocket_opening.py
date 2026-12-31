@@ -191,7 +191,6 @@ def test_a_message_that_ends_its_deflate_stream_leaves_the_next_ones_readable(ht
             await ws.send(COMPRESSED | TEXT, compress(long + '2', final=True))
             await ws.send(COMPRESSED | TEXT, compress(long + '3'))
             await ws.send(COMPRESSED | TEXT, bytes.fromhex('f348cdc9c9070000'))
-            window_was = window     # noqa: F841 — "Hello" is in the server's window, too
             await ws.send(TEXT, b'plain')
             for _ in range(5):
                 await ws.recv()

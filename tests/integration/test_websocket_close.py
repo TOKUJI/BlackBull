@@ -123,9 +123,7 @@ def test_the_client_s_code_and_reason_reach_the_application(http2, payload, code
         async def handler(ws: WebSocket):
             await ws.accept()
             if form == 'unread':
-                await asyncio.sleep(5 * TICK)
-                seen.append((code, reason))
-                return
+                return await asyncio.sleep(5 * TICK)
             with pytest.raises(WebSocketDisconnect) as end:
                 await ws.receive()
             assert (end.value.code, end.value.reason) == (ws.close_code, ws.close_reason)
@@ -141,7 +139,7 @@ def test_the_client_s_code_and_reason_reach_the_application(http2, payload, code
             async with asyncio.timeout(3):
                 while not events:
                     await asyncio.sleep(0.01)
-        assert seen == events == [(code, reason)]
+        assert events == [(code, reason)] and seen == ([] if form == 'unread' else events)
 
     asyncio.run(main())
 
@@ -236,6 +234,7 @@ def test_nothing_is_sent_behind_a_close(http2, first, close_timeout):
                 await ws.send(CLOSE, _code(4000))
             assert await ws.recv() == (CLOSE, _code(4000))
             if first == 'the server':
+                await ws.send(PING, b'hi')
                 await ws.send(CLOSE, _code(4000))
             await _over(ws)
         assert len(raised) == 3
@@ -245,7 +244,7 @@ def test_nothing_is_sent_behind_a_close(http2, first, close_timeout):
 
 @LOOPS
 @HTTP2
-def test_a_client_that_closes_is_let_go_though_the_handler_goes_on(run, http2, monkeypatch):
+def test_a_client_that_closes_is_let_go_though_the_handler_goes_on(run, http2):
     async def ticker(ws):
         while True:
             await asyncio.sleep(0.4)
@@ -397,6 +396,30 @@ def test_receive_learns_of_a_close_whose_answer_cannot_be_written(run, depth):
             code, after = await ends.next()
             assert code == 4001 and after < 1
             assert (await _until(ws, CLOSE))[0] == _code(4001)      # once there is credit
+
+    run(main())
+
+
+@LOOPS
+@HTTP2
+@pytest.mark.parametrize('stops', ['while the handler runs', 'while the close waits'])
+def test_a_client_of_a_stopping_server_has_a_moment_to_answer(run, http2, stops):
+    async def handler(ws):
+        if stops == 'while the handler runs':
+            await asyncio.sleep(60)
+        await ws.send(bytes(65_531))        # with its header, all the credit there is on HTTP/2
+
+    async def main():
+        app, ends = _app(handler)
+        async with served(app) as server:
+            ws = await server.websocket(http2=http2)
+            await asyncio.sleep(0.2)
+            stopping = asyncio.create_task(server.server.stop())
+            await asyncio.sleep(0.1)
+            assert (await _until(ws, CLOSE))[0] == _code(1001 if stops == 'while the handler runs' else 1000)
+            assert 0.5 < await _over(ws) < 2
+            await ws.wire.aclose()
+            await stopping
 
     run(main())
 

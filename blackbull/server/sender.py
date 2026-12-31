@@ -1844,7 +1844,10 @@ class _StreamWebSocketSender(_Turns, WebSocketSender):
                 self._compressor.forget()
             raise
         finally:
-            self._pass_turn()
+            if self._turns:
+                self._pass_turn()
+            else:
+                self._turns = None
 
     async def close(self, code: int | None) -> None:
         if self._turns is None:

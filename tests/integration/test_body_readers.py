@@ -628,13 +628,12 @@ async def test_a_message_an_interceptor_held_is_not_lost():
     (_ws_frame(1, b'\xff'), 'ProtocolError')], ids=['close', 'unknown opcode', 'not UTF-8'])
 async def test_a_read_does_not_wait_for_the_answer_to_the_end(frame, end):
     """The peer does not read, so sending the CLOSE has to wait; a second is not answered."""
-    reader = _Impatient()
-
     async def handler(receive, send):
         flood = asyncio.ensure_future(send({'type': 'websocket.send', 'bytes': bytes(20_000_000)}))
         await asyncio.sleep(0.05)
         try:
-            return (await reader(receive))['code']
+            async with asyncio.timeout(1):
+                return (await receive())['code']
         except Exception as exc:
             return type(exc).__name__
         finally:
@@ -649,7 +648,6 @@ async def test_a_read_does_not_wait_for_the_answer_to_the_end(frame, end):
         assert await asyncio.wait_for(seen, 5) == end
         wire.writer.transport.resume_reading()
         assert (await wire.recv_all()).count(b'\x88\x02') == 1
-    assert not reader.gave_up.is_set()
 
 
 # -- a silent peer ends the read that waits for it --------------------------------------

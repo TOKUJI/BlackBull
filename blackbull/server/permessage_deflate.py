@@ -234,18 +234,18 @@ class InboundDecompressor:
                 self._inflater = zlib.decompressobj(wbits=self._wbits)
                 raise MessageTooLarge(len(out), max_length)
         inflater = self._inflater
-        if inflater.eof and inflater.unused_data not in (
-                _DEFLATE_TAIL, b'\0' + _DEFLATE_TAIL):
-            raise zlib.error('data behind the final block')
         if self._reset_per_message:
             self._inflater = zlib.decompressobj(wbits=self._wbits)
-            return out
-        recent, window = self._recent, self._window
-        recent += out if len(out) < window else out[-window:]
-        if len(recent) > 2 * window:
-            del recent[:-window]
+        else:
+            recent, window = self._recent, self._window
+            recent += out if len(out) < window else out[-window:]
+            if len(recent) > 2 * window:
+                del recent[:-window]
         if inflater.eof:        # §7.2.3.4 lets a message end the DEFLATE stream
-            self._inflater = zlib.decompressobj(wbits=self._wbits, zdict=recent[-window:])
+            if inflater.unused_data not in (_DEFLATE_TAIL, b'\0' + _DEFLATE_TAIL):
+                raise zlib.error('data behind the final block')
+            if not self._reset_per_message:
+                self._inflater = zlib.decompressobj(wbits=self._wbits, zdict=recent[-window:])
         return out
 
 

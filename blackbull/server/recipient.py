@@ -1473,7 +1473,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             self._end(code, reason)
             await self._finish(_WS_CLOSED, code)
             return True
-        if opcode == WSOpcode.PING:
+        if opcode == WSOpcode.PING and self._sent_code is None:
             pong = self._encode_frame(payload, WSOpcode.PONG)
             with contextlib.suppress(OSError):      # the next read finds the loss
                 await self._writer.write(pong)
@@ -1535,7 +1535,6 @@ class WebSocketRecipient(OneReader, BaseRecipient):
                     'client_ip':     client[0] if client else '',
                     'path':          path,
                     'code':          code,
-                    'reason':        self.terminal_reason,
                 },
             ))
 
@@ -1674,7 +1673,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         """The peer has not answered this side's CLOSE in time.  *on_end* closes
         the connection, which ends the wait of whoever reads."""
         self.lost()
-        self._ending = create_eager_task(self._end_connection())
+        if self._ending is None:
+            self._ending = create_eager_task(self._end_connection())
 
     async def drop_arrived(self) -> None:
         """Read what has come and nobody will take; a CLOSE among it is answered."""
@@ -1699,8 +1699,10 @@ class WebSocketRecipient(OneReader, BaseRecipient):
 
     def hurry(self, seconds: float) -> None:
         """Give the peer no more than *seconds* from now to answer this side's CLOSE."""
-        self._close_timeout = min(self._close_timeout, asyncio.get_running_loop().time()
-                                  + seconds - self._sender.closed_at)
+        closed_at = self._sender.closed_at
+        if closed_at != float('inf'):       # else the CLOSE is still being written
+            seconds += asyncio.get_running_loop().time() - closed_at
+        self._close_timeout = min(self._close_timeout, seconds)
         if self._answer_wait is not None:
             self._answer_wait.reschedule(self._answer_due())
 
@@ -1741,8 +1743,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
             ending.cancel()
         # Each refers back, to this recipient or to its actor.
         self._watchdog = self._on_message = self._on_end = self._on_overdue = self._conn = None
-        self._sender = None
         self.lost()
+        self._sender = None
         self._deliver_end()
 
     async def _next_item(self):
