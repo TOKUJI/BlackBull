@@ -7321,9 +7321,9 @@ delegates here.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Return the path for the named route with <em>params</em> substituted.</p>
-<p>Raises KeyError for unknown names and ValueError for regex routes
-or missing parameters.</p>
+        <p>Return the percent-encoded path of the named route with <em>params</em> in it.</p>
+<p>Raises KeyError for unknown names and ValueError for regex routes,
+missing parameters, and values that would not reach the route again.</p>
 
 
     </div>

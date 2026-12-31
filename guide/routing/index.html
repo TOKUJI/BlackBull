@@ -6431,8 +6431,9 @@ multiple methods on the same handler:</p>
 <p>On BlackBull's own server, over HTTP/1.1 and HTTP/2 alike, a <code>HEAD</code>
 request is dispatched as <code>GET</code> (handlers see <code>conn.method == 'GET'</code>) and
 its response body is dropped, so a <code>GET</code> route answers <code>HEAD</code> without
-listing it in the route declaration. A 405 response advertises both
-<code>GET</code> and <code>HEAD</code> in <code>Allow</code>.</p>
+listing it in the route declaration. A handler registered for <code>HEAD</code> on
+the same path answers instead. A 405 response advertises both <code>GET</code> and
+<code>HEAD</code> in <code>Allow</code>.</p>
 <p>Any valid method token is accepted, as a string or an <code>HTTPMethod</code>
 member — extension methods (<code>PROPFIND</code>, vendor tokens) route the same
 way as the standard ones, and appear in the 405 <code>Allow</code> header when
@@ -6508,6 +6509,10 @@ injected as named arguments):</p>
     <span class="n">task_id</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">path_params</span><span class="p">[</span><span class="s1">'task_id'</span><span class="p">]</span>       <span class="c1"># str (default converter)</span>
     <span class="k">await</span> <span class="n">send</span><span class="p">(</span><span class="n">Response</span><span class="p">(</span><span class="n">task_id</span><span class="o">.</span><span class="n">encode</span><span class="p">()))</span>
 </code></pre></div>
+<p>A path matches with or without one <code>/</code> at its end; with any other extra
+<code>/</code>, as in <code>//tasks/1</code>, it is answered 404. A check in middleware must
+allow for this: <code>conn.path == '/admin'</code> misses <code>/admin/</code>, which reaches
+the same handler.</p>
 <p><code>{name}</code> (no converter) matches <code>[^/]+</code> and injects a <code>str</code>.  Append
 <code>:converter</code> to control both the regex and the injected Python type —
 see <a href="#typed-routes">Typed routes</a> below.</p>
@@ -6593,8 +6598,11 @@ parameters:</p>
 
 <span class="n">app</span><span class="o">.</span><span class="n">url_path_for</span><span class="p">(</span><span class="s1">'item-detail'</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="mi">42</span><span class="p">)</span>   <span class="c1"># → '/items/42'</span>
 </code></pre></div>
-<p><code>url_path_for</code> raises <code>KeyError</code> for unknown names and <code>ValueError</code>
-when required parameters are missing.</p>
+<p>The path is percent-encoded: do not encode it, or the values, again.
+<code>url_path_for</code> raises <code>KeyError</code> for unknown names, and <code>ValueError</code>
+when a parameter is missing or its value could not reach the route: an
+empty one, one the converter refuses, a <code>.</code> or <code>..</code> segment, or a <code>/</code>
+outside <code>{name:path}</code>.</p>
 <h3 id="startup-validation">Startup validation<a class="headerlink" href="#startup-validation" title="Permanent link">&para;</a></h3>
 <p><code>app.run()</code> and lifespan startup both call
 <code>Router.validate()</code> before accepting connections.  Validation
@@ -6697,7 +6705,8 @@ result during startup.</p>
 serves a very large number of distinct paths (the cache is a hit only
 when the exact <code>(path, method, scheme)</code> recurs); <code>0</code> disables caching so
 every request re-resolves through the trie.  Most applications never need
-to touch this.</p>
+to touch this.  A target whose path and method exceed 256 characters
+together is never cached, whatever the bound.</p>
 <h2 id="next">Next<a class="headerlink" href="#next" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../middleware/">Middleware</a> — attaching per-route middleware,
