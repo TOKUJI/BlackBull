@@ -6425,6 +6425,9 @@ long-lived streams, but not on an open WebSocket. These waits do not need applic
 <p>A <code>send</code> that runs out of that time, or is cancelled (<code>asyncio.wait_for</code>),
 after part of its chunk has left resets the stream: every later <code>send</code> raises
 and <code>receive()</code> reports a disconnect.</p>
+<p>A <code>send</code> that is cancelled when its whole chunk has left, on HTTP/1.1 and
+HTTP/2, has been sent: go on with the next chunk, as sending the same one again
+repeats it. The end of a response is never sent twice.</p>
 <h2 id="when-sse-when-websocket-when-chunked-http">When SSE, when WebSocket, when chunked HTTP<a class="headerlink" href="#when-sse-when-websocket-when-chunked-http" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
