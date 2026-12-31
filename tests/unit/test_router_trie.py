@@ -157,12 +157,12 @@ def test_trie_backtracks_to_wildcard_when_param_dead_ends(first, wild, url, expe
 
 
 def test_only_one_trailing_slash_is_ignored():
-    trie = _RouteTrie()
-    trie.insert('/api/x', (HTTPMethod.GET,), Scheme.http, _handler)
-    for variant, handler in (('/api/x/', _handler), ('//api//x', None), ('/api/x//', None)):
-        h, params, _ = trie.lookup(variant, HTTPMethod.GET, Scheme.http)
-        assert h is handler, variant
-        assert params == {}
+    router = Router()
+    router[('/api/x', HTTPMethod.GET)] = _handler
+    assert router[('/api/x/', HTTPMethod.GET, Scheme.http)] is _handler
+    for path in ('//api//x', '/api/x//'):
+        with pytest.raises(PathNotRegistered):
+            router[(path, HTTPMethod.GET, Scheme.http)]
 
 
 # ---------------------------------------------------------------------------
