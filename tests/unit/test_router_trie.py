@@ -156,15 +156,13 @@ def test_trie_backtracks_to_wildcard_when_param_dead_ends(first, wild, url, expe
     assert params == expected_params
 
 
-def test_trie_slash_normalization_matches_static_route():
-    """Empty segments are dropped: trailing and duplicate slashes match the
-    canonical registered path."""
-    trie = _RouteTrie()
-    trie.insert('/api/x', (HTTPMethod.GET,), Scheme.http, _handler)
-    for variant in ('/api/x/', '//api//x', '/api/x//'):
-        h, params, _ = trie.lookup(variant, HTTPMethod.GET, Scheme.http)
-        assert h is _handler, variant
-        assert params == {}
+def test_only_one_trailing_slash_is_ignored():
+    router = Router()
+    router[('/api/x', HTTPMethod.GET)] = _handler
+    assert router[('/api/x/', HTTPMethod.GET, Scheme.http)] is _handler
+    for path in ('//api//x', '/api/x//'):
+        with pytest.raises(PathNotRegistered):
+            router[(path, HTTPMethod.GET, Scheme.http)]
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ from .event_aggregator import (client_given_up, cut_of, emit_error, emit_scope_e
 from .utils import Scheme, is_client_error, is_server_error
 from .env import Environment, get_settings
 from .validation import ValidationError
-from .router import Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError, _RequestBodyError
+from .router import HEAD_OR_GET, Router, RouteInfo, ErrorRouter, MethodNotApplicable, PathNotRegistered, ConfigurationError, HTTPException, has_middleware_param, _AllMethods, _HandledResponseError, _RequestBodyError
 from .request import ClientDisconnected, OneReader
 from .connection import (Connection, bind_receive_channel, disconnected, refuse_scope,
                          CONNECTION_STASH_KEY)
@@ -39,9 +39,6 @@ from .websocket import WebSocketDisconnect
 logger = logging.getLogger(__name__)
 _DEBUG = debug_gate(logger)
 
-#: Value-to-member lookups without ``Enum.__call__``'s two Python frames; see
-#: ``_PSEUDO_BY_BYTES`` in ``blackbull/protocol/frame_types.py``.
-_METHOD_BY_VALUE: dict[str, HTTPMethod] = {m.value: m for m in HTTPMethod}
 _IMPLICIT_HEAD = (HTTPMethod.HEAD,)
 
 #: The events that end a request, and those plus the one that ends any scope.
@@ -619,8 +616,9 @@ class BlackBull(EventHooks):
                 await self._handle(conn, receive, send, handler, False)
                 return
 
-        # RFC 9110 §9.1: methods are case-sensitive; preserve unknown tokens as str.
-        method = _METHOD_BY_VALUE.get(conn.method, conn.method)
+        method = conn.method        # case-sensitive (RFC 9110 §9.1)
+        if self._router.answers_head and '_original_method' in conn.state and method == 'GET':
+            method = HEAD_OR_GET
 
         path = conn.path
         if _DEBUG:

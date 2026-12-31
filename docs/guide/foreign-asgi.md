@@ -45,7 +45,7 @@ be served directly or registered with `route()`. It must wrap a foreign ASGI
 app, rather than BlackBull or a wrapper exposing BlackBull via `__wrapped__`.
 
 The prefix and its descendants accept every HTTP method, including extension
-methods. More specific host routes take precedence. The foreign scope keeps
+methods. More specific host routes, and every regex route, take precedence. The foreign scope keeps
 the original `path`, `raw_path` and query string; `root_path` adds the prefix
 (`/api` above). Mounting at `/` adds an empty prefix. The host `Connection`
 is not rewritten, including on exceptions or cancellation.
