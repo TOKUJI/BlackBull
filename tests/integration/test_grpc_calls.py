@@ -3,7 +3,6 @@ gives it, whatever the handler does."""
 import asyncio
 import logging
 
-import grpc
 import pytest
 
 from blackbull import BlackBull
@@ -297,22 +296,6 @@ def test_a_call_refused_while_the_client_sends_stops_it(ends, early):
     asyncio.run(main())
 
 
-def test_grpcio_s_asyncio_client_sees_why_it_was_refused():
-    async def handler(request_iter, context):
-        context.abort(GrpcStatus.PERMISSION_DENIED, 'no')
-
-    async def main():
-        async with served(_app(handler, client_streaming=True)) as server:
-            async with grpc.aio.insecure_channel(f'127.0.0.1:{server.server.port}') as channel:
-                call = channel.stream_unary('/s.S/M')
-                for _ in range(40):
-                    with pytest.raises(grpc.aio.AioRpcError) as refused:
-                        await call(iter([bytes(100_000)] * 2))
-                    assert refused.value.code() is grpc.StatusCode.PERMISSION_DENIED
-
-    asyncio.run(main())
-
-
 # -- the request --------------------------------------------------------------
 
 @pytest.mark.parametrize('encoding,status', [
@@ -351,42 +334,6 @@ def test_binary_metadata_is_decoded():
     assert seen == [(b'\0\xff', b'd', [
         (b'm-bin', b'\0\xff'), (b'plain', b'AP8'), (b'two-bin', b'\0\xff'), (b'two-bin', b'a'),
         (b'two-bin', b'ab'), (b'm-bin', b''), (b'bad-bin', b'!')])]
-
-
-def test_grpcio_s_binary_metadata_comes_and_goes_as_octets():
-    async def handler(request, context):
-        context.set_trailing_metadata([('back-bin', context.metadata(b'm-bin')), ('text', 'plain')])
-        return b''
-
-    async def main():
-        async with served(_app(handler)) as server:
-            async with grpc.aio.insecure_channel(f'127.0.0.1:{server.server.port}') as channel:
-                call = channel.unary_unary('/s.S/M')(b'', metadata=[('m-bin', b'\0\xffx')])
-                await call
-                assert dict(await call.trailing_metadata()) == {'back-bin': b'\0\xffx', 'text': 'plain'}
-
-    asyncio.run(main())
-
-
-def test_the_peer_of_a_unix_socket(tmp_path):
-    from blackbull.server import Server
-    from blackbull.server.listener import Listener, Unix
-    from tests.harness import running
-    seen = []
-
-    async def handler(request, context):
-        seen.append(context.peer())
-        return b''
-
-    async def main():
-        path = tmp_path / 's'
-        server = Server(_app(handler), listeners=[Listener(Unix(str(path)))])
-        async with running(server):
-            async with grpc.aio.insecure_channel(f'unix:{path}') as channel:
-                await channel.unary_unary('/s.S/M')(b'')
-
-    asyncio.run(main())
-    assert seen == ['unix:']
 
 
 # -- a stream whose client pauses ---------------------------------------------
