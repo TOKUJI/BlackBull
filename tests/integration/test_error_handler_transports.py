@@ -104,7 +104,8 @@ async def test_error_handlers_across_transports(monkeypatch, force_asgi, http2, 
             url = f'https://127.0.0.1:{server.port}'
             for method, path, status, exc in cases:
                 response = await client.request(method, url + path, content=b'{invalid',
-                                                headers={'content-type': 'text/plain'})
+                                                headers={'content-type': 'text/plain' if path == '/guard'
+                                                         else 'application/json'})
                 assert response.http_version == ('HTTP/2' if http2 else 'HTTP/1.1')
                 assert response.status_code == status
                 actual = response.json()

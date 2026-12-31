@@ -229,6 +229,9 @@ class Settings:
     max_body_size: int = setting(
         'BB_MAX_BODY_SIZE', 31457280, minimum=0, section=_section,
         doc='Total request-body bytes on HTTP/1.1 and HTTP/2. Declared over-cap lengths are refused before reading; undeclared totals are refused while accumulating. HTTP/1.1 sends 413 and closes. HTTP/2 sends 413 plus RST_STREAM(NO_ERROR) for a declared excess, or RST_STREAM(ENHANCE_YOUR_CALM) for a streaming excess; sibling streams survive. `0` disables.')
+    form_max_fields: int = setting(
+        'BB_FORM_MAX_FIELDS', 1000, minimum=0, section=_section,
+        doc='Fields of an `application/x-www-form-urlencoded` body; more are answered 413 before any is parsed. The query string has no such limit. `0` disables.')
     json_max_nesting: int = setting(
         'BB_JSON_MAX_NESTING', 128, minimum=1, section=_section,
         doc='Maximum nesting of objects and arrays in a JSON body bound to a dataclass that can contain itself, or contains one that can; deeper input receives 422. Values above 128 need a higher Python recursion limit (sys.setrecursionlimit in every worker, about 4 per added level); keep it at most 256 for now. Other dataclasses are bounded by their types.')

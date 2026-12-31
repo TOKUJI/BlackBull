@@ -103,6 +103,7 @@ With `accept_query` set, BlackBull:
   media type is answered **400**, an unaccepted one **415** (the 415 also
   carries `Accept-Query` so the client can correct).  The media-type
   match ignores parameters (`; charset=…`) and is case-insensitive.
+  A dataclass body is read from a JSON type only, whatever the list names.
 
 Raise **`UnprocessableQuery`** from the handler for **422** when the media
 type was accepted but the query itself is semantically invalid (an unknown

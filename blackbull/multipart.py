@@ -158,7 +158,7 @@ class _Parts:
         self.value += data[start:end]
 
     def on_header_end(self):
-        self.headers[bytes(self.field).lower()] = bytes(self.value)
+        self.headers[bytes(self.field).lower()] = bytes(self.value).strip(b' \t')
         self.field.clear()
         self.value.clear()
 

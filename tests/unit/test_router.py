@@ -27,6 +27,7 @@ from blackbull.router import (
     PathNotRegistered, MethodNotApplicable, ConfigurationError, HTTPException,
 )
 from blackbull import BlackBull, Response, JSONResponse
+from tests.harness import exchange
 from blackbull import Connection as Request  # ``Request`` is a deprecated Connection alias
 from blackbull.router import RouteGroup
 
@@ -845,16 +846,19 @@ class TestSimplifiedHandlerRequestInjection:
             name: str
 
         captured = {}
+        app = BlackBull()
+
+        @app.route(path='/', methods=['POST'])
         async def fn(item: Item, request: Request):
             captured['item'] = item
             captured['raw'] = await request.body()
+            return 'ok'
 
-        receive, calls = self._counting_receive(b'{"name": "spanner"}')
-        wrapper = _adapt_handler(fn, '/')
-        await wrapper({'headers': []}, receive, AsyncMock())
+        [answer] = await exchange(app, b'POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\n'
+                                  b'Content-Length: 19\r\n\r\n{"name": "spanner"}')
+        assert answer.status == 200
         assert captured['item'] == Item(name='spanner')
         assert captured['raw'] == b'{"name": "spanner"}'
-        assert len(calls) == 1
 
     def test_request_name_with_foreign_annotation_is_not_request_injected(self):
         # Spec change: 'request' with a scalar annotation used to
@@ -1066,17 +1070,13 @@ class TestDataclassBodyDeserialization:
     reads the request body, parses it as JSON, and constructs an instance.
     """
 
-    def _receive_with(self, body: bytes):
-        """Build an ASGI ``receive`` coroutine that delivers ``body`` once,
-        then a disconnect.
-        """
-        events = iter([
-            {'type': 'http.request', 'body': body, 'more_body': False},
-            {'type': 'http.disconnect'},
-        ])
-        async def receive():
-            return next(events)
-        return receive
+    async def _bound(self, handler, *payloads: bytes) -> list[int]:
+        """The status of each JSON body posted to *handler*."""
+        app = BlackBull()
+        app.route(path='/', methods=['POST'])(handler)
+        return [answer.status for answer in await exchange(app, *(
+            b'POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\n'
+            b'Content-Length: %d\r\n\r\n' % len(payload) + payload for payload in payloads))]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('payload,expected', [
@@ -1089,8 +1089,8 @@ class TestDataclassBodyDeserialization:
         captured = {}
         async def fn(body: _Item):
             captured['body'] = body
-        wrapper = _adapt_handler(fn, '/items')
-        await wrapper({}, self._receive_with(payload), AsyncMock())
+            return 'ok'
+        assert await self._bound(fn, payload) == [200]
         assert captured['body'] == expected
 
     @pytest.mark.asyncio
@@ -1100,8 +1100,8 @@ class TestDataclassBodyDeserialization:
         captured = {}
         async def fn(item: _Item):
             captured['item'] = item
-        wrapper = _adapt_handler(fn, '/items')
-        await wrapper({}, self._receive_with(b'{"name":"x","qty":7}'), AsyncMock())
+            return 'ok'
+        assert await self._bound(fn, b'{"name":"x","qty":7}') == [200]
         assert captured['item'] == _Item(name='x', qty=7)
 
     @pytest.mark.asyncio
@@ -1109,10 +1109,9 @@ class TestDataclassBodyDeserialization:
         captured = {}
         async def fn(body: _Person):
             captured['body'] = body
-        wrapper = _adapt_handler(fn, '/people')
-        await wrapper({}, self._receive_with(
-            b'{"name":"alice","home":{"street":"1 Main","zip":"00000"},"tags":["a","b"]}'
-        ), AsyncMock())
+            return 'ok'
+        assert await self._bound(
+            fn, b'{"name":"alice","home":{"street":"1 Main","zip":"00000"},"tags":["a","b"]}') == [200]
         assert captured['body'] == _Person(
             name='alice',
             home=_Address(street='1 Main', zip='00000'),
@@ -1128,10 +1127,9 @@ class TestDataclassBodyDeserialization:
         captured = {}
         async def fn(body: Cart):
             captured['body'] = body
-        wrapper = _adapt_handler(fn, '/cart')
-        await wrapper({}, self._receive_with(
-            b'{"items":[{"name":"a","qty":1},{"name":"b","qty":2}]}'
-        ), AsyncMock())
+            return 'ok'
+        assert await self._bound(
+            fn, b'{"items":[{"name":"a","qty":1},{"name":"b","qty":2}]}') == [200]
         assert captured['body'] == Cart(items=[_Item('a', 1), _Item('b', 2)])
 
     @pytest.mark.asyncio
@@ -1140,15 +1138,12 @@ class TestDataclassBodyDeserialization:
         class Maybe:
             value: int | None = None
 
-        captured = {}
+        captured = []
         async def fn(body: Maybe):
-            captured['body'] = body
-        wrapper = _adapt_handler(fn, '/maybe')
-        await wrapper({}, self._receive_with(b'{"value":null}'), AsyncMock())
-        assert captured['body'] == Maybe(value=None)
-
-        await wrapper({}, self._receive_with(b'{"value":42}'), AsyncMock())
-        assert captured['body'] == Maybe(value=42)
+            captured.append(body)
+            return 'ok'
+        assert await self._bound(fn, b'{"value":null}', b'{"value":42}') == [200, 200]
+        assert captured == [Maybe(value=None), Maybe(value=42)]
 
     @pytest.mark.asyncio
     async def test_two_body_params_rejected_at_registration(self):
@@ -1161,10 +1156,7 @@ class TestDataclassBodyDeserialization:
         """Malformed JSON is a client error → 400, not the raw JSONDecodeError
         that used to surface as a 500."""
         async def fn(body: _Item): pass
-        wrapper = _adapt_handler(fn, '/items')
-        with pytest.raises(HTTPException) as exc_info:
-            await wrapper({}, self._receive_with(b'not json'), AsyncMock())
-        assert exc_info.value.status == HTTPStatus.BAD_REQUEST
+        assert await self._bound(fn, b'not json') == [HTTPStatus.BAD_REQUEST]
 
     @pytest.mark.asyncio
     async def test_bytes_body_still_works(self):
@@ -1172,8 +1164,8 @@ class TestDataclassBodyDeserialization:
         captured = {}
         async def fn(body: bytes):
             captured['body'] = body
-        wrapper = _adapt_handler(fn, '/raw')
-        await wrapper({}, self._receive_with(b'{"name":"x"}'), AsyncMock())
+            return 'ok'
+        assert await self._bound(fn, b'{"name":"x"}') == [200]
         assert captured['body'] == b'{"name":"x"}'
 
     @pytest.mark.asyncio

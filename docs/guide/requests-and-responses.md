@@ -395,7 +395,8 @@ and unknown fields such as a CSRF token are ignored.  Fields must be `str`, `int
 `bool` or optional forms of them.  An uncaught `ValidationError` is answered
 `422` with `{"errors": {...}}`.
 
-`conn.form()` reads urlencoded bodies only. See [file uploads](#file-uploads) for multipart.
+`conn.form()` reads urlencoded bodies only, of at most `BB_FORM_MAX_FIELDS`
+fields (1000); more are answered `413`. See [file uploads](#file-uploads) for multipart.
 
 ## Headers, cookies and forms as parameters
 

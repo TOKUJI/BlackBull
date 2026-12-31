@@ -264,6 +264,11 @@ forms (`Interval`, `Len`) are supported; any other annotated-types marker
 raises `TypeError` (at registration for the body dataclass's own fields,
 otherwise on first use) rather than going unenforced.
 
+The request must say that it carries JSON: `application/json`, or a type that
+ends in `+json`. Any other `Content-Type`, or none, is answered `415`, since a
+page of another site can send those with the user's cookies without asking
+first. `await conn.json()` reads a body whatever its type.
+
 Malformed JSON, including JSON nested too deeply to decode, is answered
 `400`.  JSON that does not fit the dataclass raises
 [`ValidationError`][blackbull.ValidationError], answered `422` with each

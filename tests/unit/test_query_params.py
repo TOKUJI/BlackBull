@@ -6,15 +6,17 @@ Handler parameters that are neither path params, ``body``, ``scope``,
 params use.  A default makes the param optional; a missing required param
 or a failed coercion surfaces as a 400 (``HTTPException``), never a 500.
 """
+import random
 import warnings
 from http import HTTPStatus
+from typing import Annotated
 from unittest.mock import AsyncMock
 
 import pytest
 
-from blackbull import BlackBull
+from blackbull import BlackBull, Query
 from blackbull.router import HTTPException, _adapt_handler
-from blackbull.testing import TestClient
+from blackbull.testing import NativeClient, TestClient
 
 
 def _scope(query: bytes = b'') -> dict:
@@ -309,3 +311,23 @@ class TestPathPlaceholderNamedBody:
             r = client.get('/normal', content=b'RAW-BODY')
             assert r.status_code == 200
             assert r.text == "body=b'RAW-BODY'"
+
+
+def test_a_declared_parameter_is_what_the_query_holds():
+    """Whatever octets an external server lets through (BlackBull's own refuses raw ones)."""
+    app, seen = BlackBull(), []
+
+    @app.route(path='/')
+    async def handler(conn, v: Annotated[str | None, Query()] = None, w: Annotated[str | None, Query(name='é w')] = None):
+        seen.append((v, w, conn.query.get('v'), conn.query.get('é w')))
+        return 'ok'
+
+    rnd = random.Random(1)
+    parts = ['v', 'é', '%C3%A9', '+', '%20', ' ', 'w', '=', '&', '%', '%ff', 'é w=1', 'v=é', '%C3', '日', '1']
+    queries = ['v=é', 'é+w=é', '%C3%A9%20w=1', 'é w=2']
+    queries += [''.join(rnd.choices(parts, k=rnd.randint(1, 7))) for _ in range(400)]
+    with NativeClient(app) as client:
+        for query in queries:
+            assert client.get('/?' + query).status == 200, query
+            declared, read = seen[-1][:2], seen[-1][2:]
+            assert declared == read, query

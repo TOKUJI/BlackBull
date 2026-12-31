@@ -605,6 +605,11 @@ _QUERY_MISSING = object()
 _NO_QUERY: dict = {}
 
 
+def _query_text(raw: bytes) -> str:
+    """As ``Connection.query`` reads it."""
+    return unquote_plus(raw.decode('utf-8', errors='replace'))
+
+
 def _declared_query_values(raw: bytes, by_raw_name: dict, names: dict, many: frozenset) -> dict:
     """Keep only declared parameters. A bare key has an empty value."""
     values: dict = {}
@@ -613,8 +618,8 @@ def _declared_query_values(raw: bytes, by_raw_name: dict, names: dict, many: fro
             continue
         name, _, value = part.partition(b'=')
         declared = by_raw_name.get(name)
-        if declared is None and b'%' in name:
-            declared = names.get(unquote_plus(name.decode('latin-1')))
+        if declared is None and (b'%' in name or b'+' in name or not name.isascii()):
+            declared = names.get(_query_text(name))
         if declared in many:
             values.setdefault(declared, []).append(value)
         elif declared is not None:
@@ -644,10 +649,9 @@ def _coerce_declared_query(spec: _RequestParamSpec, raw: bytes) -> Any:
     try:
         if spec.type is int and (raw.isdigit() or raw[:1] == b'-' and raw[1:].isdigit()):
             return int(raw)
-        return spec.coercer(unquote_plus(raw.decode('latin-1')))
+        return spec.coercer(_query_text(raw))
     except (ValueError, TypeError) as exc:
-        shown = unquote_plus(raw.decode('latin-1'))
-        detail = f'query parameter {spec.name!r}: cannot coerce {shown!r} to {spec.type.__name__}'
+        detail = f'query parameter {spec.name!r}: cannot coerce {_query_text(raw)!r} to {spec.type.__name__}'
         raise _Unbound(detail, HTTPException(HTTPStatus.BAD_REQUEST, detail)) from exc
 
 
@@ -909,6 +913,11 @@ def _body_reader(entry, fn_name):
         return read_multipart
     if kind is _DATACLASS or _is_body_dataclass_annotation(model):
         async def read_json(conn):
+            # A page of another site can send any other type unasked, with cookies.
+            sent = conn.headers.get(b'content-type', b'')
+            if (sent != b'application/json' and (sent := media_type(sent)) != b'application/json'
+                    and not sent.endswith(b'+json')):
+                raise HTTPException(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, 'expected an application/json body')
             return _decode_json_body(model, await conn.body(), fn_name)
         return read_json
     return None
