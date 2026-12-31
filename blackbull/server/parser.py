@@ -57,7 +57,6 @@ def _build_h2_connection(method: str, path: str, raw_path: bytes,
     c._receive = None
     c._disconnected = False
     c._ws = None
-    c._asgi = None
     return c
 
 

@@ -763,7 +763,7 @@ def test_a_failing_websocket_handler_is_reported_once(run, http2, raised, accept
         async with served(app) as server:
             if accepted:
                 ws = await server.websocket(http2=http2)
-                assert await ws.recv(complete=False) is None
+                assert await ws.recv() == (8, (1011).to_bytes(2, 'big'))
             else:
                 assert await WebSocketWire(await server.wire(), http2).open('/ws') == 403
 

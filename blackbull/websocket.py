@@ -133,12 +133,6 @@ class WebSocketDisconnect(Exception):
 _BYTES = (bytes, bytearray, memoryview)
 
 
-def _check_message(data, types) -> None:
-    if not isinstance(data, types):
-        raise TypeError(f'{"send_text() takes str" if types is str else "send_bytes() takes bytes"}'
-                        f', not {type(data).__name__}')
-
-
 class _Messages:
     """What both WebSocket ends build on ``send_text``, ``send_bytes`` and
     ``receive``."""
@@ -507,7 +501,8 @@ class WebSocket(_Messages):
         Raises [`WebSocketDisconnect`][] once the client is known to have left.
         """
         self._check_sendable()
-        _check_message(data, str)
+        if not isinstance(data, str):
+            raise TypeError(f'send_text() takes str, not {type(data).__name__}')
         try:
             await self._send(NativeWSMessage.text_message(data))
         except (ClientDisconnected, OSError) as exc:
@@ -516,7 +511,8 @@ class WebSocket(_Messages):
     async def send_bytes(self, data: bytes) -> None:
         """Send one complete binary message; ends like [`send_text`][]."""
         self._check_sendable()
-        _check_message(data, _BYTES)
+        if not isinstance(data, _BYTES):
+            raise TypeError(f'send_bytes() takes bytes, not {type(data).__name__}')
         try:
             await self._send(NativeWSMessage.binary_message(data))
         except (ClientDisconnected, OSError) as exc:

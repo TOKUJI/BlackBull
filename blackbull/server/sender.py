@@ -1751,8 +1751,11 @@ class WebSocketSender(BaseSender):
             raw = self._compressor.compress(raw)
         return encode_frame_header(len(raw), opcode, rsv1=rsv1), raw
 
-    async def close(self, code: int | None = WSCloseCode.NORMAL, reason: str | None = None) -> None:
+    async def close(self, code: int | None) -> None:
         """Send the one CLOSE of this side, without a code for ``None``."""
+        await self._close(code)
+
+    async def _close(self, code: int | None, reason: str | None = None) -> None:
         payload = close_payload(code, reason)
         if self.close_code is not None:
             return
@@ -1781,7 +1784,7 @@ class WebSocketSender(BaseSender):
 
                 case ASGIEvent.WS_CLOSE:
                     code = body.get('code')
-                    await self.close(WSCloseCode.NORMAL if code is None else code, body.get('reason'))
+                    await self._close(WSCloseCode.NORMAL if code is None else code, body.get('reason'))
 
                 case ASGIEvent.WS_ACCEPT:
                     pass  # handshake reply sent by HTTP1Actor._do_ws_handshake()
@@ -1800,8 +1803,8 @@ class WebSocketSender(BaseSender):
                         await self._write_many(self._frame_payload(
                             body.data, WSOpcode.BINARY))
                 case NativeWSMessage.CLOSE:
-                    await self.close(WSCloseCode.NORMAL if body.code is None else body.code,
-                                     body.reason)
+                    await self._close(WSCloseCode.NORMAL if body.code is None else body.code,
+                                      body.reason)
                 case NativeWSMessage.ACCEPT:
                     pass
                 case _:
@@ -1827,37 +1830,31 @@ class _StreamWebSocketSender(_Turns, WebSocketSender):
         super().__init__(writer, compressor=compressor)
         self._turns = None
 
-    async def _in_turn(self, send, *args) -> None:
+    async def __call__(self, body: _WSSenderEvent | NativeWSMessage, _status=None, _headers=()):
         if self._turns is None:
             self._turns = ()
         else:
             await self._next_turn()
-        whole = False
         try:
-            await send(*args)
-            whole = True
-        finally:
-            if not whole and self._compressor is not None:
-                self._compressor.forget()
-            if self._turns:
-                self._pass_turn()
-            else:
-                self._turns = None
-
-    async def __call__(self, body: _WSSenderEvent | NativeWSMessage, _status=None, _headers=()):
-        kind = body.kind if isinstance(body, NativeWSMessage) else body.get('type')
-        if kind == NativeWSMessage.CLOSE or kind == ASGIEvent.WS_CLOSE:
+            if self.close_code is not None:
+                raise client_gone(_OVER)        # a CLOSE went before it
             await super().__call__(body)
+        except BaseException:       # a cancelled send, too, may have been compressed only
+            if self._compressor is not None:
+                self._compressor.forget()
+            raise
+        finally:
+            self._pass_turn()
+
+    async def close(self, code: int | None) -> None:
+        if self._turns is None:
+            self._turns = ()
         else:
-            await self._in_turn(self._message, body)
-
-    async def _message(self, body: _WSSenderEvent | NativeWSMessage) -> None:
-        if self.close_code is not None:
-            raise client_gone(_OVER)
-        await super().__call__(body)
-
-    async def close(self, code: int | None = WSCloseCode.NORMAL, reason: str | None = None) -> None:
-        await self._in_turn(super().close, code, reason)
+            await self._next_turn()
+        try:
+            await self._close(code)
+        finally:
+            self._pass_turn()
 
 
 class SenderFactory:

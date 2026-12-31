@@ -131,7 +131,6 @@ _CONNECTION_FIELDS: list[_FieldSpec] = [
     _FieldSpec('_receive',       None, None, None),   # ASGI receive channel
     _FieldSpec('_disconnected',  None, None, None),   # client-disconnect flag (actor→app)
     _FieldSpec('_ws',            None, None, None),   # WebSocket handshake internals bag
-    _FieldSpec('_asgi',          None, None, None),   # the external server's ``asgi``
 ]
 
 
@@ -192,8 +191,15 @@ def bind_receive_channel(target, receive) -> None:
 # The Connection object
 # ---------------------------------------------------------------------------
 
+class _Hosted:
+    """The ``asgi`` of an external server, whose promises replace BlackBull's own.
+    Unset, at no cost, on a request of BlackBull's server."""
+
+    __slots__ = ('_asgi',)
+
+
 @dataclass(slots=True)
-class Connection:
+class Connection(_Hosted):
     """One HTTP (or WebSocket) request — the single internal representation.
 
     Its creator builds it to the request contract: header names are lowercase
@@ -254,8 +260,6 @@ class Connection:
     _disconnected: bool = field(default=False, compare=False, repr=False)
     # Native-only WebSocket handshake data; never add it to an ASGI scope.
     _ws: dict[str, Any] | None = field(default=None, compare=False, repr=False)
-    # What an external server promises: BlackBull's own promise does not hold there.
-    _asgi: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     # ---- path params (lazy — allocated on first access) ------------------
 
@@ -351,11 +355,12 @@ class Connection:
             kwargs['raw_path'] = kwargs.get('path', '').encode('utf-8')
         conn = cls(**kwargs)
         conn._receive = raw_receive(receive)
-        conn._asgi = scope.get('asgi')
+        if asgi := scope.get('asgi'):
+            conn._asgi = asgi
         return conn
 
     def _asgi_info(self) -> dict:
-        return dict(self._asgi or _ASGI_INFO.get(self.type) or _ASGI_INFO['http'])
+        return (getattr(self, '_asgi', None) or _ASGI_INFO[self.type]).copy()
 
     def to_asgi_scope(self, *, force_asgi: bool = False) -> dict:
         """Build the compatibility scope with its native Connection stashed.

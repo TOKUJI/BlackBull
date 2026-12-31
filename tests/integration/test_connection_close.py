@@ -169,6 +169,7 @@ def test_a_slow_reader_gets_the_end(run, tls, ask, write_timeout, monkeypatch):
     """The body is a little more than the kernel takes, so closing waits for the
     kernel to have room again, which takes longer than BB_WRITE_TIMEOUT."""
     monkeypatch.setenv('BB_SOCKET_SNDBUF', '200000')     # the same for both peers
+    monkeypatch.setenv('BB_WS_CLOSE_TIMEOUT', '0')           # this client answers no CLOSE
     write_timeout(1)
     app, piece, sent = BlackBull(), bytes(8192), []
 
@@ -296,7 +297,9 @@ def test_an_announced_close_does_not_wait_for_the_upload(run):
 
 @LOOPS
 @pytest.mark.parametrize('tls', [False, True], ids=['cleartext', 'tls'])
-def test_a_websocket_closed_while_the_client_sends_delivers_its_end(run, tls):
+def test_a_websocket_closed_while_the_client_sends_delivers_its_end(run, tls, monkeypatch):
+    monkeypatch.setenv('BB_WS_CLOSE_TIMEOUT', '0')           # this client answers no CLOSE
+    reset_settings_cache()
     app = BlackBull()
 
     @app.route(path='/ws', scheme=Scheme.websocket)
@@ -322,7 +325,11 @@ def test_a_websocket_closed_while_the_client_sends_delivers_its_end(run, tls):
             assert await _freed(s.server, 1) is not None
             return got
 
-    assert run(main()) == b'\x81\x03bye\x88\x02\x0f\xa0'
+    try:
+        assert run(main()) == b'\x81\x03bye\x88\x02\x0f\xa0'
+    finally:
+        monkeypatch.undo()
+        reset_settings_cache()
 
 
 @LOOPS

@@ -626,7 +626,7 @@ async def test_a_message_an_interceptor_held_is_not_lost():
 @pytest.mark.parametrize('frame, end', [
     (_ws_frame(8, b'\x0f\xa0'), 4000), (_ws_frame(3, b''), 1002),
     (_ws_frame(1, b'\xff'), 'ProtocolError')], ids=['close', 'unknown opcode', 'not UTF-8'])
-async def test_a_read_given_up_while_it_answers_the_end_still_ends(frame, end):
+async def test_a_read_does_not_wait_for_the_answer_to_the_end(frame, end):
     """The peer does not read, so sending the CLOSE has to wait; a second is not answered."""
     reader = _Impatient()
 
@@ -649,7 +649,7 @@ async def test_a_read_given_up_while_it_answers_the_end_still_ends(frame, end):
         assert await asyncio.wait_for(seen, 5) == end
         wire.writer.transport.resume_reading()
         assert (await wire.recv_all()).count(b'\x88\x02') == 1
-    assert reader.gave_up.is_set()
+    assert not reader.gave_up.is_set()
 
 
 # -- a silent peer ends the read that waits for it --------------------------------------

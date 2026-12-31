@@ -192,7 +192,7 @@ class InboundDecompressor:
     is recreated for every message; otherwise the same inflater is reused so
     the sliding-window context carries forward across messages.
     """
-    __slots__ = ('_wbits', '_reset_per_message', '_inflater', '_recent')
+    __slots__ = ('_wbits', '_reset_per_message', '_inflater', '_recent', '_window')
 
     def __init__(self, wbits: int, reset_per_message: bool):
         # wbits is the *client*'s compression window; receiver inflates with
@@ -203,6 +203,7 @@ class InboundDecompressor:
         #: The last ``1 << wbits`` octets and at most as many more: the window of
         #: an inflater that ended, which zlib does not give back.
         self._recent = bytearray()
+        self._window = 1 << wbits
 
     def decompress(self, payload: bytes, *, max_length: int | None = None) -> bytes:
         """Inflate one whole compressed message.  Raises ``zlib.error`` on bad data.
@@ -239,8 +240,8 @@ class InboundDecompressor:
         if self._reset_per_message:
             self._inflater = zlib.decompressobj(wbits=self._wbits)
             return out
-        recent, window = self._recent, 1 << -self._wbits
-        recent += out[-window:]
+        recent, window = self._recent, self._window
+        recent += out if len(out) < window else out[-window:]
         if len(recent) > 2 * window:
             del recent[:-window]
         if inflater.eof:        # §7.2.3.4 lets a message end the DEFLATE stream

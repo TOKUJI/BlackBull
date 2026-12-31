@@ -4,12 +4,12 @@ code that every side reports.  HTTP/1.1 and HTTP/2 alike.
 import asyncio
 import logging
 import time
-import zlib
 
 import pytest
 
-from blackbull import ASGIApp, BlackBull, WebSocket, WebSocketDisconnect
+from blackbull import BlackBull, WebSocket, WebSocketDisconnect
 from blackbull.client import WebSocketClient
+from blackbull.utils import Scheme
 from tests.harness import WebSocketWire, served
 from tests.integration.test_connection_close import LOOPS, _freed
 from tests.integration.test_websocket_disconnect import (CLOSE, HTTP2, PING, PONG, TICK, _app, _until,
@@ -111,14 +111,14 @@ def test_the_client_s_code_and_reason_reach_the_application(http2, payload, code
         events.append((event.detail['code'], event.detail['reason']))
 
     if form == 'asgi':
-        @app.route(path='/ws', scheme='websocket')
+        @app.route(path='/ws', scheme=Scheme.websocket)
         async def raw(conn, receive, send):
             await receive()
             await send({'type': 'websocket.accept'})
             event = await receive()
             seen.append((event['code'], event.get('reason')))
     else:
-        @app.route(path='/ws', scheme='websocket')
+        @app.route(path='/ws', scheme=Scheme.websocket)
         async def handler(ws: WebSocket):
             await ws.accept()
             if form == 'unread':
@@ -316,6 +316,7 @@ def test_a_client_that_does_not_answer_a_close_is_not_waited_for(
             await asyncio.gather(talking, return_exceptions=True)
             assert await ends.next() == (4000 if waits else None)
             if not http2:
+                await ws.wire.aclose()
                 assert await _freed(server.server, 2) is not None
         assert ends.codes == [4000]
 

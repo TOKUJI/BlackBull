@@ -419,7 +419,7 @@ async def test_a_close_after_a_refused_code_still_releases_the_reader(monkeypatc
     async with _session(transport, b'') as session:
         with pytest.raises(ValueError):
             await session.close(code=65536)
-        await session.close(drain_timeout=0)
+        await session.close(drain_timeout=0.0)
         assert cleaned.is_set()
 
 

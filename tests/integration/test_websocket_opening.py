@@ -5,11 +5,13 @@ import zlib
 import pytest
 
 from blackbull import BlackBull, ClientDisconnected, WebSocket, WebSocketDisconnect
+from blackbull.utils import Scheme
 from tests.harness import WebSocketWire, served
 from tests.integration.test_connection_close import LOOPS
 from tests.integration.test_h2_send_order import Client
-from tests.integration.test_websocket_disconnect import (CLOSE, HTTP2, TICK, _app, _still_serves, _until,
+from tests.integration.test_websocket_disconnect import (CLOSE, HTTP2, TICK, _app,
                                                          _ways, settings)  # noqa: F401
+from tests.unit.test_router import _TYPE_ERRORS
 
 pytestmark = pytest.mark.integration
 
@@ -44,11 +46,11 @@ def test_accept_fails_for_a_client_that_has_left(run, http2, how, form, caplog):
             raise
 
     if form == 'asgi':
-        @app.route(path='/ws', scheme='websocket')
+        @app.route(path='/ws', scheme=Scheme.websocket)
         async def raw(conn, receive, send):
             await accept(receive, lambda: send({'type': 'websocket.accept'}))
     else:
-        @app.route(path='/ws', scheme='websocket')
+        @app.route(path='/ws', scheme=Scheme.websocket)
         async def handler(ws: WebSocket):
             await accept(lambda: asyncio.sleep(0), ws.accept)
 
@@ -72,7 +74,7 @@ def test_accept_fails_for_a_client_that_has_left(run, http2, how, form, caplog):
 def test_stop_answers_a_websocket_that_is_not_accepted_yet(run):
     app = BlackBull()
 
-    @app.route(path='/ws', scheme='websocket')
+    @app.route(path='/ws', scheme=Scheme.websocket)
     async def slow(ws: WebSocket):
         await asyncio.sleep(60)
 
@@ -101,7 +103,7 @@ def test_stop_answers_a_websocket_that_is_not_accepted_yet_on_http1():
     async def main():
         app = BlackBull()
 
-        @app.route(path='/ws', scheme='websocket')
+        @app.route(path='/ws', scheme=Scheme.websocket)
         async def slow(ws: WebSocket):
             await asyncio.sleep(60)
 
@@ -120,7 +122,7 @@ def test_stop_answers_a_websocket_that_is_not_accepted_yet_on_http1():
 def test_accept_headers_that_frame_a_message_are_not_sent(http2):
     app = BlackBull()
 
-    @app.route(path='/ws', scheme='websocket')
+    @app.route(path='/ws', scheme=Scheme.websocket)
     async def handler(ws: WebSocket):
         await ws.accept(headers=[(b'content-length', b'5'), (b'transfer-encoding', b'chunked'),
                                  (b'x-own', b'1')])
@@ -238,7 +240,7 @@ def test_a_cancelled_send_leaves_the_later_compressed_messages_readable(run, htt
     ('send_bytes', None), ('send_bytes', 5), ('send_bytes', 'x')])
 def test_a_message_of_another_type_is_refused(http2, method, value):
     async def handler(ws):
-        with pytest.raises(TypeError, match='str' if method == 'send_text' else 'bytes'):
+        with pytest.raises(_TYPE_ERRORS):
             await getattr(ws, method)(value)
         await ws.send('next')
 

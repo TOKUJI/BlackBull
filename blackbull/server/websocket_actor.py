@@ -108,7 +108,6 @@ class WebSocketActor(Actor):
         #: The task that runs the app, while it does.
         self._task: asyncio.Task | None = None
         self._overdue = False
-        self._closed_by_app = False
         self._request_timeout = get_settings().request_timeout
         self._http_send = http_send
         self._abort_denial = abort_denial
@@ -160,13 +159,12 @@ class WebSocketActor(Actor):
             await self._close()
 
     async def _close(self) -> None:
-        receive = self._ws_receive
-        self._reader.peer_sending = not (receive.close_received or receive.gave_up)
+        self._reader.peer_sending = not self._ws_receive.close_received
         await self._writer.close()
 
     def _cancel_overdue(self) -> None:
         """End a handler that does not: its client left, or it never answered."""
-        if self._task is None or self._closed_by_app or self._denied:
+        if self._task is None or self._ws_receive.closed_first or self._denied:
             return
         if self._accepted or self._reader.ended:
             logger.warning('cancelled the WebSocket handler on %s, which had not '
@@ -368,8 +366,6 @@ class WebSocketActor(Actor):
         else:
             try:
                 await self._ws_send(event)
-                if kind in _CLOSES:
-                    self._closed_by_app = True
             except ClientDisconnected:
                 if kind not in _CLOSES:
                     raise

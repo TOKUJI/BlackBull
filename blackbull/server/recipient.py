@@ -1112,8 +1112,8 @@ class WebSocketRecipient(OneReader, BaseRecipient):
 
     #: The peer's CLOSE has come: it sends nothing more.
     close_received = False
-    #: The peer has had its time to answer this side's CLOSE.
-    gave_up = False
+    #: This side had sent its CLOSE when the session ended.
+    closed_first = False
 
     def __init__(self, reader: AbstractReader, writer: AbstractWriter, *,
                  require_masked: bool = True,
@@ -1226,6 +1226,7 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         """The session is over; the first reason given is the one that counts."""
         if self.terminal_code is None:
             self.terminal_code, self.terminal_reason = code, reason
+            self.closed_first = self._sent_code is not None
 
     def lost(self) -> None:
         """The connection ended without a CLOSE of the peer."""
@@ -1673,7 +1674,6 @@ class WebSocketRecipient(OneReader, BaseRecipient):
         """The peer has not answered this side's CLOSE in time.  *on_end* closes
         the connection, which ends the wait of whoever reads."""
         self.lost()
-        self.gave_up = self._close_timeout > 0
         self._ending = create_eager_task(self._end_connection())
 
     async def drop_arrived(self) -> None:
